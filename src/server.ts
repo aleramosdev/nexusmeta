@@ -557,10 +557,10 @@ export function createServer() {
     res.json({ success: true, targets: list });
   });
 
-  app.post('/api/targets/sync', async (req, res) => {
+  app.post(['/api/targets/sync', '/api/whatsapp/sync-groups', '/api/whatsapp/sync'], async (req, res) => {
     try {
       const result = await whatsapp.syncAllGroupsToTargets();
-      res.json({ success: true, count: result.count, groups: result.groups });
+      res.json({ success: true, count: result.count, groups: result.groups, targets: result.groups });
     } catch (err: any) {
       res.status(400).json({ success: false, error: err.message });
     }
