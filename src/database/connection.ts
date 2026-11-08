@@ -3,12 +3,44 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
-const DB_NAME = (process.env.MYSQL_DATABASE || 'botwhatsapp').replace(/[^a-zA-Z0-9_]/g, '');
+const getDbName = (): string => {
+    if (process.env.MYSQL_DATABASE) return process.env.MYSQL_DATABASE.replace(/[^a-zA-Z0-9_]/g, '');
+    if (process.env.MYSQLDATABASE) return process.env.MYSQLDATABASE.replace(/[^a-zA-Z0-9_]/g, '');
+    if (process.env.MYSQL_URL || process.env.DATABASE_URL) {
+        try {
+            const parsed = new URL(process.env.MYSQL_URL || process.env.DATABASE_URL || '');
+            const pathname = parsed.pathname.replace(/^\//, '');
+            if (pathname) return pathname.replace(/[^a-zA-Z0-9_]/g, '');
+        } catch {}
+    }
+    return 'botwhatsapp';
+};
+
+const DB_NAME = getDbName();
 
 function buildBaseConnectionOptions(): PoolOptions {
+    if (process.env.MYSQL_URL || process.env.DATABASE_URL) {
+        try {
+            const parsed = new URL(process.env.MYSQL_URL || process.env.DATABASE_URL || '');
+            return {
+                host: parsed.hostname,
+                port: parseInt(parsed.port || '3306', 10),
+                user: decodeURIComponent(parsed.username || 'root'),
+                password: decodeURIComponent(parsed.password || ''),
+                waitForConnections: true,
+                connectionLimit: parseInt(process.env.MYSQL_CONNECTION_LIMIT || '15', 10),
+                maxIdle: 5,
+                idleTimeout: 60000,
+                queueLimit: 0,
+                enableKeepAlive: true,
+                keepAliveInitialDelay: 10000,
+            };
+        } catch {}
+    }
+
     const base: PoolOptions = {
-        user: process.env.MYSQL_USER || 'root',
-        password: process.env.MYSQL_PASSWORD || 'root',
+        user: process.env.MYSQL_USER || process.env.MYSQLUSER || 'root',
+        password: process.env.MYSQL_PASSWORD || process.env.MYSQLPASSWORD || 'root',
         waitForConnections: true,
         connectionLimit: parseInt(process.env.MYSQL_CONNECTION_LIMIT || '15', 10),
         maxIdle: 5,
@@ -22,8 +54,8 @@ function buildBaseConnectionOptions(): PoolOptions {
         // Suporte nativo para Google Cloud SQL Unix Socket (/cloudsql/PROJECT:REGION:INSTANCE)
         base.socketPath = process.env.MYSQL_SOCKET_PATH;
     } else {
-        base.host = process.env.MYSQL_HOST || '127.0.0.1';
-        base.port = parseInt(process.env.MYSQL_PORT || '3306', 10);
+        base.host = process.env.MYSQL_HOST || process.env.MYSQLHOST || '127.0.0.1';
+        base.port = parseInt(process.env.MYSQL_PORT || process.env.MYSQLPORT || '3306', 10);
     }
 
     return base;
