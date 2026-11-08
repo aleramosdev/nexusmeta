@@ -1,0 +1,490 @@
+@import "tailwindcss";
+@import "@heroui/styles";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ========================================================
+   APPLE HUMAN INTERFACE GUIDELINES (HIG) DESIGN SYSTEM
+   Plataforma Auto-Publisher & Defesa WhatsApp
+   ======================================================== */
+
+:root {
+  /* Tipografia do Sistema Apple */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+
+  /* Superfícies & Cores em Modo Claro (Inspirado no macOS / iPadOS) */
+  --bg-canvas: #f5f5f7;
+  --bg-surface: #ffffff;
+  --bg-surface-elevated: #ffffff;
+  --bg-surface-subtle: #fbfbfd;
+  --bg-surface-recessed: #f0f0f4;
+  --bg-hover: rgba(0, 0, 0, 0.04);
+  --bg-active: rgba(0, 0, 0, 0.07);
+
+  --border-hairline: rgba(0, 0, 0, 0.08);
+  --border-subtle: rgba(0, 0, 0, 0.12);
+  --border-strong: rgba(0, 0, 0, 0.2);
+
+  --text-primary: #1d1d1f;
+  --text-secondary: #6e6e73;
+  --text-tertiary: #86868b;
+  --text-quaternary: #aeaeb2;
+
+  --shadow-subtle: 0 1px 2px rgba(0, 0, 0, 0.03), 0 4px 12px rgba(0, 0, 0, 0.03);
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.04), 0 6px 18px rgba(0, 0, 0, 0.04);
+  --shadow-float: 0 8px 32px rgba(0, 0, 0, 0.08), 0 2px 8px rgba(0, 0, 0, 0.04);
+
+  /* Paleta Padrão: Esmeralda Anti-Ban (WhatsApp) */
+  --accent: #059669;
+  --accent-hover: #047857;
+  --accent-subtle: rgba(5, 150, 105, 0.1);
+  --accent-foreground: #ffffff;
+}
+
+/* Modos de Destaque / Accent Palettes em Modo Claro */
+:root[data-accent="emerald"] {
+  --accent: #059669;
+  --accent-hover: #047857;
+  --accent-subtle: rgba(5, 150, 105, 0.1);
+  --accent-foreground: #ffffff;
+}
+:root[data-accent="cyan"] {
+  --accent: #0891b2;
+  --accent-hover: #0e7490;
+  --accent-subtle: rgba(8, 145, 178, 0.1);
+  --accent-foreground: #ffffff;
+}
+:root[data-accent="indigo"] {
+  --accent: #4f46e5;
+  --accent-hover: #4338ca;
+  --accent-subtle: rgba(79, 70, 229, 0.1);
+  --accent-foreground: #ffffff;
+}
+:root[data-accent="violet"] {
+  --accent: #7c3aed;
+  --accent-hover: #6d28d9;
+  --accent-subtle: rgba(124, 58, 237, 0.1);
+  --accent-foreground: #ffffff;
+}
+:root[data-accent="amber"] {
+  --accent: #d97706;
+  --accent-hover: #b45309;
+  --accent-subtle: rgba(217, 119, 6, 0.12);
+  --accent-foreground: #ffffff;
+}
+:root[data-accent="rose"] {
+  --accent: #e11d48;
+  --accent-hover: #be123c;
+  --accent-subtle: rgba(225, 29, 72, 0.1);
+  --accent-foreground: #ffffff;
+}
+
+/* Modo Escuro (Apple Dark Interface Guidelines) */
+html.dark {
+  --bg-canvas: #090a0f;
+  --bg-surface: #14161d;
+  --bg-surface-elevated: #1a1d26;
+  --bg-surface-subtle: #1e222d;
+  --bg-surface-recessed: #0f1015;
+  --bg-hover: rgba(255, 255, 255, 0.05);
+  --bg-active: rgba(255, 255, 255, 0.08);
+
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --border-subtle: rgba(255, 255, 255, 0.14);
+  --border-strong: rgba(255, 255, 255, 0.22);
+
+  --text-primary: #f5f5f7;
+  --text-secondary: #a1a1a6;
+  --text-tertiary: #6e6e73;
+  --text-quaternary: #48484a;
+
+  --shadow-subtle: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 12px rgba(0, 0, 0, 0.2);
+  --shadow-card: 0 2px 8px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.25);
+  --shadow-float: 0 12px 40px rgba(0, 0, 0, 0.6), 0 4px 12px rgba(0, 0, 0, 0.3);
+
+  --accent: #10b981;
+  --accent-hover: #34d399;
+  --accent-subtle: rgba(16, 185, 129, 0.18);
+  --accent-foreground: #022c22;
+}
+
+/* ========================================================
+   MICRO-ANIMAÇÕES FLUIDAS PARA ÍCONES ICONSAX
+   ======================================================== */
+@keyframes icon-float {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2.5px);
+  }
+}
+
+@keyframes icon-pulse-subtle {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 0.88;
+  }
+}
+
+@keyframes icon-wiggle {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  25% {
+    transform: rotate(-6deg);
+  }
+  75% {
+    transform: rotate(6deg);
+  }
+}
+
+.animate-icon-float {
+  animation: icon-float 3s ease-in-out infinite;
+}
+
+.animate-icon-pulse {
+  animation: icon-pulse-subtle 2.4s ease-in-out infinite;
+}
+
+.animate-icon-wiggle {
+  animation: icon-wiggle 2s ease-in-out infinite;
+}
+
+/* Efeito tátil de elevação e rotação nos ícones IconSax */
+.iconsax-animated {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1), filter 0.2s ease;
+}
+
+.group:hover .iconsax-animated,
+button:hover .iconsax-animated,
+.iconsax-animated:hover {
+  transform: translateY(-1.5px) scale(1.1);
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.12));
+}
+
+html.dark[data-accent="emerald"] {
+  --accent: #10b981;
+  --accent-hover: #34d399;
+  --accent-subtle: rgba(16, 185, 129, 0.18);
+  --accent-foreground: #022c22;
+}
+
+/* ========================================================
+   MICRO-ANIMAÇÕES FLUIDAS PARA ÍCONES ICONSAX
+   ======================================================== */
+@keyframes icon-float {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2.5px);
+  }
+}
+
+@keyframes icon-pulse-subtle {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 0.88;
+  }
+}
+
+@keyframes icon-wiggle {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  25% {
+    transform: rotate(-6deg);
+  }
+  75% {
+    transform: rotate(6deg);
+  }
+}
+
+.animate-icon-float {
+  animation: icon-float 3s ease-in-out infinite;
+}
+
+.animate-icon-pulse {
+  animation: icon-pulse-subtle 2.4s ease-in-out infinite;
+}
+
+.animate-icon-wiggle {
+  animation: icon-wiggle 2s ease-in-out infinite;
+}
+
+/* Efeito tátil de elevação e rotação nos ícones IconSax */
+.iconsax-animated {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1), filter 0.2s ease;
+}
+
+.group:hover .iconsax-animated,
+button:hover .iconsax-animated,
+.iconsax-animated:hover {
+  transform: translateY(-1.5px) scale(1.1);
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.12));
+}
+html.dark[data-accent="cyan"] {
+  --accent: #06b6d4;
+  --accent-hover: #22d3ee;
+  --accent-subtle: rgba(6, 182, 212, 0.18);
+  --accent-foreground: #083344;
+}
+html.dark[data-accent="indigo"] {
+  --accent: #6366f1;
+  --accent-hover: #818cf8;
+  --accent-subtle: rgba(99, 102, 241, 0.18);
+  --accent-foreground: #1e1b4b;
+}
+html.dark[data-accent="violet"] {
+  --accent: #8b5cf6;
+  --accent-hover: #a78bfa;
+  --accent-subtle: rgba(139, 92, 246, 0.18);
+  --accent-foreground: #2e1065;
+}
+html.dark[data-accent="amber"] {
+  --accent: #f59e0b;
+  --accent-hover: #fbbf24;
+  --accent-subtle: rgba(245, 158, 11, 0.18);
+  --accent-foreground: #451a03;
+}
+html.dark[data-accent="rose"] {
+  --accent: #f43f5e;
+  --accent-hover: #fb7185;
+  --accent-subtle: rgba(244, 63, 94, 0.18);
+  --accent-foreground: #4c0519;
+}
+
+/* ========================================================
+   BASE BODY & SMOOTH RENDERING
+   ======================================================== */
+body {
+  font-family: var(--font-sans);
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  overflow-x: hidden;
+  transition: background-color 0.25s cubic-bezier(0.16, 1, 0.3, 1),
+              color 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Tabular figures para contadores e datas numéricas */
+.tabular-nums,
+[data-tabular-nums="true"] {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ========================================================
+   APPLE MATERIAL ELEVATIONS & SURFACES
+   ======================================================== */
+
+/* Em Modo Claro */
+html:not(.dark) {
+  color-scheme: light;
+  background-color: #f5f5f7;
+  color: #1d1d1f;
+}
+
+html:not(.dark) .bg-slate-900,
+html:not(.dark) .bg-slate-900\/80,
+html:not(.dark) .bg-slate-900\/60,
+html:not(.dark) .bg-slate-900\/50,
+html:not(.dark) .bg-slate-900\/40 {
+  background-color: #ffffff;
+  border-color: rgba(0, 0, 0, 0.08);
+}
+
+html:not(.dark) .bg-slate-950,
+html:not(.dark) .bg-slate-950\/95,
+html:not(.dark) .bg-slate-950\/90,
+html:not(.dark) .bg-slate-950\/80,
+html:not(.dark) .bg-slate-950\/60,
+html:not(.dark) .bg-slate-950\/50 {
+  background-color: #fbfbfd;
+  border-color: rgba(0, 0, 0, 0.07);
+}
+
+html:not(.dark) .border-slate-800,
+html:not(.dark) .border-slate-800\/80,
+html:not(.dark) .border-slate-800\/60,
+html:not(.dark) .border-slate-700 {
+  border-color: rgba(0, 0, 0, 0.08);
+}
+
+html:not(.dark) .text-slate-100,
+html:not(.dark) .text-slate-200 {
+  color: #1d1d1f;
+}
+
+html:not(.dark) .text-slate-300 {
+  color: #3a3a3c;
+}
+
+html:not(.dark) .text-slate-400 {
+  color: #6e6e73;
+}
+
+html:not(.dark) .text-slate-500 {
+  color: #86868b;
+}
+
+/* Em Modo Escuro */
+html.dark {
+  color-scheme: dark;
+  background-color: #090a0f;
+  color: #f5f5f7;
+}
+
+html.dark .bg-slate-900,
+html.dark .bg-slate-900\/80,
+html.dark .bg-slate-900\/60 {
+  background-color: #14161d;
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+html.dark .bg-slate-950,
+html.dark .bg-slate-950\/95,
+html.dark .bg-slate-950\/90,
+html.dark .bg-slate-950\/60 {
+  background-color: #0f1015;
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+/* Botões Secundários */
+html:not(.dark) button.bg-slate-800,
+html:not(.dark) button.bg-slate-800\/80,
+html:not(.dark) .rounded-xl.bg-slate-800 {
+  background-color: rgba(0, 0, 0, 0.05);
+  border-color: rgba(0, 0, 0, 0.08);
+  color: #1d1d1f;
+}
+
+html:not(.dark) button.bg-slate-800:hover,
+html:not(.dark) button.hover\:bg-slate-700:hover {
+  background-color: rgba(0, 0, 0, 0.09);
+  color: #000000;
+}
+
+/* Inputs, Textareas e Selects */
+input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]),
+select,
+textarea {
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  font-family: inherit;
+}
+
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: none;
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 3px var(--accent-subtle) !important;
+}
+
+html:not(.dark) input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]),
+html:not(.dark) select,
+html:not(.dark) textarea {
+  background-color: #ffffff;
+  border-color: rgba(0, 0, 0, 0.15);
+  color: #1d1d1f;
+}
+
+html:not(.dark) input::placeholder,
+html:not(.dark) textarea::placeholder {
+  color: #8e8e93;
+}
+
+html.dark input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]),
+html.dark select,
+html.dark textarea {
+  background-color: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #f5f5f7;
+}
+
+html.dark input::placeholder,
+html.dark textarea::placeholder {
+  color: #636366;
+}
+
+/* Modais & Sheets (Backdrop Blur Apple) */
+.modal-backdrop,
+.fixed.inset-0.bg-slate-950\/70,
+.fixed.inset-0.bg-slate-950\/80,
+.fixed.inset-0.bg-black\/50,
+.fixed.inset-0.bg-black\/60 {
+  background-color: rgba(0, 0, 0, 0.45) !important;
+  backdrop-filter: blur(12px) !important;
+  -webkit-backdrop-filter: blur(12px) !important;
+}
+
+/* Scrollbars Apple Minimalistas */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+html.dark ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 9999px;
+}
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.3);
+}
+html:not(.dark) ::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.2);
+  border-radius: 9999px;
+}
+html:not(.dark) ::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.35);
+}
+
+/* Transições e Animações Suaves */
+@keyframes applePulseGlow {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.6;
+    transform: scale(0.96);
+  }
+}
+
+.pulse-dot {
+  animation: applePulseGlow 2.5s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+/* Efeito de Vidro Apple / Glassmorphism */
+.apple-glass {
+  background: rgba(255, 255, 255, 0.75);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+html.dark .apple-glass {
+  background: rgba(20, 22, 29, 0.75);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}

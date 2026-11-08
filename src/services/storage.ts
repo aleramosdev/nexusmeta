@@ -1,0 +1,1024 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { query } from '../database/connection.js';
+import type {
+  AppConfig,
+  PromotionItem,
+  WhatsAppGroupTarget,
+  QueueItem,
+  PostingHistoryEntry,
+  GroupScheduleList,
+  AppNotification,
+  NotificationType,
+  PerformanceMetrics,
+  GroupSecurityConfig,
+  GroupSecurityEvent,
+  MemberWarning,
+} from '../types/index.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const DATA_DIR = path.resolve(__dirname, '../../data');
+const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
+const PROMOTIONS_FILE = path.join(DATA_DIR, 'promotions.json');
+const TARGETS_FILE = path.join(DATA_DIR, 'targets.json');
+const QUEUE_FILE = path.join(DATA_DIR, 'queue.json');
+const HISTORY_FILE = path.join(DATA_DIR, 'history.json');
+const LISTS_FILE = path.join(DATA_DIR, 'lists.json');
+const NOTIFICATIONS_FILE = path.join(DATA_DIR, 'notifications.json');
+const GROUP_SECURITY_CONFIG_FILE = path.join(DATA_DIR, 'group_security_config.json');
+const GROUP_SECURITY_EVENTS_FILE = path.join(DATA_DIR, 'group_security_events.json');
+const GROUP_WARNS_FILE = path.join(DATA_DIR, 'group_warns.json');
+const SWARM_PREDICTIONS_FILE = path.join(DATA_DIR, 'swarm_predictions.json');
+
+export const DEFAULT_GROUP_SECURITY_CONFIG: GroupSecurityConfig = {
+  enabled: true,
+  mode: 'recommended',
+  suppressSyncNotifications: true,
+  activeGroupIds: [],
+  antiInternational: {
+    enabled: true,
+    allowedCountryCodes: ['55'],
+    whitelistedNumbers: ['5511912776643'],
+    allowIfAddedByAdmin: true,
+    action: 'alert_only',
+    customAlertMessage: 'Aviso de Seguranca: Numero com DDI internacional ingressou no grupo.',
+  },
+  blacklist: {
+    enabled: true,
+    blockedNumbers: [],
+    enableThreatIntelFeeds: true,
+    action: 'kick_only',
+  },
+  botDefense: {
+    enabled: true,
+    kickVirtualVoip: false,
+    antiRaid: true,
+    maxJoinsWindowSeconds: 20,
+    maxJoinsThreshold: 4,
+    autoRevokeInviteLinkOnRaid: true,
+  },
+  mediaPolicy: {
+    enabled: true,
+    allowImages: true,
+    allowVideos: true,
+    allowAudios: true,
+    allowStickers: true,
+    allowDocuments: true,
+    blockStickerFlood: true,
+    action: 'delete_only',
+  },
+  antiSpam: {
+    enabled: false,
+    maxMessagesPerWindow: 5,
+    windowSeconds: 10,
+    blockDuplicateMessages: true,
+    action: 'delete_and_warn',
+  },
+  antiLink: {
+    enabled: false,
+    blockWhatsappLinks: false,
+    blockTelegramLinks: false,
+    blockAllLinks: false,
+    allowLinksInLinkGroups: true,
+    checkMaliciousOnly: true,
+    action: 'delete_and_warn',
+    maxWarningsBeforeKick: 3,
+  },
+  antiCrash: {
+    enabled: true,
+    maxMessageLength: 3500,
+    action: 'delete_and_kick',
+  },
+  badWords: {
+    enabled: false,
+    words: ['pix falso', 'hack', 'conteudo adulto', 'renda urgente', '100% garantido'],
+    action: 'delete_and_warn',
+  },
+  nightMode: {
+    enabled: false,
+    closeHour: 22,
+    closeMinute: 0,
+    openHour: 8,
+    openMinute: 0,
+    sendAnnouncements: true,
+    closeMessage: 'Aviso: Grupo temporariamente fechado para mensagens noturnas.',
+    openMessage: 'Bom dia! O grupo esta aberto para mensagens e interacoes.',
+  },
+  adminCommands: {
+    enabled: true,
+    prefix: '!',
+  },
+  welcome: {
+    enabled: false,
+    message: 'Ola {nome}! Seja bem-vindo(a) ao grupo {grupo}. Leia a descricao para conhecer as regras.',
+  },
+  farewell: {
+    enabled: false,
+    message: '{nome} saiu do grupo.',
+  },
+  visionDefense: {
+    enabled: true,
+    strictness: 'safe',
+    blockQrCodePix: true,
+    blockPhishingBanners: true,
+    blockAdultContent: true,
+    action: 'delete_and_warn',
+  },
+};
+
+export const DEFAULT_CONFIG: AppConfig = {
+  ai: {
+    activeProvider: 'gemini',
+    providers: {
+      gemini: {
+        apiKey: process.env.GEMINI_API_KEY || 'AQ.Ab8RN6L7Nd8QWkup5kQwpzevooVqtQg13HNfgJkQLMgJJK8Ajg',
+        model: 'gemini-3.8-flash',
+        planType: 'paid',
+        reasoningEffort: 'medium',
+      },
+      openai: {
+        apiKey: process.env.OPENAI_API_KEY || '',
+        model: 'gpt-4o-mini',
+        planType: 'paid',
+      },
+      anthropic: {
+        apiKey: process.env.ANTHROPIC_API_KEY || '',
+        model: 'claude-3-7-sonnet-20250219',
+        planType: 'paid',
+      },
+      deepseek: {
+        apiKey: process.env.DEEPSEEK_API_KEY || '',
+        model: 'deepseek-chat',
+        planType: 'paid',
+        baseURL: 'https://api.deepseek.com/v1',
+      },
+      groq: {
+        apiKey: process.env.GROQ_API_KEY || '',
+        model: 'llama-3.3-70b-versatile',
+        planType: 'free',
+      },
+      custom: {
+        apiKey: '',
+        baseURL: 'http://localhost:11434/v1',
+        model: 'llama3:latest',
+        planType: 'free',
+      },
+    },
+  },
+  safety: {
+    dryRun: false,
+    minDelaySeconds: 45,
+    maxDelaySeconds: 90,
+    intraGroupDelaySeconds: 6,
+    sequenceMode: 'separate_messages',
+    variationMode: 'rotate_variations',
+    cooldownDaysPerGroup: 3,
+    maxPostsPerDay: 50,
+    skipGroupsWithoutRules: false,
+    autoSchedule: {
+      enabled: false,
+      checkIntervalMinutes: 30,
+      autoStartQueue: false,
+    },
+  },
+  server: {
+    port: 3000,
+  },
+};
+
+export class StorageService {
+  constructor() {
+    this.ensureDataDir();
+  }
+
+  private mirrorToMySQL(storageKey: string, data: any, userId?: string): void {
+    const tenantId = userId || '00000000-0000-4000-8000-000000000001';
+    const docId = `${tenantId}:${storageKey}`;
+    const payloadStr = JSON.stringify(data);
+    query(
+      `INSERT INTO tenant_storage (id, tenant_id, storage_key, payload)
+       VALUES (?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE payload = VALUES(payload)`,
+      [docId, tenantId, storageKey, payloadStr]
+    ).catch(() => {});
+  }
+
+  private ensureDataDir(): void {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+  }
+
+  public getFilePath(defaultFile: string, filename: string, userId?: string): string {
+    if (!userId || userId === '00000000-0000-4000-8000-000000000001') {
+      return defaultFile;
+    }
+    const tenantDir = path.join(DATA_DIR, 'tenants', userId);
+    if (!fs.existsSync(tenantDir)) {
+      fs.mkdirSync(tenantDir, { recursive: true });
+    }
+    const tenantFile = path.join(tenantDir, filename);
+    if (!fs.existsSync(tenantFile)) {
+      if (filename === 'config.json') {
+        fs.writeFileSync(tenantFile, JSON.stringify(DEFAULT_CONFIG, null, 2), 'utf-8');
+      } else if (filename === 'group_security_config.json') {
+        fs.writeFileSync(tenantFile, JSON.stringify(DEFAULT_GROUP_SECURITY_CONFIG, null, 2), 'utf-8');
+      } else {
+        fs.writeFileSync(tenantFile, '[]', 'utf-8');
+      }
+    }
+    return tenantFile;
+  }
+
+  public maskSensitiveConfig(config: AppConfig): AppConfig {
+    const copy: any = JSON.parse(JSON.stringify(config));
+    if (copy.ai) {
+      if (typeof copy.ai.apiKey === 'string' && copy.ai.apiKey.trim().length > 0) {
+        const key = copy.ai.apiKey.trim();
+        copy.ai.apiKey = key.length > 8 ? key.slice(0, 4) + '****' + key.slice(-4) : '********';
+      }
+      if (copy.ai.providers) {
+        for (const provKey of Object.keys(copy.ai.providers)) {
+          const provider = copy.ai.providers[provKey];
+          if (provider && typeof provider.apiKey === 'string' && provider.apiKey.trim().length > 0) {
+            const key = provider.apiKey.trim();
+            if (key.length > 8) {
+              provider.apiKey = key.slice(0, 4) + '****' + key.slice(-4);
+            } else {
+              provider.apiKey = '********';
+            }
+          }
+        }
+      }
+    }
+    if (copy.config && typeof copy.config === 'object') {
+      copy.config = this.maskSensitiveConfig(copy.config);
+    }
+    return copy;
+  }
+
+  // --- Configuracoes ---
+  public getConfig(userId?: string): AppConfig {
+    const targetFile = this.getFilePath(CONFIG_FILE, 'config.json', userId);
+    try {
+      if (fs.existsSync(targetFile)) {
+        const raw = fs.readFileSync(targetFile, 'utf-8');
+        const parsed = JSON.parse(raw);
+        return {
+          ...DEFAULT_CONFIG,
+          ...parsed,
+          ai: {
+            ...DEFAULT_CONFIG.ai,
+            ...parsed.ai,
+            providers: {
+              ...DEFAULT_CONFIG.ai.providers,
+              ...parsed.ai?.providers,
+            },
+          },
+          safety: {
+            ...DEFAULT_CONFIG.safety,
+            ...parsed.safety,
+          },
+        };
+      }
+    } catch (error) {
+      console.error('Erro ao ler config.json, usando padrao:', error);
+    }
+    return DEFAULT_CONFIG;
+  }
+
+  public saveConfig(config: AppConfig, userId?: string): void {
+    const targetFile = this.getFilePath(CONFIG_FILE, 'config.json', userId);
+    fs.writeFileSync(targetFile, JSON.stringify(config, null, 2), 'utf-8');
+    this.mirrorToMySQL('config', config, userId);
+  }
+
+  public updateConfig(partial: Partial<AppConfig>, userId?: string): AppConfig {
+    const current = this.getConfig(userId);
+
+    const mergedProviders = { ...current.ai.providers };
+    const rawAi = partial.ai as any;
+    if (rawAi?.apiKey && typeof rawAi.apiKey === 'string') {
+      const targetProv = (rawAi.provider || rawAi.activeProvider || current.ai.activeProvider) as keyof typeof mergedProviders;
+      if (targetProv && mergedProviders[targetProv]) {
+        const keyVal = rawAi.apiKey.trim();
+        if (!keyVal.includes('****') && !keyVal.includes('********')) {
+          mergedProviders[targetProv] = {
+            ...mergedProviders[targetProv],
+            apiKey: keyVal,
+          };
+        }
+      }
+    }
+
+    if (partial.ai?.providers) {
+      for (const [key, val] of Object.entries(partial.ai.providers)) {
+        if (!val) continue;
+        const pKey = key as keyof typeof mergedProviders;
+        const existing = mergedProviders[pKey] || {
+          apiKey: '',
+          model: 'gemini-3.8-flash',
+          planType: 'paid',
+          reasoningEffort: 'medium',
+          baseURL: '',
+        };
+
+        let newApiKey = existing.apiKey || '';
+        if (val.apiKey !== undefined && val.apiKey.trim().length > 0) {
+          // Nao substitui caso venha valor mascarado
+          if (!val.apiKey.includes('****') && !val.apiKey.includes('********')) {
+            newApiKey = val.apiKey.trim();
+          }
+        }
+
+        mergedProviders[pKey] = {
+          ...existing,
+          ...val,
+          apiKey: newApiKey,
+        };
+      }
+    }
+
+    const updated: AppConfig = {
+      ...current,
+      ...partial,
+      ai: {
+        activeProvider: partial.ai?.activeProvider || current.ai.activeProvider,
+        providers: mergedProviders,
+      },
+      safety: partial.safety ? { ...current.safety, ...partial.safety } : current.safety,
+    };
+    this.saveConfig(updated, userId);
+    return updated;
+  }
+
+  // --- O Que Divulgar (Promotions) ---
+  public getPromotions(userId?: string): PromotionItem[] {
+    const targetFile = this.getFilePath(PROMOTIONS_FILE, 'promotions.json', userId);
+    try {
+      if (fs.existsSync(targetFile)) {
+        return JSON.parse(fs.readFileSync(targetFile, 'utf-8'));
+      }
+    } catch (e) {
+      console.error('Erro ao ler promotions.json:', e);
+    }
+    return [];
+  }
+
+  public savePromotions(items: PromotionItem[], userId?: string): void {
+    const targetFile = this.getFilePath(PROMOTIONS_FILE, 'promotions.json', userId);
+    fs.writeFileSync(targetFile, JSON.stringify(items, null, 2), 'utf-8');
+    this.mirrorToMySQL('promotions', items, userId);
+  }
+
+  public addPromotion(item: Omit<PromotionItem, 'id' | 'createdAt' | 'updatedAt'>, userId?: string): PromotionItem {
+    const list = this.getPromotions(userId);
+    const now = new Date().toISOString();
+    const newItem: PromotionItem = {
+      ...item,
+      id: `promo_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      createdAt: now,
+      updatedAt: now,
+    };
+    list.push(newItem);
+    this.savePromotions(list, userId);
+    return newItem;
+  }
+
+  public updatePromotion(id: string, updates: Partial<Omit<PromotionItem, 'id' | 'createdAt'>>, userId?: string): PromotionItem | null {
+    const list = this.getPromotions(userId);
+    const idx = list.findIndex((p) => p.id === id);
+    if (idx === -1) return null;
+    list[idx] = { ...list[idx], ...updates, updatedAt: new Date().toISOString() };
+    this.savePromotions(list, userId);
+    return list[idx];
+  }
+
+  public deletePromotion(id: string, userId?: string): boolean {
+    const list = this.getPromotions(userId);
+    const filtered = list.filter((p) => p.id !== id);
+    if (filtered.length === list.length) return false;
+    this.savePromotions(filtered, userId);
+    return true;
+  }
+
+  public seedDemoCampaignForUser(userId: string): PromotionItem {
+    const existing = this.getPromotions(userId);
+    if (existing.length > 0) return existing[0];
+
+    const demo: Omit<PromotionItem, 'id' | 'createdAt' | 'updatedAt'> = {
+      title: 'Demonstração Pronta • Automação VIP & Marketing',
+      link: 'https://academia-oracular.web.app',
+      niche: 'Marketing, Negócios & Automação',
+      description: 'Campanha de demonstração criada automaticamente pela inteligência artificial com 6 variações anti-ban prontas para disparos seguros.',
+      enabled: true,
+      variations: [
+        'Olá pessoal do {grupo}! 👋 Passando para compartilhar uma ferramenta fantástica que automatiza atendimentos e vendas no WhatsApp com inteligência artificial. Conheça aqui: {link}',
+        'Tudo bem com vocês? 🚀 Para quem busca alavancar vendas e gerenciar comunidades sem perder tempo manual, recomendo conferir essa novidade: {link}',
+        '{saudacao}! Se você trabalha com marketing digital ou quer escalar seus resultados de forma profissional e segura, dá uma olhada: {link}',
+        'Novidade importante para o grupo {grupo}! 💡 Acabou de sair uma solução completa para gestão de comunidades e disparos com anti-ban inteligente: {link}',
+        'Passando rapidinho para deixar uma dica de ouro para quem quer vender no automático todos os dias: {link} ⚡',
+        '{saudacao}! Aproveite essa oportunidade para transformar seus grupos em máquinas de conversão com automação inteligente: {link}'
+      ],
+      stats: {
+        postsCount: 0,
+        lastPostedAt: null
+      }
+    };
+
+    return this.addPromotion(demo, userId);
+  }
+
+  public incrementPromotionStats(promotionId: string, userId?: string): void {
+    const list = this.getPromotions(userId);
+    const idx = list.findIndex((p) => p.id === promotionId);
+    if (idx !== -1) {
+      const currentStats = list[idx].stats || { postsCount: 0 };
+      list[idx].stats = {
+        postsCount: (currentStats.postsCount || 0) + 1,
+        lastPostedAt: new Date().toISOString(),
+      };
+      this.savePromotions(list, userId);
+    }
+  }
+
+  public getPerformanceMetrics(userId?: string): PerformanceMetrics {
+    const history = this.getHistory(userId);
+    const promotions = this.getPromotions(userId);
+    const config = this.getConfig(userId);
+    const todayCount = this.getPostsCountToday(userId);
+
+    const totalSent = history.filter((h) => h.status === 'sent').length;
+    const totalSimulated = history.filter((h) => h.status === 'simulated').length;
+    const totalRejected = history.filter((h) => h.status === 'rejected').length;
+    const totalFailed = history.filter((h) => h.status === 'failed').length;
+
+    const totalSuccessful = totalSent + totalSimulated;
+    const totalAttempts = totalSuccessful + totalFailed;
+    const successRate = totalAttempts > 0 ? Math.round((totalSuccessful / totalAttempts) * 100) : 100;
+
+    const topPromotions = promotions.map((p) => ({
+      id: p.id,
+      title: p.title,
+      niche: p.niche,
+      postsCount: p.stats?.postsCount || history.filter((h) => h.promotionId === p.id && (h.status === 'sent' || h.status === 'simulated')).length,
+      lastPostedAt: p.stats?.lastPostedAt || null,
+    })).sort((a, b) => b.postsCount - a.postsCount);
+
+    const recentActivity = history.slice(-20).reverse();
+
+    return {
+      totalSent,
+      totalSimulated,
+      totalRejected,
+      totalFailed,
+      successRate,
+      postsToday: todayCount,
+      maxPostsPerDay: config.safety.maxPostsPerDay,
+      topPromotions,
+      recentActivity,
+    };
+  }
+
+  // --- Grupos de Destino (Targets Sincronizados & Manuais) ---
+  public getTargets(userId?: string): WhatsAppGroupTarget[] {
+    const targetFile = this.getFilePath(TARGETS_FILE, 'targets.json', userId);
+    try {
+      if (fs.existsSync(targetFile)) {
+        return JSON.parse(fs.readFileSync(targetFile, 'utf-8'));
+      }
+    } catch (e) {
+      console.error('Erro ao ler targets.json:', e);
+    }
+    return [];
+  }
+
+  public saveTargets(targets: WhatsAppGroupTarget[], userId?: string): void {
+    const targetFile = this.getFilePath(TARGETS_FILE, 'targets.json', userId);
+    fs.writeFileSync(targetFile, JSON.stringify(targets, null, 2), 'utf-8');
+    this.mirrorToMySQL('targets', targets, userId);
+  }
+
+  public addManualTarget(name: string, inviteLink: string, description?: string, userId?: string): WhatsAppGroupTarget {
+    const targets = this.getTargets(userId);
+    const newTarget: WhatsAppGroupTarget = {
+      id: `manual_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      name,
+      description: description || 'Grupo adicionado manualmente via link de convite.',
+      isReadOnly: false,
+      participantsCount: 0,
+      source: 'manual_link',
+      manualLink: inviteLink,
+      lastPostedAt: null,
+    };
+    targets.unshift(newTarget);
+    this.saveTargets(targets, userId);
+    return newTarget;
+  }
+
+  public deleteTarget(id: string, userId?: string): boolean {
+    const targets = this.getTargets(userId);
+    const filtered = targets.filter((t) => t.id !== id);
+    if (filtered.length === targets.length) return false;
+    this.saveTargets(filtered, userId);
+    return true;
+  }
+
+  public updateTarget(id: string, updates: Partial<WhatsAppGroupTarget>, userId?: string): WhatsAppGroupTarget | null {
+    const targets = this.getTargets(userId);
+    const idx = targets.findIndex((t) => t.id === id);
+    if (idx === -1) return null;
+    targets[idx] = { ...targets[idx], ...updates };
+    this.saveTargets(targets, userId);
+    return targets[idx];
+  }
+
+  public updateTargetClassification(groupId: string, classification: WhatsAppGroupTarget['aiClassification'], userId?: string): void {
+    const targets = this.getTargets(userId);
+    const target = targets.find((t) => t.id === groupId);
+    if (target) {
+      target.aiClassification = classification;
+      this.saveTargets(targets, userId);
+    }
+  }
+
+  // --- Listas de Grupos & Regras de Agendamento ---
+  public getScheduleLists(userId?: string): GroupScheduleList[] {
+    const targetFile = this.getFilePath(LISTS_FILE, 'lists.json', userId);
+    try {
+      if (fs.existsSync(targetFile)) {
+        return JSON.parse(fs.readFileSync(targetFile, 'utf-8'));
+      }
+    } catch (e) {
+      console.error('Erro ao ler lists.json:', e);
+    }
+    return [];
+  }
+
+  public saveScheduleLists(lists: GroupScheduleList[], userId?: string): void {
+    const targetFile = this.getFilePath(LISTS_FILE, 'lists.json', userId);
+    fs.writeFileSync(targetFile, JSON.stringify(lists, null, 2), 'utf-8');
+    this.mirrorToMySQL('lists', lists, userId);
+  }
+
+  public addScheduleList(list: Omit<GroupScheduleList, 'id' | 'createdAt' | 'updatedAt'>, userId?: string): GroupScheduleList {
+    const lists = this.getScheduleLists(userId);
+    const now = new Date().toISOString();
+    const newList: GroupScheduleList = {
+      ...list,
+      id: `list_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      createdAt: now,
+      updatedAt: now,
+    };
+    lists.push(newList);
+    this.saveScheduleLists(lists, userId);
+    return newList;
+  }
+
+  public updateScheduleList(id: string, updates: Partial<Omit<GroupScheduleList, 'id' | 'createdAt'>>, userId?: string): GroupScheduleList | null {
+    const lists = this.getScheduleLists(userId);
+    const idx = lists.findIndex((l) => l.id === id);
+    if (idx === -1) return null;
+    lists[idx] = { ...lists[idx], ...updates, updatedAt: new Date().toISOString() };
+    this.saveScheduleLists(lists, userId);
+    return lists[idx];
+  }
+
+  public deleteScheduleList(id: string, userId?: string): boolean {
+    const lists = this.getScheduleLists(userId);
+    const filtered = lists.filter((l) => l.id !== id);
+    if (filtered.length === lists.length) return false;
+    this.saveScheduleLists(filtered, userId);
+    return true;
+  }
+
+  public assignGroupsToList(listId: string, groupIds: string[], userId?: string): boolean {
+    const lists = this.getScheduleLists(userId);
+    const list = lists.find((l) => l.id === listId);
+    if (!list) return false;
+
+    const uniqueIds = Array.from(new Set([...list.groupIds, ...groupIds]));
+    list.groupIds = uniqueIds;
+    list.updatedAt = new Date().toISOString();
+    this.saveScheduleLists(lists, userId);
+
+    const targets = this.getTargets(userId);
+    for (const t of targets) {
+      if (groupIds.includes(t.id)) {
+        const currentLists = t.assignedListIds || [];
+        if (!currentLists.includes(listId)) {
+          t.assignedListIds = [...currentLists, listId];
+        }
+      }
+    }
+    this.saveTargets(targets, userId);
+    return true;
+  }
+
+  public removeGroupsFromList(listId: string, groupIds: string[], userId?: string): boolean {
+    const lists = this.getScheduleLists(userId);
+    const list = lists.find((l) => l.id === listId);
+    if (!list) return false;
+
+    list.groupIds = list.groupIds.filter((id) => !groupIds.includes(id));
+    list.updatedAt = new Date().toISOString();
+    this.saveScheduleLists(lists, userId);
+
+    const targets = this.getTargets(userId);
+    for (const t of targets) {
+      if (groupIds.includes(t.id) && t.assignedListIds) {
+        t.assignedListIds = t.assignedListIds.filter((id) => id !== listId);
+      }
+    }
+    this.saveTargets(targets, userId);
+    return true;
+  }
+
+  // --- Fila de Postagens (Queue) ---
+  public getQueue(userId?: string): QueueItem[] {
+    const targetFile = this.getFilePath(QUEUE_FILE, 'queue.json', userId);
+    try {
+      if (fs.existsSync(targetFile)) {
+        return JSON.parse(fs.readFileSync(targetFile, 'utf-8'));
+      }
+    } catch (e) {
+      console.error('Erro ao ler queue.json:', e);
+    }
+    return [];
+  }
+
+  public saveQueue(queue: QueueItem[], userId?: string): void {
+    const targetFile = this.getFilePath(QUEUE_FILE, 'queue.json', userId);
+    fs.writeFileSync(targetFile, JSON.stringify(queue, null, 2), 'utf-8');
+  }
+
+  public clearQueue(userId?: string): void {
+    this.saveQueue([], userId);
+  }
+
+  public deleteQueueItem(id: string, userId?: string): boolean {
+    const queue = this.getQueue(userId);
+    const filtered = queue.filter((q) => q.id !== id);
+    if (filtered.length === queue.length) return false;
+    this.saveQueue(filtered, userId);
+    return true;
+  }
+
+  public updateQueueItem(id: string, updates: Partial<QueueItem>, userId?: string): void {
+    const queue = this.getQueue(userId);
+    const idx = queue.findIndex((q) => q.id === id);
+    if (idx !== -1) {
+      queue[idx] = { ...queue[idx], ...updates };
+      this.saveQueue(queue, userId);
+    }
+  }
+
+  // --- Historico ---
+  public getHistory(userId?: string): PostingHistoryEntry[] {
+    const targetFile = this.getFilePath(HISTORY_FILE, 'history.json', userId);
+    try {
+      if (fs.existsSync(targetFile)) {
+        return JSON.parse(fs.readFileSync(targetFile, 'utf-8'));
+      }
+    } catch (e) {
+      console.error('Erro ao ler history.json:', e);
+    }
+    return [];
+  }
+
+  public saveHistory(history: PostingHistoryEntry[], userId?: string): void {
+    const targetFile = this.getFilePath(HISTORY_FILE, 'history.json', userId);
+    fs.writeFileSync(targetFile, JSON.stringify(history, null, 2), 'utf-8');
+  }
+
+  public addHistoryEntry(entry: Omit<PostingHistoryEntry, 'id'>, userId?: string): PostingHistoryEntry {
+    const history = this.getHistory(userId);
+    const newEntry: PostingHistoryEntry = {
+      ...entry,
+      id: `hist_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+    };
+    history.unshift(newEntry);
+    if (history.length > 1000) {
+      history.length = 1000;
+    }
+    this.saveHistory(history, userId);
+    return newEntry;
+  }
+
+  public getLastPostForGroup(groupId: string, userId?: string): PostingHistoryEntry | undefined {
+    const history = this.getHistory(userId);
+    return history.find((h) => h.groupId === groupId && (h.status === 'sent' || h.status === 'simulated'));
+  }
+
+  public getPostsCountToday(userId?: string): number {
+    const history = this.getHistory(userId);
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+
+    return history.filter((h) => {
+      const postedDate = new Date(h.timestamp);
+      return postedDate >= startOfToday && (h.status === 'sent' || h.status === 'simulated');
+    }).length;
+  }
+
+  // --- Notificacoes Locais ---
+  public getNotifications(userId?: string): AppNotification[] {
+    const targetFile = this.getFilePath(NOTIFICATIONS_FILE, 'notifications.json', userId);
+    try {
+      if (fs.existsSync(targetFile)) {
+        return JSON.parse(fs.readFileSync(targetFile, 'utf-8'));
+      }
+    } catch (e) {
+      console.error('Erro ao ler notifications.json:', e);
+    }
+    return [];
+  }
+
+  public saveNotifications(notifications: AppNotification[], userId?: string): void {
+    const targetFile = this.getFilePath(NOTIFICATIONS_FILE, 'notifications.json', userId);
+    fs.writeFileSync(targetFile, JSON.stringify(notifications, null, 2), 'utf-8');
+  }
+
+  public addNotification(
+    type: NotificationType,
+    title: string,
+    message: string,
+    metadata?: any,
+    userId?: string
+  ): AppNotification {
+    const notifications = this.getNotifications(userId);
+    const newNotification: AppNotification = {
+      id: `notif_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
+      type,
+      title,
+      message,
+      timestamp: new Date().toISOString(),
+      read: false,
+      metadata,
+    };
+    notifications.unshift(newNotification);
+    if (notifications.length > 500) {
+      notifications.length = 500;
+    }
+    this.saveNotifications(notifications, userId);
+    return newNotification;
+  }
+
+  public markNotificationAsRead(id: string, userId?: string): void {
+    const notifications = this.getNotifications(userId);
+    const item = notifications.find((n) => n.id === id);
+    if (item) {
+      item.read = true;
+      this.saveNotifications(notifications, userId);
+    }
+  }
+
+  public markAllNotificationsAsRead(userId?: string): void {
+    const notifications = this.getNotifications(userId);
+    notifications.forEach((n) => {
+      n.read = true;
+    });
+    this.saveNotifications(notifications, userId);
+  }
+
+  public deleteNotification(id: string, userId?: string): void {
+    const notifications = this.getNotifications(userId);
+    const filtered = notifications.filter((n) => n.id !== id);
+    this.saveNotifications(filtered, userId);
+  }
+
+  public clearNotifications(userId?: string): void {
+    this.saveNotifications([], userId);
+  }
+
+  // --- Gestao & Seguranca de Grupos (Bot de Administracao) ---
+  public getGroupSecurityConfig(userId?: string): GroupSecurityConfig {
+    const targetFile = this.getFilePath(GROUP_SECURITY_CONFIG_FILE, 'group_security_config.json', userId);
+    try {
+      if (!fs.existsSync(targetFile)) {
+        return DEFAULT_GROUP_SECURITY_CONFIG;
+      }
+      const data = fs.readFileSync(targetFile, 'utf8');
+      const parsed = JSON.parse(data);
+      return {
+        ...DEFAULT_GROUP_SECURITY_CONFIG,
+        ...parsed,
+        mode: parsed.mode || DEFAULT_GROUP_SECURITY_CONFIG.mode || 'recommended',
+        suppressSyncNotifications: parsed.suppressSyncNotifications ?? DEFAULT_GROUP_SECURITY_CONFIG.suppressSyncNotifications ?? true,
+        activeGroupIds: Array.isArray(parsed.activeGroupIds) ? parsed.activeGroupIds : undefined,
+        antiInternational: {
+          ...DEFAULT_GROUP_SECURITY_CONFIG.antiInternational,
+          ...parsed.antiInternational,
+          whitelistedNumbers: Array.isArray(parsed.antiInternational?.whitelistedNumbers)
+            ? parsed.antiInternational.whitelistedNumbers
+            : ['5511912776643'],
+          allowIfAddedByAdmin: parsed.antiInternational?.allowIfAddedByAdmin ?? true,
+        },
+        blacklist: {
+          ...DEFAULT_GROUP_SECURITY_CONFIG.blacklist,
+          ...parsed.blacklist,
+          enableThreatIntelFeeds: parsed.blacklist?.enableThreatIntelFeeds ?? true,
+        },
+        botDefense: {
+          ...DEFAULT_GROUP_SECURITY_CONFIG.botDefense,
+          ...parsed.botDefense,
+        },
+        mediaPolicy: {
+          ...DEFAULT_GROUP_SECURITY_CONFIG.mediaPolicy,
+          ...parsed.mediaPolicy,
+        },
+        antiSpam: {
+          ...DEFAULT_GROUP_SECURITY_CONFIG.antiSpam,
+          ...parsed.antiSpam,
+        },
+        visionDefense: {
+          ...DEFAULT_GROUP_SECURITY_CONFIG.visionDefense,
+          ...parsed.visionDefense,
+          strictness: parsed.visionDefense?.strictness || 'safe',
+        },
+        antiLink: {
+          ...DEFAULT_GROUP_SECURITY_CONFIG.antiLink,
+          ...parsed.antiLink,
+          allowLinksInLinkGroups: parsed.antiLink?.allowLinksInLinkGroups ?? true,
+          checkMaliciousOnly: parsed.antiLink?.checkMaliciousOnly ?? true,
+        },
+        welcome: {
+          ...DEFAULT_GROUP_SECURITY_CONFIG.welcome,
+          ...parsed.welcome,
+        },
+        farewell: {
+          ...DEFAULT_GROUP_SECURITY_CONFIG.farewell,
+          ...parsed.farewell,
+        },
+        antiCrash: {
+          ...DEFAULT_GROUP_SECURITY_CONFIG.antiCrash,
+          ...parsed.antiCrash,
+        },
+        badWords: {
+          ...DEFAULT_GROUP_SECURITY_CONFIG.badWords,
+          ...parsed.badWords,
+        },
+        nightMode: {
+          ...DEFAULT_GROUP_SECURITY_CONFIG.nightMode,
+          ...parsed.nightMode,
+        },
+        adminCommands: {
+          ...DEFAULT_GROUP_SECURITY_CONFIG.adminCommands,
+          ...parsed.adminCommands,
+        },
+      };
+    } catch {
+      return DEFAULT_GROUP_SECURITY_CONFIG;
+    }
+  }
+
+  public isGroupBotActive(groupId: string, userId?: string): boolean {
+    const config = this.getGroupSecurityConfig(userId);
+    if (!config.enabled) return false;
+
+    if (Array.isArray(config.activeGroupIds)) {
+      return config.activeGroupIds.includes(groupId);
+    }
+
+    const target = this.getTargets(userId).find((t) => t.id === groupId);
+    return Boolean(target && (target.iAmAdmin || target.isOwner));
+  }
+
+  public saveGroupSecurityConfig(config: GroupSecurityConfig, userId?: string): void {
+    const targetFile = this.getFilePath(GROUP_SECURITY_CONFIG_FILE, 'group_security_config.json', userId);
+    fs.writeFileSync(targetFile, JSON.stringify(config, null, 2), 'utf8');
+  }
+
+  public getGroupSecurityEvents(userId?: string): GroupSecurityEvent[] {
+    const targetFile = this.getFilePath(GROUP_SECURITY_EVENTS_FILE, 'group_security_events.json', userId);
+    try {
+      if (!fs.existsSync(targetFile)) return [];
+      const data = fs.readFileSync(targetFile, 'utf8');
+      return JSON.parse(data);
+    } catch {
+      return [];
+    }
+  }
+
+  public saveGroupSecurityEvents(events: GroupSecurityEvent[], userId?: string): void {
+    const targetFile = this.getFilePath(GROUP_SECURITY_EVENTS_FILE, 'group_security_events.json', userId);
+    fs.writeFileSync(targetFile, JSON.stringify(events, null, 2), 'utf8');
+  }
+
+  public addGroupSecurityEvent(event: Omit<GroupSecurityEvent, 'id' | 'timestamp'>, userId?: string): GroupSecurityEvent {
+    const list = this.getGroupSecurityEvents(userId);
+    const newEntry: GroupSecurityEvent = {
+      ...event,
+      id: `sec_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
+      timestamp: new Date().toISOString(),
+    };
+    list.unshift(newEntry);
+    if (list.length > 500) {
+      list.length = 500;
+    }
+    this.saveGroupSecurityEvents(list, userId);
+    return newEntry;
+  }
+
+  public clearGroupSecurityEvents(userId?: string): void {
+    this.saveGroupSecurityEvents([], userId);
+  }
+
+  public addBlacklistNumber(phone: string, userId?: string): string[] {
+    const clean = phone.replace(/\D/g, '');
+    const config = this.getGroupSecurityConfig(userId);
+    if (clean && !config.blacklist.blockedNumbers.includes(clean)) {
+      config.blacklist.blockedNumbers.push(clean);
+      this.saveGroupSecurityConfig(config, userId);
+    }
+    return config.blacklist.blockedNumbers;
+  }
+
+  public removeBlacklistNumber(phone: string, userId?: string): string[] {
+    const clean = phone.replace(/\D/g, '');
+    const config = this.getGroupSecurityConfig(userId);
+    config.blacklist.blockedNumbers = config.blacklist.blockedNumbers.filter((n) => n !== clean);
+    this.saveGroupSecurityConfig(config, userId);
+    return config.blacklist.blockedNumbers;
+  }
+
+  // --- Sistema de Advertencias (Warns) ---
+  public getMemberWarnings(): MemberWarning[] {
+    try {
+      if (!fs.existsSync(GROUP_WARNS_FILE)) return [];
+      const data = fs.readFileSync(GROUP_WARNS_FILE, 'utf8');
+      return JSON.parse(data);
+    } catch {
+      return [];
+    }
+  }
+
+  public saveMemberWarnings(warnings: MemberWarning[]): void {
+    fs.writeFileSync(GROUP_WARNS_FILE, JSON.stringify(warnings, null, 2), 'utf8');
+  }
+
+  public addMemberWarning(groupId: string, phone: string, reason: string): { warnCount: number; maxReached: boolean } {
+    const list = this.getMemberWarnings();
+    const cleanPhone = phone.replace(/\D/g, '');
+    let existing = list.find((w) => w.groupId === groupId && w.phone === cleanPhone);
+
+    if (!existing) {
+      existing = {
+        groupId,
+        phone: cleanPhone,
+        warnCount: 1,
+        lastWarnAt: new Date().toISOString(),
+        reasons: [reason],
+      };
+      list.push(existing);
+    } else {
+      existing.warnCount += 1;
+      existing.lastWarnAt = new Date().toISOString();
+      existing.reasons.push(reason);
+    }
+
+    this.saveMemberWarnings(list);
+    return {
+      warnCount: existing.warnCount,
+      maxReached: existing.warnCount >= 3,
+    };
+  }
+
+  public resetMemberWarnings(groupId: string, phone?: string): void {
+    let list = this.getMemberWarnings();
+    if (phone) {
+      const cleanPhone = phone.replace(/\D/g, '');
+      list = list.filter((w) => !(w.groupId === groupId && w.phone === cleanPhone));
+    } else {
+      list = list.filter((w) => w.groupId !== groupId);
+    }
+    this.saveMemberWarnings(list);
+  }
+
+  // --- MiroFish Swarm Intelligence Predictions ---
+  public getSwarmPredictions(userId?: string): any[] {
+    const file = this.getFilePath(SWARM_PREDICTIONS_FILE, 'swarm_predictions.json', userId);
+    try {
+      if (fs.existsSync(file)) {
+        return JSON.parse(fs.readFileSync(file, 'utf-8'));
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  }
+
+  public saveSwarmPredictions(predictions: any[], userId?: string): void {
+    const file = this.getFilePath(SWARM_PREDICTIONS_FILE, 'swarm_predictions.json', userId);
+    try {
+      fs.writeFileSync(file, JSON.stringify(predictions, null, 2), 'utf-8');
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export const storage = new StorageService();

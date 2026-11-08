@@ -1,0 +1,2103 @@
+import React, { useState, useMemo, useEffect } from 'react';
+import { useApp } from '../../context/AppContext';
+import { api } from '../../services/api';
+import { StepGuide } from '../common/StepGuide';
+import { DeepGroupAuditModal } from '../common/DeepGroupAuditModal';
+import { HeroCard, HeroButton, HeroBadge, HeroSwitch } from '../ui';
+import type { WhatsAppGroupTarget, BlacklistEntry } from '../../types';
+import {
+  ShieldCheckAnimated,
+  ClockAnimated,
+  SparklesAnimated,
+  UsersAnimated,
+} from '../icons/animated/index.js';
+import {
+  Moon as IconsaxMoon,
+  ShieldTick as IconsaxShieldTick,
+  SecuritySafe,
+  MagicStar,
+  SliderHorizontal,
+  TickCircle as IconsaxTickCircle,
+  CloseCircle as IconsaxCloseCircle,
+  Danger,
+} from 'iconsax-react';
+import {
+  ShieldCheck,
+  Moon,
+  Sun,
+  Lock,
+  Unlock,
+  Radio,
+  UserX,
+  AlertTriangle,
+  Play,
+  RotateCcw,
+  Download,
+  Upload,
+  Users,
+  Search,
+  Filter,
+  CheckCircle2,
+  XCircle,
+  HelpCircle,
+  Sparkles,
+  Plus,
+  X,
+  Globe,
+  Trash2,
+  RefreshCw,
+  Sliders,
+  ChevronDown,
+  ChevronUp,
+  Image,
+  Video,
+  Mic,
+  Smile,
+  FileText,
+  Zap,
+  BookOpen,
+  Info,
+} from 'lucide-react';
+
+export const GroupAdminTab: React.FC = () => {
+  const {
+    adminGroups,
+    groupSecurityConfig,
+    securityEvents,
+    refreshGroupAdmin,
+    refreshTargets,
+    addToast,
+    showConfirm,
+    userMode,
+    setUserMode,
+  } = useApp();
+
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [isSavingPolicies, setIsSavingPolicies] = useState(false);
+  const [isSavingNightMode, setIsSavingNightMode] = useState(false);
+  const [isApplyingPreset, setIsApplyingPreset] = useState(false);
+  const [showGuideAccordion, setShowGuideAccordion] = useState(false);
+  const [showDeepAuditModal, setShowDeepAuditModal] = useState(false);
+
+  // Blacklist Management State
+  const [blacklistEntries, setBlacklistEntries] = useState<BlacklistEntry[]>([]);
+  const [isLoadingBlacklist, setIsLoadingBlacklist] = useState(false);
+  const [blacklistSearch, setBlacklistSearch] = useState('');
+  const [showAddBlacklist, setShowAddBlacklist] = useState(false);
+  const [showBulkImport, setShowBulkImport] = useState(false);
+  const [newPattern, setNewPattern] = useState('');
+  const [newReason, setNewReason] = useState('Golpe ou spam reportado');
+  const [newThreatLevel, setNewThreatLevel] = useState<'medium' | 'high' | 'critical'>('high');
+  const [bulkImportText, setBulkImportText] = useState('');
+  const [bulkImportReason, setBulkImportReason] = useState('Importacao em lote de numeros suspeitos');
+
+  // Night Mode State
+  const [nightEnabled, setNightEnabled] = useState(groupSecurityConfig?.nightMode?.enabled ?? false);
+  const [closeHour, setCloseHour] = useState(groupSecurityConfig?.nightMode?.closeHour ?? 22);
+  const [closeMinute, setCloseMinute] = useState(groupSecurityConfig?.nightMode?.closeMinute ?? 0);
+  const [openHour, setOpenHour] = useState(groupSecurityConfig?.nightMode?.openHour ?? 8);
+  const [openMinute, setOpenMinute] = useState(groupSecurityConfig?.nightMode?.openMinute ?? 0);
+  const [sendAnnounce, setSendAnnounce] = useState(groupSecurityConfig?.nightMode?.sendAnnouncements ?? true);
+  const [closeMsg, setCloseMsg] = useState(
+    groupSecurityConfig?.nightMode?.closeMessage ||
+      'Aviso aos membros: O grupo {grupo} esta temporariamente fechado para mensagens. Desejamos uma excelente noite e descanso a todos! Amanha retornaremos com nossas atividades normalmente.'
+  );
+  const [openMsg, setOpenMsg] = useState(
+    groupSecurityConfig?.nightMode?.openMessage ||
+      'Bom dia a todos! O grupo {grupo} esta aberto. O envio de mensagens esta liberado para conversas e interacoes. Respeitem as regras e tenham um excelente dia!'
+  );
+
+  // Mode Selection
+  const [configMode, setConfigMode] = useState<'recommended' | 'strict' | 'custom'>(
+    groupSecurityConfig?.mode || 'recommended'
+  );
+
+  // Anti-Internacional State
+  const [antiIntl, setAntiIntl] = useState(groupSecurityConfig?.antiInternational?.enabled ?? true);
+  const [antiIntlAction, setAntiIntlAction] = useState(groupSecurityConfig?.antiInternational?.action || 'alert_only');
+  const [allowIfAddedByAdmin, setAllowIfAddedByAdmin] = useState(
+    groupSecurityConfig?.antiInternational?.allowIfAddedByAdmin ?? true
+  );
+  const [whitelistedNumbers, setWhitelistedNumbers] = useState<string[]>(
+    groupSecurityConfig?.antiInternational?.whitelistedNumbers || ['5511912776643']
+  );
+  const [newWhiteNumber, setNewWhiteNumber] = useState('');
+
+  // Bot Defense / Anti-Raid State
+  const [antiRaid, setAntiRaid] = useState(groupSecurityConfig?.botDefense?.antiRaid ?? true);
+  const [kickVirtualVoip, setKickVirtualVoip] = useState(groupSecurityConfig?.botDefense?.kickVirtualVoip ?? false);
+  const [enableThreatIntel, setEnableThreatIntel] = useState(
+    groupSecurityConfig?.blacklist?.enableThreatIntelFeeds ?? true
+  );
+
+  // Anti-Link State
+  const [antiLink, setAntiLink] = useState(groupSecurityConfig?.antiLink?.enabled ?? true);
+  const [allowLinksInLinkGroups, setAllowLinksInLinkGroups] = useState(
+    groupSecurityConfig?.antiLink?.allowLinksInLinkGroups ?? true
+  );
+  const [checkMaliciousOnly, setCheckMaliciousOnly] = useState(
+    groupSecurityConfig?.antiLink?.checkMaliciousOnly ?? true
+  );
+  const [antiLinkAction, setAntiLinkAction] = useState(
+    groupSecurityConfig?.antiLink?.action || 'delete_and_warn'
+  );
+
+  // Media Policy State
+  const [mediaPolicyEnabled, setMediaPolicyEnabled] = useState(
+    groupSecurityConfig?.mediaPolicy?.enabled ?? true
+  );
+  const [allowImages, setAllowImages] = useState(groupSecurityConfig?.mediaPolicy?.allowImages ?? true);
+  const [allowVideos, setAllowVideos] = useState(groupSecurityConfig?.mediaPolicy?.allowVideos ?? true);
+  const [allowAudios, setAllowAudios] = useState(groupSecurityConfig?.mediaPolicy?.allowAudios ?? true);
+  const [allowStickers, setAllowStickers] = useState(groupSecurityConfig?.mediaPolicy?.allowStickers ?? true);
+  const [allowDocuments, setAllowDocuments] = useState(groupSecurityConfig?.mediaPolicy?.allowDocuments ?? true);
+  const [blockStickerFlood, setBlockStickerFlood] = useState(
+    groupSecurityConfig?.mediaPolicy?.blockStickerFlood ?? true
+  );
+
+  // Anti-Spam / Anti-Flood State
+  const [antiSpamEnabled, setAntiSpamEnabled] = useState(groupSecurityConfig?.antiSpam?.enabled ?? false);
+  const [maxMsgsWindow, setMaxMsgsWindow] = useState(groupSecurityConfig?.antiSpam?.maxMessagesPerWindow || 5);
+  const [windowSecs, setWindowSecs] = useState(groupSecurityConfig?.antiSpam?.windowSeconds || 10);
+  const [blockDuplicateMessages, setBlockDuplicateMessages] = useState(
+    groupSecurityConfig?.antiSpam?.blockDuplicateMessages ?? true
+  );
+  const [antiSpamAction, setAntiSpamAction] = useState(
+    groupSecurityConfig?.antiSpam?.action || 'delete_and_warn'
+  );
+
+  // IA Vision State
+  const [visionEnabled, setVisionEnabled] = useState(groupSecurityConfig?.visionDefense?.enabled ?? true);
+  const [visionStrictness, setVisionStrictness] = useState<'safe' | 'moderate' | 'strict'>(
+    groupSecurityConfig?.visionDefense?.strictness || 'safe'
+  );
+  const [visionAction, setVisionAction] = useState(groupSecurityConfig?.visionDefense?.action || 'delete_and_warn');
+  const [visionBlockPix, setVisionBlockPix] = useState(groupSecurityConfig?.visionDefense?.blockQrCodePix ?? true);
+  const [visionBlockScam, setVisionBlockScam] = useState(groupSecurityConfig?.visionDefense?.blockPhishingBanners ?? true);
+  const [visionBlockAdult, setVisionBlockAdult] = useState(groupSecurityConfig?.visionDefense?.blockAdultContent ?? true);
+
+  // Anti-Crash & Bad Words & Sync Notifications
+  const [antiCrash, setAntiCrash] = useState(groupSecurityConfig?.antiCrash?.enabled ?? true);
+  const [badWords, setBadWords] = useState(groupSecurityConfig?.badWords?.enabled ?? true);
+  const [adminCmds, setAdminCmds] = useState(groupSecurityConfig?.adminCommands?.enabled ?? true);
+  const [suppressSyncNotifications, setSuppressSyncNotifications] = useState(
+    groupSecurityConfig?.suppressSyncNotifications ?? true
+  );
+
+  // Load Blacklist on Mount
+  useEffect(() => {
+    loadBlacklistData();
+  }, []);
+
+  const loadBlacklistData = async () => {
+    setIsLoadingBlacklist(true);
+    try {
+      const res = await api.getBlacklist();
+      if (res.success) {
+        setBlacklistEntries(res.entries || []);
+      }
+    } catch (err: any) {
+      console.warn('Erro ao carregar blacklist:', err.message);
+    } finally {
+      setIsLoadingBlacklist(false);
+    }
+  };
+
+  // Sync Form when groupSecurityConfig updates from context
+  useEffect(() => {
+    if (groupSecurityConfig) {
+      if (groupSecurityConfig.mode) setConfigMode(groupSecurityConfig.mode);
+      if (groupSecurityConfig.suppressSyncNotifications !== undefined) {
+        setSuppressSyncNotifications(groupSecurityConfig.suppressSyncNotifications);
+      }
+      if (groupSecurityConfig.antiInternational) {
+        setAntiIntl(groupSecurityConfig.antiInternational.enabled);
+        setAntiIntlAction(groupSecurityConfig.antiInternational.action || 'alert_only');
+        if (groupSecurityConfig.antiInternational.allowIfAddedByAdmin !== undefined) {
+          setAllowIfAddedByAdmin(groupSecurityConfig.antiInternational.allowIfAddedByAdmin);
+        }
+        if (groupSecurityConfig.antiInternational.whitelistedNumbers) {
+          setWhitelistedNumbers(groupSecurityConfig.antiInternational.whitelistedNumbers);
+        }
+      }
+      if (groupSecurityConfig.blacklist?.enableThreatIntelFeeds !== undefined) {
+        setEnableThreatIntel(groupSecurityConfig.blacklist.enableThreatIntelFeeds);
+      }
+      if (groupSecurityConfig.antiLink) {
+        setAntiLink(groupSecurityConfig.antiLink.enabled);
+        setAllowLinksInLinkGroups(groupSecurityConfig.antiLink.allowLinksInLinkGroups ?? true);
+        setCheckMaliciousOnly(groupSecurityConfig.antiLink.checkMaliciousOnly ?? true);
+        setAntiLinkAction(groupSecurityConfig.antiLink.action || 'delete_and_warn');
+      }
+      if (groupSecurityConfig.mediaPolicy) {
+        setMediaPolicyEnabled(groupSecurityConfig.mediaPolicy.enabled);
+        setAllowImages(groupSecurityConfig.mediaPolicy.allowImages ?? true);
+        setAllowVideos(groupSecurityConfig.mediaPolicy.allowVideos ?? true);
+        setAllowAudios(groupSecurityConfig.mediaPolicy.allowAudios ?? true);
+        setAllowStickers(groupSecurityConfig.mediaPolicy.allowStickers ?? true);
+        setAllowDocuments(groupSecurityConfig.mediaPolicy.allowDocuments ?? true);
+        setBlockStickerFlood(groupSecurityConfig.mediaPolicy.blockStickerFlood ?? true);
+      }
+      if (groupSecurityConfig.antiSpam) {
+        setAntiSpamEnabled(groupSecurityConfig.antiSpam.enabled);
+        setMaxMsgsWindow(groupSecurityConfig.antiSpam.maxMessagesPerWindow || 5);
+        setWindowSecs(groupSecurityConfig.antiSpam.windowSeconds || 10);
+        setBlockDuplicateMessages(groupSecurityConfig.antiSpam.blockDuplicateMessages ?? true);
+        setAntiSpamAction(groupSecurityConfig.antiSpam.action || 'delete_and_warn');
+      }
+      if (groupSecurityConfig.visionDefense) {
+        setVisionEnabled(groupSecurityConfig.visionDefense.enabled);
+        setVisionStrictness(groupSecurityConfig.visionDefense.strictness || 'safe');
+        setVisionAction(groupSecurityConfig.visionDefense.action || 'delete_and_warn');
+        setVisionBlockPix(groupSecurityConfig.visionDefense.blockQrCodePix ?? true);
+        setVisionBlockScam(groupSecurityConfig.visionDefense.blockPhishingBanners ?? true);
+        setVisionBlockAdult(groupSecurityConfig.visionDefense.blockAdultContent ?? true);
+      }
+    }
+  }, [groupSecurityConfig]);
+
+  // Filtered Admin Groups
+  const filteredAdminGroups = useMemo(() => {
+    return adminGroups.filter((g) => {
+      const matchSearch =
+        !search ||
+        g.name.toLowerCase().includes(search.toLowerCase()) ||
+        g.id.toLowerCase().includes(search.toLowerCase());
+      if (!matchSearch) return false;
+
+      if (filter === 'active') return g.isBotActive !== false;
+      if (filter === 'inactive') return g.isBotActive === false;
+
+      return true;
+    });
+  }, [adminGroups, search, filter]);
+
+  // Filtered Blacklist Entries
+  const filteredBlacklist = useMemo(() => {
+    if (!blacklistSearch) return blacklistEntries;
+    const s = blacklistSearch.toLowerCase();
+    return blacklistEntries.filter(
+      (e) =>
+        e.pattern.includes(s) ||
+        (e.reason && e.reason.toLowerCase().includes(s)) ||
+        (e.notes && e.notes.toLowerCase().includes(s))
+    );
+  }, [blacklistEntries, blacklistSearch]);
+
+  const activeCount = adminGroups.filter((g) => g.isBotActive !== false).length;
+
+  // Toggle Bot per Group
+  const handleToggleBot = async (groupId: string, groupName: string, active: boolean) => {
+    try {
+      await api.toggleGroupBot(groupId, active);
+      addToast({
+        type: active ? 'success' : 'info',
+        title: active ? 'Bot Ativado' : 'Bot Desativado',
+        message: active
+          ? `O bot agora atuara em "${groupName}".`
+          : `O bot foi desativado em "${groupName}". Nenhuma acao sera tomada neste grupo.`,
+      });
+      await refreshGroupAdmin();
+      await refreshTargets();
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Erro', message: err.message });
+    }
+  };
+
+  // Batch Toggle Bot
+  const handleBatchToggle = (action: 'enable_all' | 'disable_all') => {
+    const isEnable = action === 'enable_all';
+    showConfirm({
+      title: isEnable ? 'Ativar Bot em Todos os Grupos' : 'Desativar Bot em Todos os Grupos',
+      message: isEnable
+        ? 'Deseja ativar a atuacao do bot em todos os seus grupos administrados?'
+        : 'Deseja desativar o bot em todos os grupos? Ele deixara de responder comandos e de moderar.',
+      isDanger: !isEnable,
+      confirmLabel: isEnable ? 'Ativar em Todos' : 'Desativar Todos',
+      onConfirm: async () => {
+        try {
+          await api.batchToggleBot(action);
+          addToast({
+            type: isEnable ? 'success' : 'info',
+            title: isEnable ? 'Ativados com Sucesso' : 'Desativados',
+            message: isEnable
+              ? 'Bot ativado em todos os grupos administrados.'
+              : 'Bot desativado em todos os grupos.',
+          });
+          await refreshGroupAdmin();
+          await refreshTargets();
+        } catch (err: any) {
+          addToast({ type: 'error', title: 'Erro', message: err.message });
+        }
+      },
+    });
+  };
+
+  // Mute / Unmute Group
+  const handleToggleMute = (g: WhatsAppGroupTarget) => {
+    const willMute = !g.isReadOnly;
+    showConfirm({
+      title: willMute ? 'Silenciar Chat' : 'Abrir Chat',
+      message: willMute
+        ? `Deseja fechar o chat de "${g.name}" para que apenas administradores possam enviar mensagens?`
+        : `Deseja abrir o chat de "${g.name}" para que todos os membros possam enviar mensagens?`,
+      confirmLabel: willMute ? 'Silenciar Agora' : 'Abrir Chat',
+      onConfirm: async () => {
+        try {
+          await api.muteGroup(g.id, willMute, g.name);
+          addToast({
+            type: 'success',
+            title: willMute ? 'Grupo Silenciado' : 'Grupo Aberto',
+            message: willMute
+              ? `O grupo "${g.name}" agora esta fechado para mensagens de membros.`
+              : `O grupo "${g.name}" foi liberado para mensagens.`,
+          });
+          await refreshGroupAdmin();
+          await refreshTargets();
+        } catch (err: any) {
+          addToast({ type: 'error', title: 'Erro ao Alterar Status', message: err.message });
+        }
+      },
+    });
+  };
+
+  // Revoke Invite Link
+  const handleRevokeLink = (g: WhatsAppGroupTarget) => {
+    showConfirm({
+      title: 'Revogar Link de Convite',
+      message: `Deseja invalidar o link oficial de convite do grupo "${g.name}" e gerar um novo? Links antigos divulgados na internet deixarao de funcionar imediatamente.`,
+      isDanger: true,
+      confirmLabel: 'Revogar Link',
+      onConfirm: async () => {
+        try {
+          const res = await api.revokeInviteLink(g.id, g.name);
+          addToast({
+            type: 'success',
+            title: 'Link Revogado',
+            message: `Novo link de convite gerado com sucesso para "${g.name}".`,
+          });
+          await refreshGroupAdmin();
+        } catch (err: any) {
+          addToast({ type: 'error', title: 'Erro ao Revogar Link', message: err.message });
+        }
+      },
+    });
+  };
+
+  // Save Night Mode
+  const handleSaveNightMode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSavingNightMode(true);
+    try {
+      await api.saveGroupSecuritySettings({
+        ...groupSecurityConfig,
+        nightMode: {
+          enabled: nightEnabled,
+          closeHour,
+          closeMinute,
+          openHour,
+          openMinute,
+          sendAnnouncements: sendAnnounce,
+          closeMessage: closeMsg,
+          openMessage: openMsg,
+        },
+      });
+      addToast({
+        type: 'success',
+        title: 'Horario Programado',
+        message: nightEnabled
+          ? `Fechamento programado para as ${closeHour}h${String(closeMinute).padStart(2, '0')} e abertura as ${openHour}h${String(openMinute).padStart(2, '0')}.`
+          : 'Programacao automatica de horarios desativada.',
+      });
+      await refreshGroupAdmin();
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Erro ao Salvar', message: err.message });
+    } finally {
+      setIsSavingNightMode(false);
+    }
+  };
+
+  // Apply Preset (Recommended vs Strict)
+  const handleApplyPreset = async (preset: 'recommended' | 'strict') => {
+    showConfirm({
+      title: preset === 'recommended' ? 'Aplicar Modo Recomendado' : 'Aplicar Modo Estrito',
+      message:
+        preset === 'recommended'
+          ? 'Deseja aplicar a configuracao equilibrada? Ela protege contra invasoes e golpes preservando postagens normais de vendas, fotos e links em grupos de divulgacao.'
+          : 'Deseja aplicar o Modo Estrito? Ele bloqueia todos os links externos e restringe midias, ideal para grupos fechados de alunos ou empresas.',
+      confirmLabel: 'Aplicar Modo',
+      onConfirm: async () => {
+        setIsApplyingPreset(true);
+        try {
+          const res = await api.applyGroupSecurityPreset(preset);
+          if (res.success) {
+            setConfigMode(preset);
+            addToast({
+              type: 'success',
+              title: 'Modo Aplicado',
+              message: res.message,
+            });
+            await refreshGroupAdmin();
+          }
+        } catch (err: any) {
+          addToast({ type: 'error', title: 'Erro ao Aplicar', message: err.message });
+        } finally {
+          setIsApplyingPreset(false);
+        }
+      },
+    });
+  };
+
+  // Add Whitelisted International Number
+  const handleAddWhitelistedNumber = () => {
+    const clean = newWhiteNumber.replace(/\D/g, '');
+    if (!clean) return;
+    if (whitelistedNumbers.includes(clean)) {
+      addToast({
+        type: 'info',
+        title: 'Numero ja cadastrado',
+        message: `O numero +${clean} ja consta na lista branca.`,
+      });
+      setNewWhiteNumber('');
+      return;
+    }
+    setWhitelistedNumbers([...whitelistedNumbers, clean]);
+    setNewWhiteNumber('');
+  };
+
+  const handleRemoveWhitelistedNumber = (numToRemove: string) => {
+    setWhitelistedNumbers(whitelistedNumbers.filter((n) => n !== numToRemove));
+  };
+
+  // Blacklist Management Handlers
+  const handleAddBlacklistEntry = async () => {
+    const clean = newPattern.replace(/[^\d+*^$|]/g, '').trim();
+    if (!clean) {
+      addToast({ type: 'error', title: 'Numero Invalido', message: 'Informe o numero ou prefixo a bloquear.' });
+      return;
+    }
+    try {
+      const res = await api.addBlacklistEntry({
+        pattern: clean,
+        reason: newReason || 'Bloqueio manual de seguranca',
+        threatLevel: newThreatLevel,
+      });
+      if (res.success) {
+        addToast({ type: 'success', title: 'Adicionado a Lista Negra', message: res.message });
+        setNewPattern('');
+        setShowAddBlacklist(false);
+        await loadBlacklistData();
+        await refreshGroupAdmin();
+      }
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Erro ao Adicionar', message: err.message });
+    }
+  };
+
+  const handleRemoveBlacklistEntry = async (id: string, pattern: string) => {
+    try {
+      const res = await api.removeBlacklistEntry(id);
+      if (res.success) {
+        addToast({
+          type: 'info',
+          title: 'Removido da Lista Negra',
+          message: `Padrao ${pattern} removido com sucesso.`,
+        });
+        await loadBlacklistData();
+        await refreshGroupAdmin();
+      }
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Erro ao Remover', message: err.message });
+    }
+  };
+
+  const handleBulkImport = async () => {
+    if (!bulkImportText.trim()) {
+      addToast({ type: 'error', title: 'Texto Vazio', message: 'Cole os numeros a serem importados.' });
+      return;
+    }
+    try {
+      const res = await api.importBlacklist(bulkImportText, bulkImportReason);
+      if (res.success) {
+        addToast({ type: 'success', title: 'Importacao Concluida', message: res.message });
+        setBulkImportText('');
+        setShowBulkImport(false);
+        await loadBlacklistData();
+        await refreshGroupAdmin();
+      }
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Erro na Importacao', message: err.message });
+    }
+  };
+
+  const handleSyncThreatFeeds = async () => {
+    try {
+      const res = await api.syncThreatFeeds();
+      if (res.success) {
+        addToast({ type: 'success', title: 'Inteligencia Atualizada', message: res.message });
+        await loadBlacklistData();
+      }
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Erro ao Sincronizar Feeds', message: err.message });
+    }
+  };
+
+  // Save Security Policies
+  const handleSavePolicies = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSavingPolicies(true);
+    try {
+      await api.saveGroupSecuritySettings({
+        mode: configMode,
+        suppressSyncNotifications,
+        antiInternational: {
+          enabled: antiIntl,
+          action: antiIntlAction as any,
+          allowedCountryCodes: groupSecurityConfig?.antiInternational?.allowedCountryCodes || ['55'],
+          whitelistedNumbers,
+          allowIfAddedByAdmin,
+        },
+        blacklist: {
+          ...groupSecurityConfig?.blacklist,
+          enableThreatIntelFeeds: enableThreatIntel,
+        } as any,
+        botDefense: {
+          ...groupSecurityConfig?.botDefense,
+          antiRaid,
+          kickVirtualVoip,
+        } as any,
+        mediaPolicy: {
+          enabled: mediaPolicyEnabled,
+          allowImages,
+          allowVideos,
+          allowAudios,
+          allowStickers,
+          allowDocuments,
+          blockStickerFlood,
+          action: 'delete_only',
+        },
+        antiSpam: {
+          enabled: antiSpamEnabled,
+          maxMessagesPerWindow: maxMsgsWindow,
+          windowSeconds: windowSecs,
+          blockDuplicateMessages,
+          action: antiSpamAction as any,
+        },
+        antiLink: {
+          ...groupSecurityConfig?.antiLink,
+          enabled: antiLink,
+          allowLinksInLinkGroups,
+          checkMaliciousOnly,
+          action: antiLinkAction as any,
+        } as any,
+        antiCrash: {
+          ...groupSecurityConfig?.antiCrash,
+          enabled: antiCrash,
+        } as any,
+        badWords: {
+          ...groupSecurityConfig?.badWords,
+          enabled: badWords,
+        } as any,
+        adminCommands: {
+          enabled: adminCmds,
+          prefix: '!',
+        },
+        visionDefense: {
+          enabled: visionEnabled,
+          strictness: visionStrictness,
+          blockQrCodePix: visionBlockPix,
+          blockPhishingBanners: visionBlockScam,
+          blockAdultContent: visionBlockAdult,
+          action: visionAction as any,
+          warningMessage:
+            'Aviso: Imagens contendo QR Codes Pix, links suspeitos ou promessas financeiras sao proibidas neste grupo.',
+        },
+      });
+      addToast({
+        type: 'success',
+        title: 'Regras de Blindagem',
+        message: 'Todas as politicas de seguranca foram atualizadas com sucesso.',
+      });
+      await refreshGroupAdmin();
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Erro ao Salvar', message: err.message });
+    } finally {
+      setIsSavingPolicies(false);
+    }
+  };
+
+  // Simulate Attack Scenario
+  const handleSimulate = async (type: string, desc: string) => {
+    try {
+      addToast({ type: 'info', title: 'Simulacao', message: `Testando cenario: ${desc}...` });
+      const res = await api.simulateSecurityEvent(type);
+      if (res.success) {
+        addToast({
+          type: 'success',
+          title: 'Teste Executado',
+          message: `Evento registrado no radar: ${res.event.automatedActionTaken || 'Concluido'}`,
+        });
+        await refreshGroupAdmin();
+      }
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Falha no Teste', message: err.message });
+    }
+  };
+
+  /* =========================================================================
+     MODO SIMPLES: PARA O USUÁRIO NÍVEL 1 (SEM COMPLICAÇÃO)
+     ========================================================================= */
+  if (userMode === 'simple') {
+    return (
+      <div className="space-y-6 sm:space-y-7 max-w-5xl mx-auto">
+        {/* Banner Acolhedor Dinâmico */}
+        <div className="rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-6 sm:p-7 backdrop-blur-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+          <div>
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/30 mb-2">
+              <SparklesAnimated size={16} />
+              <span>Modo Fácil Ativo &bull; Gestão Descomplicada</span>
+            </div>
+            <h1 className="text-xl sm:text-2xl font-extrabold text-[var(--text-primary)]">
+              Proteger Meus Grupos do WhatsApp
+            </h1>
+            <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-1 max-w-xl">
+              Ative o horário de dormir do grupo e bloqueie spammers e invasores com apenas 1 clique.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setUserMode('advanced')}
+            className="self-start sm:self-center px-4 py-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-canvas)] transition-all shadow-xs flex items-center gap-2 cursor-pointer group"
+          >
+            <SliderHorizontal size="16" variant="Bulk" className="iconsax-animated text-[var(--accent)] group-hover:rotate-12 transition-transform" />
+            <span>Modo Pro</span>
+          </button>
+        </div>
+
+        {/* 2 Controles Principais */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5 sm:gap-6">
+          {/* Card 1: Horário de Dormir (Modo Noturno) */}
+          <div className="rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 sm:p-7 shadow-xs flex flex-col justify-between space-y-5">
+            <div>
+              <div className="flex items-center justify-between mb-4">
+                <div className="flex items-center gap-3">
+                  <div className="h-10 w-10 rounded-2xl bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/30 flex items-center justify-center">
+                    <ClockAnimated size={22} />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-[var(--text-primary)]">
+                      Fechar Grupos para Dormir
+                    </h3>
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      Modo Noturno Automático
+                    </p>
+                  </div>
+                </div>
+                <HeroSwitch
+                  checked={nightEnabled}
+                  onChange={(checked) => {
+                    setNightEnabled(checked);
+                    api.saveGroupSecuritySettings({
+                      ...groupSecurityConfig,
+                      nightMode: {
+                        ...groupSecurityConfig?.nightMode,
+                        enabled: checked,
+                      },
+                    }).then(() => {
+                      addToast({
+                        type: checked ? 'success' : 'info',
+                        title: checked ? 'Modo Noturno Ativado' : 'Modo Noturno Desativado',
+                        message: checked ? 'Seus grupos fecharão às 22h e abrirão às 08h automaticamente.' : 'Os grupos permanecerão abertos 24h.',
+                      });
+                      refreshGroupAdmin();
+                    });
+                  }}
+                />
+              </div>
+              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                Silencia o chat das <strong className="text-[var(--text-primary)]">22:00 até às 08:00</strong> e avisa os membros educadamente com uma mensagem de boa noite.
+              </p>
+            </div>
+            <div className="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between text-xs text-[var(--text-secondary)]">
+              <span>Horário: 22h00 &rarr; 08h00</span>
+              <span className={`font-semibold inline-flex items-center gap-1.5 ${nightEnabled ? 'text-[var(--accent)]' : 'text-[var(--text-tertiary)]'}`}>
+                {nightEnabled ? (
+                  <>
+                    <IconsaxTickCircle size="15" variant="Bulk" className="iconsax-animated" />
+                    <span>Ativo</span>
+                  </>
+                ) : (
+                  <span>Desligado</span>
+                )}
+              </span>
+            </div>
+          </div>
+
+          {/* Card 2: Proteção Anti-Golpe */}
+          <div className="rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 sm:p-7 shadow-xs flex flex-col justify-between space-y-5">
+            <div>
+              <div className="flex items-center justify-between mb-4">
+                <div className="flex items-center gap-3">
+                  <div className="h-10 w-10 rounded-2xl bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/30 flex items-center justify-center">
+                    <ShieldCheckAnimated size={22} />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-[var(--text-primary)]">
+                      Blindagem Anti-Golpe &amp; Spam
+                    </h3>
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      Proteção Inteligente
+                    </p>
+                  </div>
+                </div>
+                <HeroSwitch
+                  checked={antiLink}
+                  onChange={(checked) => {
+                    setAntiLink(checked);
+                    api.saveGroupSecuritySettings({
+                      ...groupSecurityConfig,
+                      antiLink: {
+                        ...groupSecurityConfig?.antiLink,
+                        enabled: checked,
+                      },
+                      antiInternational: {
+                        ...groupSecurityConfig?.antiInternational,
+                        enabled: checked,
+                      },
+                    }).then(() => {
+                      addToast({
+                        type: checked ? 'success' : 'info',
+                        title: checked ? 'Blindagem Ativada' : 'Blindagem Desativada',
+                        message: checked ? 'Seus grupos estão protegidos contra golpes e invasores.' : 'Proteção automática desligada.',
+                      });
+                      refreshGroupAdmin();
+                    });
+                  }}
+                />
+              </div>
+              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                Remove automaticamente links maliciosos, números de outros países invasores e travas de WhatsApp.
+              </p>
+            </div>
+            <div className="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between text-xs text-[var(--text-secondary)]">
+              <span>Status da Defesa</span>
+              <span className={`font-semibold inline-flex items-center gap-1.5 ${antiLink ? 'text-[var(--accent)]' : 'text-[var(--text-tertiary)]'}`}>
+                {antiLink ? (
+                  <>
+                    <IconsaxTickCircle size="15" variant="Bulk" className="iconsax-animated" />
+                    <span>Protegido 100%</span>
+                  </>
+                ) : (
+                  <span>Desligado</span>
+                )}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Lista de Grupos Onde Você é Administrador */}
+        <div className="rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 sm:p-7 shadow-xs space-y-5">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-base font-bold text-[var(--text-primary)]">
+                Meus Grupos ({adminGroups.length})
+              </h3>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Grupos onde seu WhatsApp é administrador
+              </p>
+            </div>
+            <HeroButton
+              variant="outline"
+              size="sm"
+              onClick={refreshGroupAdmin}
+              className="gap-2"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Atualizar</span>
+            </HeroButton>
+          </div>
+
+          {adminGroups.length === 0 ? (
+            <div className="text-center py-8 text-[var(--text-tertiary)] text-xs">
+              Nenhum grupo onde você é administrador encontrado. Conecte seu WhatsApp e sincronize os grupos.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              {adminGroups.map((g) => (
+                <div
+                  key={g.id}
+                  className="p-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-between gap-3 transition-colors hover:border-[var(--border-medium)]"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-[var(--text-primary)] truncate">
+                      {g.name}
+                    </p>
+                    <p className="text-[10px] text-[var(--text-secondary)] truncate">
+                      {g.isReadOnly ? 'Silenciado (Apenas Admins)' : 'Chat Aberto a Todos'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleMute(g)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer transition-colors shrink-0 ${
+                      g.isReadOnly
+                        ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25'
+                        : 'bg-[var(--accent)]/15 text-[var(--accent)] hover:bg-[var(--accent)]/25'
+                    }`}
+                  >
+                    {g.isReadOnly ? 'Abrir Chat' : 'Silenciar'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Guia Didatico Principal */}
+      <StepGuide
+        title="Painel de Gestao & Defesa para Grupos Onde Voce e Administrador"
+        subtitle="Aprenda a blindar suas comunidades contra invasores, automatizar horarios e moderar conteudo com inteligencia"
+        steps={[
+          {
+            number: 1,
+            title: 'Escolha o Modo de Operacao',
+            description:
+              'Selecione o Modo Recomendado (permite compartilhamento normal e bloqueia apenas golpes) ou configure cada opcao manualmente.',
+          },
+          {
+            number: 2,
+            title: 'Defina a Defesa e a Lista Negra',
+            description:
+              'Ative a protecao contra numeros internacionais e cadastre contatos confiaveis na Lista Branca. Consulte ameacas na Lista Negra.',
+          },
+          {
+            number: 3,
+            title: 'Controle de Midias e Night Mode',
+            description:
+              'Gerencie permissoes de fotos, videos, stickers e agende o fechamento noturno automatico com mensagem aos membros.',
+          },
+        ]}
+        tip="Comandos no WhatsApp: Digite !status, !fechar, !abrir, !ban @usuario ou !regras diretamente no chat do grupo pelo celular."
+      />
+
+      {/* SELETOR DE MODO GLOBAL & PRESETS */}
+      <HeroCard className="space-y-5 p-6 sm:p-7">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/30">
+              <Sliders className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-[var(--text-primary)]">Modo de Moderação &amp; Presets Inteligentes</h3>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Escolha o perfil que melhor atende as suas comunidades ou ajuste de forma minuciosa
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <HeroButton
+              variant="outline"
+              size="sm"
+              onClick={() => setShowDeepAuditModal(true)}
+              className="border-[var(--accent)]/40 text-[var(--accent)] bg-[var(--accent)]/10 hover:bg-[var(--accent)]/20"
+              title="Executar análise aprofundada de regras, vulnerabilidades e riscos por IA"
+            >
+              <SparklesAnimated size={15} />
+              <span>Auditoria Minuciosa por IA</span>
+              <HeroBadge variant="primary" size="sm">
+                Novo
+              </HeroBadge>
+            </HeroButton>
+
+            <HeroButton
+              variant="secondary"
+              size="sm"
+              onClick={() => setShowGuideAccordion(!showGuideAccordion)}
+            >
+              <BookOpen className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>{showGuideAccordion ? 'Recolher Explicações' : 'Como Funciona Cada Função?'}</span>
+              {showGuideAccordion ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+            </HeroButton>
+          </div>
+        </div>
+
+        {/* Botoes de Presets */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {/* Card Modo Recomendado */}
+          <div
+            onClick={() => handleApplyPreset('recommended')}
+            className={`rounded-2xl border p-5 cursor-pointer transition-all ${
+              configMode === 'recommended'
+                ? 'border-[var(--accent)] bg-[var(--accent)]/10 shadow-sm ring-1 ring-[var(--accent)]/20'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-medium)]'
+            }`}
+          >
+            <div className="flex items-center justify-between mb-2.5">
+              <strong className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-2">
+                <SparklesAnimated size={15} />
+                <span>Modo Recomendado (Padrão Seguro)</span>
+              </strong>
+              {configMode === 'recommended' && (
+                <HeroBadge variant="primary" size="sm">
+                  Ativo
+                </HeroBadge>
+              )}
+            </div>
+            <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+              Ideal para grupos de divulgação e comunidades abertas. Permite postagens normais de membros, fotos de produtos e links legítimos.
+              Bloqueia apenas ameaças reais (golpes, links maliciosos e invasões).
+            </p>
+          </div>
+
+          {/* Card Modo Estrito */}
+          <div
+            onClick={() => handleApplyPreset('strict')}
+            className={`rounded-2xl border p-5 cursor-pointer transition-all ${
+              configMode === 'strict'
+                ? 'border-rose-500/60 bg-rose-500/10 shadow-sm ring-1 ring-rose-500/20'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-medium)]'
+            }`}
+          >
+            <div className="flex items-center justify-between mb-2.5">
+              <strong className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-2">
+                <Lock className="h-3.5 w-3.5 text-rose-500" />
+                <span>Modo Estrito (Grupos Fechados / Aulas)</span>
+              </strong>
+              {configMode === 'strict' && (
+                <HeroBadge variant="danger" size="sm">
+                  Ativo
+                </HeroBadge>
+              )}
+            </div>
+            <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+              Blindagem máxima para turmas fechadas, grupos de avisos e clientes. Bloqueia links externos, restringe mídias e expulsa números internacionais não autorizados.
+            </p>
+          </div>
+
+          {/* Card Modo Manual Personalizado */}
+          <div
+            onClick={() => setConfigMode('custom')}
+            className={`rounded-2xl border p-5 cursor-pointer transition-all ${
+              configMode === 'custom'
+                ? 'border-[var(--accent)] bg-[var(--accent)]/10 shadow-sm ring-1 ring-[var(--accent)]/20'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-medium)]'
+            }`}
+          >
+            <div className="flex items-center justify-between mb-2.5">
+              <strong className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-2">
+                <Sliders className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <span>Modo Manual Personalizado</span>
+              </strong>
+              {configMode === 'custom' && (
+                <HeroBadge variant="primary" size="sm">
+                  Ativo
+                </HeroBadge>
+              )}
+            </div>
+            <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+              Controle individual e minucioso de cada parâmetro nos formulários abaixo. Permite ligar ou desligar cada tipo de mídia, regras de spam e filtros.
+            </p>
+          </div>
+        </div>
+
+        {/* ACCORDION DIDATICO: EXPLICACAO DETALHADA DE CADA FUNCAO */}
+        {showGuideAccordion && (
+          <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-5 space-y-4 text-xs text-[var(--text-primary)] animate-fadeIn">
+            <h4 className="font-semibold text-[var(--text-primary)] flex items-center gap-2 border-b border-[var(--border-subtle)] pb-2.5">
+              <Info className="h-4 w-4 text-[var(--accent)]" />
+              <span>Manual Detalhado de Cada Função de Segurança</span>
+            </h4>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-[11px] text-[var(--text-secondary)]">
+              <div className="p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1">
+                <strong className="text-[var(--accent)] block">Filtro Anti-Número Internacional</strong>
+                <p>
+                  Bloqueia robôs e invasores estrangeiros com DDI de fora do Brasil (ex: +234, +62, +1).
+                  Ao manter marcada a opção de administradores, amigos do exterior adicionados manualmente por você ou parceiros nunca serão expulsos.
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1">
+                <strong className="text-[var(--accent)] block">Moderação Inteligente de Links</strong>
+                <p>
+                  Identifica se o grupo é voltado a divulgação. Em grupos de links, postagens legítimas de membros não são apagadas.
+                  Apenas links maliciosos comprovados (golpe do Pix, roubo de contas, phishing ou vírus APK) são eliminados.
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1">
+                <strong className="text-[var(--accent)] block">Política de Mídias (Fotos, Vídeos, Áudios)</strong>
+                <p>
+                  Permite definir com exatidão quais tipos de arquivos são aceitos. A opção de proteção contra flood de figurinhas impede que
+                  ataques travem o WhatsApp dos membros enviando dezenas de stickers em sequência.
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1">
+                <strong className="text-[var(--accent)] block">IA Vision &amp; Inspeção de Imagens</strong>
+                <p>
+                  O motor de visão computacional examina imagens enviadas. No perfil Seguro, fotos normais de produtos, oráculos, banners comerciais
+                  e memes são liberadas. Apenas golpes flagrantes e pornografia são removidos.
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1">
+                <strong className="text-[var(--accent)] block">Lista Negra (Blacklist Inteligente)</strong>
+                <p>
+                  Combina feeds globais de ameaças contra botnets de invasão e a sua lista própria de bloqueio. Membros registrados na Lista Negra
+                  são impedidos de ingressar ou de enviar mensagens no grupo.
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1">
+                <strong className="text-[var(--accent)] block">Anti-Spam &amp; Flood de Mensagens</strong>
+                <p>
+                  Detecta membros que disparam a mesma mensagem repetidas vezes ou enviam muitas linhas em poucos segundos, aplicando advertências
+                  ou expulsão conforme sua definição.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+      </HeroCard>
+
+      {/* Grid Principal: Night Mode & Regras de Blindagem */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 sm:gap-7">
+        {/* Card: Horário de Funcionamento & Night Mode */}
+        <HeroCard className="space-y-5 p-6 sm:p-7">
+          <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/30">
+                <ClockAnimated size={22} />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-[var(--text-primary)]">Horário de Funcionamento &amp; Night Mode</h3>
+                <p className="text-xs text-[var(--text-secondary)]">Fechamento noturno e abertura automática com aviso</p>
+              </div>
+            </div>
+            <HeroBadge variant={nightEnabled ? 'primary' : 'neutral'} size="sm">
+              {nightEnabled ? 'Ativo' : 'Desativado'}
+            </HeroBadge>
+          </div>
+
+          <form onSubmit={handleSaveNightMode} className="space-y-4 text-xs">
+            <div className="flex items-center justify-between rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
+              <div>
+                <strong className="block text-[var(--text-primary)] font-medium">Ativar Fechamento Noturno Automático</strong>
+                <span className="text-[11px] text-[var(--text-secondary)]">
+                  Tranca o grupo à noite e reabre pela manhã nos horários programados.
+                </span>
+              </div>
+              <HeroSwitch
+                checked={nightEnabled}
+                onChange={setNightEnabled}
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3.5">
+              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5">
+                <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1.5">
+                  Horário de Fechamento
+                </label>
+                <div className="flex items-center gap-2">
+                  <select
+                    value={closeHour}
+                    onChange={(e) => setCloseHour(Number(e.target.value))}
+                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
+                  >
+                    {[18, 19, 20, 21, 22, 23, 0].map((h) => (
+                      <option key={h} value={h}>
+                        {String(h).padStart(2, '0')}h
+                      </option>
+                    ))}
+                  </select>
+                  <span className="text-[var(--text-secondary)]">:</span>
+                  <select
+                    value={closeMinute}
+                    onChange={(e) => setCloseMinute(Number(e.target.value))}
+                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
+                  >
+                    {[0, 15, 30, 45].map((m) => (
+                      <option key={m} value={m}>
+                        {String(m).padStart(2, '0')}m
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5">
+                <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1.5">
+                  Horário de Reabertura
+                </label>
+                <div className="flex items-center gap-2">
+                  <select
+                    value={openHour}
+                    onChange={(e) => setOpenHour(Number(e.target.value))}
+                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
+                  >
+                    {[5, 6, 7, 8, 9, 10, 11].map((h) => (
+                      <option key={h} value={h}>
+                        {String(h).padStart(2, '0')}h
+                      </option>
+                    ))}
+                  </select>
+                  <span className="text-[var(--text-secondary)]">:</span>
+                  <select
+                    value={openMinute}
+                    onChange={(e) => setOpenMinute(Number(e.target.value))}
+                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
+                  >
+                    {[0, 15, 30, 45].map((m) => (
+                      <option key={m} value={m}>
+                        {String(m).padStart(2, '0')}m
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1.5">
+                Mensagem Enviada ANTES de Trancar o Grupo (Tag: {'{grupo}'})
+              </label>
+              <textarea
+                rows={2}
+                value={closeMsg}
+                onChange={(e) => setCloseMsg(e.target.value)}
+                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-xs text-[var(--text-primary)] placeholder-[var(--text-tertiary)] focus:border-[var(--accent)] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1.5">
+                Mensagem Enviada APÓS Reabrir o Grupo (Tag: {'{grupo}'})
+              </label>
+              <textarea
+                rows={2}
+                value={openMsg}
+                onChange={(e) => setOpenMsg(e.target.value)}
+                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-xs text-[var(--text-primary)] placeholder-[var(--text-tertiary)] focus:border-[var(--accent)] focus:outline-none"
+              />
+            </div>
+
+            <HeroButton
+              type="submit"
+              variant="primary"
+              loading={isSavingNightMode}
+              className="w-full bg-[var(--accent)] hover:opacity-90 text-[var(--accent-foreground)] shadow-xs flex items-center justify-center gap-2"
+            >
+              <ClockAnimated size={16} />
+              <span>Salvar Programação de Horários</span>
+            </HeroButton>
+          </form>
+        </HeroCard>
+
+        {/* Card: Políticas de Blindagem & Expulsão */}
+        <HeroCard className="space-y-5 p-6 sm:p-7">
+          <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/30">
+                <ShieldCheckAnimated size={22} />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-[var(--text-primary)]">Regras de Blindagem &amp; Expulsão</h3>
+                <p className="text-xs text-[var(--text-secondary)]">Proteções ativas contra invasores e golpes</p>
+              </div>
+            </div>
+          </div>
+
+          <form onSubmit={handleSavePolicies} className="space-y-4 text-xs">
+            {/* Anti-Internacional */}
+            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 space-y-3.5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <strong className="block text-[var(--text-primary)] font-medium">Filtro Anti-Número Internacional</strong>
+                  <span className="text-[11px] text-[var(--text-secondary)]">
+                    Controla o ingresso de números com DDI estrangeiro fora do Brasil (+55).
+                  </span>
+                </div>
+                <HeroSwitch
+                  checked={antiIntl}
+                  onChange={setAntiIntl}
+                />
+              </div>
+
+              {antiIntl && (
+                <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3.5">
+                  <div className="flex items-center justify-between bg-[var(--bg-surface)] p-3 rounded-xl border border-[var(--border-subtle)]">
+                    <div>
+                      <strong className="block text-[var(--text-primary)] text-[11px] font-medium">
+                        Permitir Internacionais Adicionados por Administradores (Recomendado)
+                      </strong>
+                      <span className="text-[10px] text-[var(--text-secondary)]">
+                        Amigos e contatos de fora adicionados manualmente por você ou outros admins não serão expulsos.
+                      </span>
+                    </div>
+                    <HeroSwitch
+                      checked={allowIfAddedByAdmin}
+                      onChange={setAllowIfAddedByAdmin}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <span className="text-[var(--text-secondary)] font-medium">Ação para estrangeiros não autorizados:</span>
+                    <select
+                      value={antiIntlAction}
+                      onChange={(e) => setAntiIntlAction(e.target.value as any)}
+                      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[var(--text-primary)] text-[11px] focus:border-[var(--accent)] outline-none"
+                    >
+                      <option value="alert_only">Apenas Registrar Alerta no Radar</option>
+                      <option value="kick">Expulsar Imediatamente do Grupo</option>
+                    </select>
+                  </div>
+
+                  {/* Lista Branca de Contatos Internacionais Confiaveis */}
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[var(--text-primary)] font-semibold flex items-center gap-1.5">
+                        <Globe className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        <span>Lista Branca de Números Internacionais Confiáveis</span>
+                      </span>
+                      <span className="text-[10px] text-[var(--text-secondary)]">Nunca serão expulsos</span>
+                    </div>
+                    <p className="text-[11px] text-[var(--text-secondary)]">
+                      Cadastre números específicos com DDI de pessoas do exterior para liberação automática permanente.
+                    </p>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={newWhiteNumber}
+                        onChange={(e) => setNewWhiteNumber(e.target.value)}
+                        onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), handleAddWhitelistedNumber())}
+                        placeholder="Ex: 5511912776643 ou 351912345678"
+                        className="flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder-[var(--text-tertiary)] focus:border-[var(--accent)] outline-none"
+                      />
+                      <HeroButton
+                        type="button"
+                        size="sm"
+                        variant="primary"
+                        onClick={handleAddWhitelistedNumber}
+                        className="bg-[var(--accent)] hover:opacity-90 text-[var(--accent-foreground)] shadow-xs"
+                      >
+                        Adicionar
+                      </HeroButton>
+                    </div>
+
+                    {whitelistedNumbers.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1.5">
+                        {whitelistedNumbers.map((num) => (
+                          <span
+                            key={num}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent)]/30 bg-[var(--accent)]/10 px-3 py-1 text-[11px] text-[var(--accent)] font-mono"
+                          >
+                            <span>+{num}</span>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveWhitelistedNumber(num)}
+                              className="text-[var(--accent)] hover:opacity-75 transition-opacity"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Anti-Raid / Bot Defense */}
+            <div className="flex items-center justify-between rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
+              <div>
+                <strong className="block text-[var(--text-primary)] font-medium">Defesa Anti-Raid &amp; Anti-Bot</strong>
+                <span className="text-[11px] text-[var(--text-secondary)]">
+                  Revoga o link de convite se múltiplos membros entrarem simultaneamente para conter invasões.
+                </span>
+              </div>
+              <HeroSwitch
+                checked={antiRaid}
+                onChange={setAntiRaid}
+              />
+            </div>
+
+            {/* Moderacao Inteligente de Links */}
+            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 space-y-3.5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <strong className="block text-[var(--text-primary)] font-medium">Moderação Inteligente de Links</strong>
+                  <span className="text-[11px] text-[var(--text-secondary)]">
+                    Verifica links sem prejudicar postagens normais em grupos de divulgação.
+                  </span>
+                </div>
+                <HeroSwitch
+                  checked={antiLink}
+                  onChange={setAntiLink}
+                />
+              </div>
+
+              {antiLink && (
+                <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5 text-[11px]">
+                  <div className="flex items-center justify-between py-1">
+                    <span className="text-[var(--text-secondary)]">
+                      Permitir links em grupos de divulgação / links (Não remover posts normais de membros)
+                    </span>
+                    <HeroSwitch
+                      checked={allowLinksInLinkGroups}
+                      onChange={setAllowLinksInLinkGroups}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between py-1">
+                    <span className="text-[var(--text-secondary)]">
+                      Inspeção de ameaças (Apagar apenas se for comprovadamente golpe, vírus, phishing ou Pix falso)
+                    </span>
+                    <HeroSwitch
+                      checked={checkMaliciousOnly}
+                      onChange={setCheckMaliciousOnly}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between pt-1.5">
+                    <span className="text-[var(--text-secondary)]">Ação para links maliciosos:</span>
+                    <select
+                      value={antiLinkAction}
+                      onChange={(e) => setAntiLinkAction(e.target.value as any)}
+                      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[var(--text-primary)] text-[11px] focus:border-[var(--accent)] outline-none"
+                    >
+                      <option value="delete_and_warn">Apagar e Advertir (Até 3 advertências)</option>
+                      <option value="delete_and_kick">Apagar e Expulsar Imediatamente</option>
+                      <option value="warn_only">Apenas Registrar Alerta</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* POLITICA MINUCIOSA DE POSTAGENS E MIDIAS */}
+            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 space-y-3.5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <strong className="block text-[var(--text-primary)] font-medium">Política de Mídias &amp; Tipos de Postagem</strong>
+                  <span className="text-[11px] text-[var(--text-secondary)]">
+                    Defina individualmente quais formatos de mídia são permitidos no grupo.
+                  </span>
+                </div>
+                <HeroSwitch
+                  checked={mediaPolicyEnabled}
+                  onChange={setMediaPolicyEnabled}
+                />
+              </div>
+
+              {mediaPolicyEnabled && (
+                <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3 text-[11px]">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                    <label className="flex items-center gap-2 cursor-pointer bg-[var(--bg-surface)] p-2.5 rounded-xl border border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)]/40 transition-colors">
+                      <input
+                        type="checkbox"
+                        checked={allowImages}
+                        onChange={(e) => setAllowImages(e.target.checked)}
+                        className="rounded border-[var(--border-subtle)] text-[var(--accent)] focus:ring-[var(--accent)]"
+                      />
+                      <Image className="h-3.5 w-3.5 text-[var(--accent)]" />
+                      <span>Fotos</span>
+                    </label>
+
+                    <label className="flex items-center gap-2 cursor-pointer bg-[var(--bg-surface)] p-2.5 rounded-xl border border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)]/40 transition-colors">
+                      <input
+                        type="checkbox"
+                        checked={allowVideos}
+                        onChange={(e) => setAllowVideos(e.target.checked)}
+                        className="rounded border-[var(--border-subtle)] text-[var(--accent)] focus:ring-[var(--accent)]"
+                      />
+                      <Video className="h-3.5 w-3.5 text-[var(--accent)]" />
+                      <span>Vídeos</span>
+                    </label>
+
+                    <label className="flex items-center gap-2 cursor-pointer bg-[var(--bg-surface)] p-2.5 rounded-xl border border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)]/40 transition-colors">
+                      <input
+                        type="checkbox"
+                        checked={allowAudios}
+                        onChange={(e) => setAllowAudios(e.target.checked)}
+                        className="rounded border-[var(--border-subtle)] text-[var(--accent)] focus:ring-[var(--accent)]"
+                      />
+                      <Mic className="h-3.5 w-3.5 text-[var(--accent)]" />
+                      <span>Áudios</span>
+                    </label>
+
+                    <label className="flex items-center gap-2 cursor-pointer bg-[var(--bg-surface)] p-2.5 rounded-xl border border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)]/40 transition-colors">
+                      <input
+                        type="checkbox"
+                        checked={allowStickers}
+                        onChange={(e) => setAllowStickers(e.target.checked)}
+                        className="rounded border-[var(--border-subtle)] text-[var(--accent)] focus:ring-[var(--accent)]"
+                      />
+                      <Smile className="h-3.5 w-3.5 text-[var(--accent)]" />
+                      <span>Figurinhas</span>
+                    </label>
+
+                    <label className="flex items-center gap-2 cursor-pointer bg-[var(--bg-surface)] p-2.5 rounded-xl border border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)]/40 transition-colors">
+                      <input
+                        type="checkbox"
+                        checked={allowDocuments}
+                        onChange={(e) => setAllowDocuments(e.target.checked)}
+                        className="rounded border-[var(--border-subtle)] text-[var(--accent)] focus:ring-[var(--accent)]"
+                      />
+                      <FileText className="h-3.5 w-3.5 text-[var(--accent)]" />
+                      <span>Documentos</span>
+                    </label>
+
+                    <label className="flex items-center gap-2 cursor-pointer bg-[var(--bg-surface)] p-2.5 rounded-xl border border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)]/40 transition-colors">
+                      <input
+                        type="checkbox"
+                        checked={blockStickerFlood}
+                        onChange={(e) => setBlockStickerFlood(e.target.checked)}
+                        className="rounded border-[var(--border-subtle)] text-[var(--accent)] focus:ring-[var(--accent)]"
+                      />
+                      <Zap className="h-3.5 w-3.5 text-rose-500" />
+                      <span>Anti-Flood</span>
+                    </label>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* IA Vision & Defesa Visual */}
+            <div className="rounded-2xl border border-[var(--accent)]/30 bg-[var(--accent)]/5 p-4 sm:p-5 space-y-3.5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <strong className="block text-[var(--text-primary)] font-medium flex items-center gap-2">
+                    <SparklesAnimated size={15} />
+                    <span>IA Vision &amp; OCR (Inspeção de Imagens)</span>
+                  </strong>
+                  <span className="text-[11px] text-[var(--text-secondary)]">
+                    Examina fotos para detectar e apagar QR Codes fraudulentos e banners de golpe.
+                  </span>
+                </div>
+                <HeroSwitch
+                  checked={visionEnabled}
+                  onChange={setVisionEnabled}
+                />
+              </div>
+
+              {visionEnabled && (
+                <div className="pt-3 border-t border-[var(--accent)]/15 space-y-2.5 text-[11px]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[var(--text-secondary)]">Nível de Rigor da IA Vision:</span>
+                    <select
+                      value={visionStrictness}
+                      onChange={(e: any) => setVisionStrictness(e.target.value)}
+                      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[var(--text-primary)] cursor-pointer focus:border-[var(--accent)] outline-none"
+                    >
+                      <option value="safe">Seguro (Protege postagens normais de vendas/panfletos)</option>
+                      <option value="moderate">Moderado</option>
+                      <option value="strict">Rigoroso (Bloqueia qualquer banner com texto)</option>
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1.5">
+                    <label className="flex items-center gap-2 cursor-pointer text-[var(--text-primary)]">
+                      <input
+                        type="checkbox"
+                        checked={visionBlockPix}
+                        onChange={(e) => setVisionBlockPix(e.target.checked)}
+                        className="rounded border-[var(--border-subtle)] text-[var(--accent)]"
+                      />
+                      <span>Bloquear QR Code Pix</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer text-[var(--text-primary)]">
+                      <input
+                        type="checkbox"
+                        checked={visionBlockScam}
+                        onChange={(e) => setVisionBlockScam(e.target.checked)}
+                        className="rounded border-[var(--border-subtle)] text-[var(--accent)]"
+                      />
+                      <span>Bloquear Banners Scam</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer text-[var(--text-primary)]">
+                      <input
+                        type="checkbox"
+                        checked={visionBlockAdult}
+                        onChange={(e) => setVisionBlockAdult(e.target.checked)}
+                        className="rounded border-[var(--border-subtle)] text-[var(--accent)]"
+                      />
+                      <span>Bloquear Adulto</span>
+                    </label>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Anti-Spam / Anti-Flood */}
+            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 space-y-3.5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <strong className="block text-[var(--text-primary)] font-medium">Anti-Spam &amp; Flood de Mensagens</strong>
+                  <span className="text-[11px] text-[var(--text-secondary)]">
+                    Controla o envio repetitivo ou disparos contínuos de mensagens por um mesmo membro.
+                  </span>
+                </div>
+                <HeroSwitch
+                  checked={antiSpamEnabled}
+                  onChange={setAntiSpamEnabled}
+                />
+              </div>
+
+              {antiSpamEnabled && (
+                <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5 text-[11px]">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <span className="text-[var(--text-secondary)] block mb-1">Máximo de mensagens:</span>
+                      <input
+                        type="number"
+                        min={2}
+                        max={20}
+                        value={maxMsgsWindow}
+                        onChange={(e) => setMaxMsgsWindow(Number(e.target.value))}
+                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] outline-none"
+                      />
+                    </div>
+                    <div>
+                      <span className="text-[var(--text-secondary)] block mb-1">Em intervalo de segundos:</span>
+                      <input
+                        type="number"
+                        min={5}
+                        max={60}
+                        value={windowSecs}
+                        onChange={(e) => setWindowSecs(Number(e.target.value))}
+                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="text-[var(--text-secondary)]">Bloquear mensagens consecutivas idênticas</span>
+                    <HeroSwitch
+                      checked={blockDuplicateMessages}
+                      onChange={setBlockDuplicateMessages}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Controle de Notificacoes de Sincronizacao */}
+            <div className="flex items-center justify-between rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
+              <div>
+                <strong className="block text-[var(--text-primary)] font-medium">Silenciar Avisos de Sincronização de Rotina</strong>
+                <span className="text-[11px] text-[var(--text-secondary)]">
+                  Desativa os alertas repetidos de conexão e sincronização de grupos em segundo plano.
+                </span>
+              </div>
+              <HeroSwitch
+                checked={suppressSyncNotifications}
+                onChange={setSuppressSyncNotifications}
+              />
+            </div>
+
+            <HeroButton
+              type="submit"
+              variant="primary"
+              loading={isSavingPolicies}
+              className="w-full bg-[var(--accent)] hover:opacity-90 text-[var(--accent-foreground)] shadow-xs flex items-center justify-center gap-2"
+            >
+              <ShieldCheck className="h-4 w-4" />
+              <span>Salvar Regras de Blindagem</span>
+            </HeroButton>
+          </form>
+        </HeroCard>
+      </div>
+
+      {/* SECAO DEDICADA: GESTAO DE LISTA NEGRA INTELIGENTE (BLACKLIST) */}
+      <HeroCard className="space-y-5 p-6 sm:p-7">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-rose-500/10 text-rose-500 border border-rose-500/20">
+              <UserX className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2">
+                <span>Lista Negra Inteligente &amp; Inteligência contra Golpes</span>
+                <HeroBadge variant="danger" size="sm">
+                  {blacklistEntries.length} Ameaças
+                </HeroBadge>
+              </h3>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Bloqueio automático de botnets de raid, fazendas de spam internacional e golpistas reportados
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <HeroButton
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={handleSyncThreatFeeds}
+            >
+              <RefreshCw className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>Sincronizar Feeds</span>
+            </HeroButton>
+
+            <HeroButton
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setShowBulkImport(!showBulkImport)}
+            >
+              <Upload className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>Importar em Lote</span>
+            </HeroButton>
+
+            <HeroButton
+              type="button"
+              variant="danger"
+              size="sm"
+              onClick={() => setShowAddBlacklist(!showAddBlacklist)}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Novo Bloqueio</span>
+            </HeroButton>
+          </div>
+        </div>
+
+        {/* Modal / Form de Novo Bloqueio Manual */}
+        {showAddBlacklist && (
+          <div className="rounded-2xl border border-rose-500/30 bg-rose-500/5 p-5 space-y-4 animate-fadeIn">
+            <div className="flex items-center justify-between">
+              <strong className="text-xs text-[var(--text-primary)] flex items-center gap-1.5 font-semibold">
+                <Plus className="h-4 w-4 text-rose-500" />
+                <span>Cadastrar Novo Número ou Prefixo na Lista Negra</span>
+              </strong>
+              <button
+                type="button"
+                onClick={() => setShowAddBlacklist(false)}
+                className="text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+              <div>
+                <label className="text-[11px] text-[var(--text-secondary)] block mb-1">Número ou Prefixo:</label>
+                <input
+                  type="text"
+                  value={newPattern}
+                  onChange={(e) => setNewPattern(e.target.value)}
+                  placeholder="Ex: 5511999990001 ou 23480"
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-xs text-[var(--text-primary)] focus:outline-none focus:border-rose-500"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-[var(--text-secondary)] block mb-1">Motivo do Bloqueio:</label>
+                <input
+                  type="text"
+                  value={newReason}
+                  onChange={(e) => setNewReason(e.target.value)}
+                  placeholder="Ex: Golpe do Pix / Botnet"
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-xs text-[var(--text-primary)] focus:outline-none focus:border-rose-500"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-[var(--text-secondary)] block mb-1">Nível de Risco:</label>
+                <select
+                  value={newThreatLevel}
+                  onChange={(e: any) => setNewThreatLevel(e.target.value)}
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-xs text-[var(--text-primary)] focus:outline-none focus:border-rose-500"
+                >
+                  <option value="high">Alto Risco</option>
+                  <option value="critical">Crítico (Expulsão Imediata)</option>
+                  <option value="medium">Médio</option>
+                </select>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2.5 pt-1">
+              <HeroButton
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setShowAddBlacklist(false)}
+              >
+                Cancelar
+              </HeroButton>
+              <HeroButton
+                type="button"
+                variant="danger"
+                size="sm"
+                onClick={handleAddBlacklistEntry}
+              >
+                Salvar Bloqueio
+              </HeroButton>
+            </div>
+          </div>
+        )}
+
+        {/* Modal / Form de Importacao em Lote */}
+        {showBulkImport && (
+          <div className="rounded-2xl border border-[var(--accent)]/30 bg-[var(--accent)]/5 p-5 space-y-4 animate-fadeIn">
+            <div className="flex items-center justify-between">
+              <strong className="text-xs text-[var(--text-primary)] flex items-center gap-2 font-semibold">
+                <Upload className="h-4 w-4 text-[var(--accent)]" />
+                <span>Importação em Lote de Números e Prefixos</span>
+              </strong>
+              <button
+                type="button"
+                onClick={() => setShowBulkImport(false)}
+                className="text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-[11px] text-[var(--text-secondary)]">
+              Cole abaixo uma lista de telefones (separados por quebra de linha, vírgula ou ponto e vírgula). Números com 3 a 5 dígitos serão cadastrados como prefixos e números longos como telefones exatos.
+            </p>
+            <textarea
+              rows={4}
+              value={bulkImportText}
+              onChange={(e) => setBulkImportText(e.target.value)}
+              placeholder="5511999990001&#10;5511999990002&#10;23470&#10;628"
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs text-[var(--text-primary)] font-mono focus:outline-none focus:border-[var(--accent)]"
+            />
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
+              <input
+                type="text"
+                value={bulkImportReason}
+                onChange={(e) => setBulkImportReason(e.target.value)}
+                placeholder="Motivo padrão (ex: Raid reportada em 27/10)"
+                className="w-full sm:w-1/2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
+              />
+              <div className="flex gap-2.5 w-full sm:w-auto justify-end">
+                <HeroButton
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setShowBulkImport(false)}
+                  className="flex items-center gap-1.5"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>Cancelar</span>
+                </HeroButton>
+                <HeroButton
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={handleBulkImport}
+                  className="bg-[var(--accent)] hover:opacity-90 text-[var(--accent-foreground)] shadow-xs flex items-center gap-1.5"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Processar Importação</span>
+                </HeroButton>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Tabela de Entradas da Blacklist */}
+        <div className="space-y-3.5">
+          <div className="flex items-center justify-between gap-2.5">
+            <input
+              type="text"
+              value={blacklistSearch}
+              onChange={(e) => setBlacklistSearch(e.target.value)}
+              placeholder="Buscar ameaça ou número..."
+              className="w-full sm:w-72 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs text-[var(--text-primary)] placeholder-[var(--text-tertiary)] focus:border-[var(--accent)] focus:outline-none"
+            />
+            <a
+              href="/api/group-admin/blacklist/export?format=csv"
+              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-elevated)] px-3.5 py-2 text-xs font-semibold text-[var(--text-primary)] flex items-center gap-2 transition-colors shadow-2xs"
+            >
+              <Download className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+              <span>Exportar CSV</span>
+            </a>
+          </div>
+
+          <div className="overflow-x-auto rounded-2xl border border-[var(--border-subtle)]">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]">
+                  <th className="p-3 font-semibold">Padrao / Numero</th>
+                  <th className="p-3 font-semibold">Tipo</th>
+                  <th className="p-3 font-semibold">Motivo da Ameaca</th>
+                  <th className="p-3 font-semibold">Origem</th>
+                  <th className="p-3 font-semibold">Risco</th>
+                  <th className="p-3 font-semibold text-center">Bloqueios</th>
+                  <th className="p-3 font-semibold text-right">Acao</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)] text-[var(--text-primary)]">
+                {filteredBlacklist.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="p-6 text-center text-[var(--text-secondary)]">
+                      Nenhuma ameaca encontrada com o termo buscado.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredBlacklist.map((item) => (
+                    <tr key={item.id} className="hover:bg-[var(--bg-canvas)] transition-colors">
+                      <td className="p-3 font-mono font-semibold text-rose-500 dark:text-rose-400">
+                        {item.type === 'prefix' ? `+${item.pattern}*` : `+${item.pattern}`}
+                      </td>
+                      <td className="p-3 text-[11px] text-[var(--text-secondary)]">
+                        {item.type === 'prefix' ? 'Prefixo / Faixa' : 'Numero Exato'}
+                      </td>
+                      <td className="p-3">
+                        <span className="block font-medium text-[var(--text-primary)]">{item.reason}</span>
+                        {item.notes && <span className="text-[10px] text-[var(--text-secondary)] block">{item.notes}</span>}
+                      </td>
+                      <td className="p-3">
+                        <HeroBadge
+                          variant={item.source === 'threat_intel' ? 'primary' : 'neutral'}
+                          size="sm"
+                        >
+                          {item.source === 'threat_intel' ? 'Threat Intel' : 'Manual'}
+                        </HeroBadge>
+                      </td>
+                      <td className="p-3">
+                        <HeroBadge
+                          variant={item.threatLevel === 'critical' ? 'danger' : 'warning'}
+                          size="sm"
+                        >
+                          {item.threatLevel === 'critical' ? 'Critico' : 'Alto'}
+                        </HeroBadge>
+                      </td>
+                      <td className="p-3 font-mono text-[var(--text-secondary)] text-center">
+                        {item.hitsCount || 0}
+                      </td>
+                      <td className="p-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveBlacklistEntry(item.id, item.pattern)}
+                          className="rounded-lg p-1 text-[var(--text-secondary)] hover:text-rose-500 hover:bg-[var(--bg-canvas)] transition-colors"
+                          title="Remover da lista negra"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </HeroCard>
+
+      {/* Simulador de Cenários de Teste */}
+      <HeroCard className="p-6 sm:p-7 space-y-4">
+        <h4 className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-2">
+          <SparklesAnimated size={16} />
+          <span>Simulador de Cenários de Blindagem em Tempo Real</span>
+        </h4>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <HeroButton
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => handleSimulate('intl_join', 'Entrada Estrangeira (+1)')}
+            className="w-full flex items-center justify-center gap-1.5"
+          >
+            <Globe className="h-3.5 w-3.5 text-sky-500" />
+            <span>Entrada Estrangeira</span>
+          </HeroButton>
+          <HeroButton
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => handleSimulate('blacklist_join', 'Invasor em Lista Negra')}
+            className="w-full flex items-center justify-center gap-1.5"
+          >
+            <UserX className="h-3.5 w-3.5 text-rose-500" />
+            <span>Invasor Lista Negra</span>
+          </HeroButton>
+          <HeroButton
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => handleSimulate('raid_attack', 'Ataque Raid em Massa')}
+            className="w-full flex items-center justify-center gap-1.5"
+          >
+            <Zap className="h-3.5 w-3.5 text-amber-500" />
+            <span>Ataque Raid em Massa</span>
+          </HeroButton>
+          <HeroButton
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => handleSimulate('anti_link', 'Link Proibido')}
+            className="w-full flex items-center justify-center gap-1.5"
+          >
+            <AlertTriangle className="h-3.5 w-3.5 text-orange-500" />
+            <span>Link Proibido</span>
+          </HeroButton>
+        </div>
+      </HeroCard>
+
+      {/* Tabela de Grupos Administrados */}
+      <HeroCard className="overflow-hidden p-0 rounded-3xl">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 border-b border-[var(--border-subtle)] p-6">
+          <div>
+            <h3 className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2.5">
+              <UsersAnimated size={18} />
+              <span>Comunidades sob Minha Administração ({adminGroups.length})</span>
+            </h3>
+            <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+              Selecione quais grupos terão o bot ativo para responder comandos e moderar
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[var(--text-tertiary)]" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Filtrar grupos..."
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pl-8 pr-3.5 py-2 text-xs text-[var(--text-primary)] placeholder-[var(--text-tertiary)] focus:outline-none focus:border-[var(--accent)]"
+              />
+            </div>
+            <HeroButton
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => handleBatchToggle('enable_all')}
+              className="flex items-center gap-1.5"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+              <span>Ativar em Todos</span>
+            </HeroButton>
+            <HeroButton
+              type="button"
+              variant="danger"
+              size="sm"
+              onClick={() => handleBatchToggle('disable_all')}
+              className="flex items-center gap-1.5"
+            >
+              <XCircle className="h-3.5 w-3.5" />
+              <span>Desativar Todos</span>
+            </HeroButton>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]">
+                <th className="p-4 font-semibold">Grupo</th>
+                <th className="p-4 font-semibold">Atuação do Bot</th>
+                <th className="p-4 font-semibold">Meu Papel</th>
+                <th className="p-4 font-semibold">Membros</th>
+                <th className="p-4 font-semibold">Status Chat</th>
+                <th className="p-4 font-semibold text-right">Ações de Gestão</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--border-subtle)] text-[var(--text-primary)]">
+              {filteredAdminGroups.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="p-8 text-center text-[var(--text-secondary)]">
+                    Nenhum grupo administrado encontrado com os filtros selecionados.
+                  </td>
+                </tr>
+              ) : (
+                filteredAdminGroups.map((g) => {
+                  const isBotActive = g.isBotActive !== false;
+                  const isMuted = g.isReadOnly;
+
+                  return (
+                    <tr
+                      key={g.id}
+                      className={`hover:bg-[var(--bg-canvas)] transition-colors ${
+                        !isBotActive ? 'opacity-65' : ''
+                      }`}
+                    >
+                      <td className="p-4 font-medium">
+                        <div className="flex flex-col">
+                          <span className="font-semibold text-sm text-[var(--text-primary)]">{g.name}</span>
+                          <span className="text-[11px] text-[var(--text-tertiary)] font-mono">{g.id}</span>
+                        </div>
+                      </td>
+
+                      <td className="p-4">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleBot(g.id, g.name, !isBotActive)}
+                          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition-all cursor-pointer ${
+                            isBotActive
+                              ? 'bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/30'
+                              : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)]'
+                          }`}
+                        >
+                          <Radio className={`h-3 w-3 ${isBotActive ? 'text-[var(--accent)] animate-pulse' : 'text-[var(--text-tertiary)]'}`} />
+                          <span>{isBotActive ? 'Ativo' : 'Pausado'}</span>
+                        </button>
+                      </td>
+
+                      <td className="p-4">
+                        <HeroBadge
+                          variant={g.isOwner ? 'warning' : 'primary'}
+                          size="sm"
+                        >
+                          {g.isOwner ? 'Dono (Owner)' : 'Administrador'}
+                        </HeroBadge>
+                      </td>
+
+                      <td className="p-4 text-[var(--text-secondary)] font-mono">
+                        {g.participantsCount || '-'}
+                      </td>
+
+                      <td className="p-4">
+                        <HeroBadge
+                          variant={isMuted ? 'warning' : 'neutral'}
+                          size="sm"
+                        >
+                          {isMuted ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+                          <span>{isMuted ? 'Apenas Admins' : 'Aberto'}</span>
+                        </HeroBadge>
+                      </td>
+
+                      <td className="p-4 text-right">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleMute(g)}
+                            className={`rounded-xl border p-2 text-xs transition-colors cursor-pointer ${
+                              isMuted
+                                ? 'border-amber-500/30 bg-amber-500/10 text-amber-500 hover:bg-amber-500/20'
+                                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-elevated)]'
+                            }`}
+                            title={isMuted ? 'Abrir conversa para todos' : 'Silenciar grupo (apenas admins)'}
+                          >
+                            {isMuted ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleRevokeLink(g)}
+                            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-xs text-[var(--text-secondary)] hover:text-rose-500 hover:bg-[var(--bg-surface-elevated)] transition-colors cursor-pointer"
+                            title="Resetar e revogar link de convite"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5 text-rose-500" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </HeroCard>
+
+      {/* Modal de Auditoria Minuciosa de Grupos por IA */}
+      <DeepGroupAuditModal
+        isOpen={showDeepAuditModal}
+        onClose={() => setShowDeepAuditModal(false)}
+        onApplyRecommendedPolicy={() => handleApplyPreset('recommended')}
+      />
+    </div>
+  );
+};
