@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { query } from '../database/connection.js';
 import type {
@@ -15,6 +16,7 @@ import type {
   GroupSecurityConfig,
   GroupSecurityEvent,
   MemberWarning,
+  PendingMemberPresentation,
 } from '../types/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -32,12 +34,23 @@ const GROUP_SECURITY_CONFIG_FILE = path.join(DATA_DIR, 'group_security_config.js
 const GROUP_SECURITY_EVENTS_FILE = path.join(DATA_DIR, 'group_security_events.json');
 const GROUP_WARNS_FILE = path.join(DATA_DIR, 'group_warns.json');
 const SWARM_PREDICTIONS_FILE = path.join(DATA_DIR, 'swarm_predictions.json');
+const PENDING_PRESENTATIONS_FILE = path.join(DATA_DIR, 'pending_presentations.json');
 
 export const DEFAULT_GROUP_SECURITY_CONFIG: GroupSecurityConfig = {
   enabled: true,
   mode: 'recommended',
   suppressSyncNotifications: true,
-  activeGroupIds: [],
+  activeGroupIds: undefined,
+  presentation: {
+    enabled: true,
+    deadlineHours: 24,
+    welcomeTemplate: `👋 Olá @{membro}, seja muito bem-vindo(a) ao grupo *{grupo}*!\n\n📌 *APRESENTAÇÃO OBRIGATÓRIA DE NOVO MEMBRO*\nPara mantermos a ordem, segurança e acolhimento na nossa comunidade, solicitamos que faça sua apresentação enviando:\n\n👤 *Nome:*\n📸 *Foto:* (foto sua ou avatar)\n🎂 *Idade:*\n📍 *Cidade e Estado:*\n🔮 *Vertente / O que você segue ou estuda:*\n📖 *Confirmação de leitura das Regras do Grupo*\n\n⏳ *ATENÇÃO AO PRAZO:* Você tem até *{prazo} horas* para realizar sua apresentação aqui no grupo.\n⚠️ *Caso não se apresente dentro de {prazo}h, o sistema de moderação automática efetuará a sua remoção.*\n\nFique à vontade e participe com respeito! ✨`,
+    autoKickOnTimeout: true,
+    notifyOnTimeout: true,
+    timeoutKickMessage: `⚠️ @{membro} o prazo de {prazo} horas para apresentação no grupo *{grupo}* expirou sem resposta. Conforme as regras da comunidade, você foi removido automaticamente pela administração.`,
+    confirmOnPresentation: true,
+    confirmMessage: `✅ Olá @{membro}, sua apresentação foi registrada com sucesso! Seja muito bem-vindo(a) ao grupo *{grupo}*! 🎉`,
+  },
   joinRequests: {
     enabled: true,
     autoReview: true,
@@ -816,6 +829,10 @@ export class StorageService {
         mode: parsed.mode || DEFAULT_GROUP_SECURITY_CONFIG.mode || 'recommended',
         suppressSyncNotifications: parsed.suppressSyncNotifications ?? DEFAULT_GROUP_SECURITY_CONFIG.suppressSyncNotifications ?? true,
         activeGroupIds: Array.isArray(parsed.activeGroupIds) ? parsed.activeGroupIds : undefined,
+        presentation: {
+          ...DEFAULT_GROUP_SECURITY_CONFIG.presentation,
+          ...parsed.presentation,
+        },
         joinRequests: {
           ...DEFAULT_GROUP_SECURITY_CONFIG.joinRequests,
           ...parsed.joinRequests,
@@ -897,11 +914,7 @@ export class StorageService {
     }
 
     if (Array.isArray(config.activeGroupIds)) {
-      if (config.activeGroupIds.length > 0) {
-        return config.activeGroupIds.includes(groupId);
-      }
-      // Se a lista estiver vazia (estado padrão), atua em todos os grupos onde é administrador
-      return true;
+      return config.activeGroupIds.includes(groupId);
     }
 
     return true;
@@ -1038,6 +1051,127 @@ export class StorageService {
     } catch {
       // ignore
     }
+  }
+
+  // --- Apresentação Obrigatória de Novos Membros (Prazo 24h & Auto-Kick) ---
+  public getPendingPresentations(userId?: string): PendingMemberPresentation[] {
+    const file = this.getFilePath(PENDING_PRESENTATIONS_FILE, 'pending_presentations.json', userId);
+    try {
+      if (fs.existsSync(file)) {
+        return JSON.parse(fs.readFileSync(file, 'utf-8'));
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  }
+
+  public savePendingPresentations(list: PendingMemberPresentation[], userId?: string): void {
+    const file = this.getFilePath(PENDING_PRESENTATIONS_FILE, 'pending_presentations.json', userId);
+    try {
+      fs.writeFileSync(file, JSON.stringify(list, null, 2), 'utf-8');
+    } catch (e: any) {
+      console.error('[Storage] Erro ao salvar apresentações pendentes:', e?.message || e);
+    }
+  }
+
+  public addPendingPresentation(
+    groupId: string,
+    groupName: string,
+    participantJid: string,
+    phone: string,
+    deadlineHours: number = 24,
+    userId?: string
+  ): PendingMemberPresentation {
+    const list = this.getPendingPresentations(userId);
+    const cleanPhone = phone.replace(/\D/g, '');
+    const now = new Date();
+    const deadline = new Date(now.getTime() + deadlineHours * 60 * 60 * 1000);
+
+    // Evita duplicar se ja existir registro pendente ativo para este membro no grupo
+    const existingIndex = list.findIndex(
+      (p) => p.groupId === groupId && (p.phone === cleanPhone || p.participantJid === participantJid) && !p.removed && !p.presented
+    );
+
+    if (existingIndex >= 0) {
+      list[existingIndex].deadlineAt = deadline.toISOString();
+      list[existingIndex].deadlineHours = deadlineHours;
+      list[existingIndex].welcomeSent = true;
+      this.savePendingPresentations(list, userId);
+      return list[existingIndex];
+    }
+
+    const newItem: PendingMemberPresentation = {
+      id: crypto.randomUUID ? crypto.randomUUID() : `pres_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      groupId,
+      groupName,
+      participantJid,
+      phone: cleanPhone,
+      joinedAt: now.toISOString(),
+      deadlineAt: deadline.toISOString(),
+      deadlineHours,
+      welcomeSent: true,
+      presented: false,
+      presentedAt: null,
+      removed: false,
+      removedAt: null,
+    };
+
+    list.unshift(newItem);
+    if (list.length > 500) {
+      list.length = 500;
+    }
+    this.savePendingPresentations(list, userId);
+    return newItem;
+  }
+
+  public markMemberPresented(groupId: string, phoneOrJid: string, userId?: string): PendingMemberPresentation | null {
+    const list = this.getPendingPresentations(userId);
+    const cleanPhone = phoneOrJid.replace(/\D/g, '');
+
+    const item = list.find(
+      (p) =>
+        p.groupId === groupId &&
+        !p.presented &&
+        !p.removed &&
+        (p.phone === cleanPhone || (cleanPhone.length >= 8 && p.phone.includes(cleanPhone)) || p.participantJid.includes(cleanPhone))
+    );
+
+    if (item) {
+      item.presented = true;
+      item.presentedAt = new Date().toISOString();
+      this.savePendingPresentations(list, userId);
+      return item;
+    }
+
+    return null;
+  }
+
+  public getExpiredPendingPresentations(userId?: string): PendingMemberPresentation[] {
+    const list = this.getPendingPresentations(userId);
+    const nowTime = Date.now();
+
+    return list.filter((p) => {
+      if (p.presented || p.removed) return false;
+      const deadlineTime = new Date(p.deadlineAt).getTime();
+      return nowTime >= deadlineTime;
+    });
+  }
+
+  public markMemberRemoved(id: string, userId?: string): void {
+    const list = this.getPendingPresentations(userId);
+    const item = list.find((p) => p.id === id);
+    if (item) {
+      item.removed = true;
+      item.removedAt = new Date().toISOString();
+      this.savePendingPresentations(list, userId);
+    }
+  }
+
+  public deletePendingPresentation(id: string, userId?: string): void {
+    let list = this.getPendingPresentations(userId);
+    list = list.filter((p) => p.id !== id);
+    this.savePendingPresentations(list, userId);
   }
 }
 

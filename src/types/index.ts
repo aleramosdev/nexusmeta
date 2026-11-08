@@ -247,8 +247,8 @@ export interface PerformanceMetrics {
 // ========================================================
 // GESTÃO & DEFESA DE GRUPOS (BOT DE ADMINISTRAÇÃO)
 // ========================================================
-export type GroupEventAction = 'join' | 'leave' | 'remove' | 'warn' | 'link_revoked' | 'msg_deleted' | 'group_closed' | 'group_opened';
-export type GroupSecurityFlag = 'blacklist' | 'international' | 'bot_detected' | 'anti_link' | 'malicious_link' | 'anti_flood' | 'anti_crash' | 'bad_words' | 'media_blocked' | 'admin_command' | 'normal';
+export type GroupEventAction = 'join' | 'leave' | 'remove' | 'warn' | 'link_revoked' | 'msg_deleted' | 'group_closed' | 'group_opened' | 'request_approved' | 'request_rejected' | 'presentation_welcome' | 'presentation_done' | 'presentation_kick';
+export type GroupSecurityFlag = 'blacklist' | 'international' | 'bot_detected' | 'anti_link' | 'malicious_link' | 'anti_flood' | 'anti_crash' | 'bad_words' | 'media_blocked' | 'admin_command' | 'presentation_timeout' | 'presentation_completed' | 'normal';
 
 export interface GroupSecurityEvent {
   id: string;
@@ -296,11 +296,40 @@ export interface PendingJoinRequest {
   isInternational?: boolean;
 }
 
+export interface MemberPresentationConfig {
+  enabled: boolean;
+  deadlineHours: number; // default: 24h
+  welcomeTemplate: string; // Mensagem com {membro}, {nome}, {grupo}, {prazo}
+  autoKickOnTimeout: boolean;
+  notifyOnTimeout: boolean;
+  timeoutKickMessage?: string;
+  confirmOnPresentation?: boolean;
+  confirmMessage?: string;
+}
+
+export interface PendingMemberPresentation {
+  id: string;
+  groupId: string;
+  groupName: string;
+  participantJid: string;
+  phone: string;
+  joinedAt: string;
+  deadlineAt: string; // ISO string (joinedAt + deadlineHours)
+  deadlineHours: number;
+  welcomeSent: boolean;
+  presented: boolean;
+  presentedAt?: string | null;
+  removed: boolean;
+  removedAt?: string | null;
+  notes?: string;
+}
+
 export interface GroupSecurityConfig {
   enabled: boolean;
   mode?: 'recommended' | 'strict' | 'custom';
   suppressSyncNotifications?: boolean;
   activeGroupIds?: string[]; // IDs dos grupos administrados onde o bot esta autorizado a atuar
+  presentation?: MemberPresentationConfig; // Apresentacao obrigatoria de novos membros (com remocao automatica em 24h)
   joinRequests?: {
     enabled: boolean;
     autoReview: boolean; // Analisa e aprova/recusa automaticamente pedidos de entrada

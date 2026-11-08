@@ -155,11 +155,40 @@ export interface BlacklistEntry {
   hitsCount?: number;
 }
 
+export interface MemberPresentationConfig {
+  enabled: boolean;
+  deadlineHours: number; // default 24h
+  welcomeTemplate: string; // Mensagem com {membro}, {nome}, {grupo}, {prazo}
+  autoKickOnTimeout: boolean;
+  notifyOnTimeout: boolean;
+  timeoutKickMessage?: string;
+  confirmOnPresentation?: boolean;
+  confirmMessage?: string;
+}
+
+export interface PendingMemberPresentation {
+  id: string;
+  groupId: string;
+  groupName: string;
+  participantJid: string;
+  phone: string;
+  joinedAt: string;
+  deadlineAt: string;
+  deadlineHours: number;
+  welcomeSent: boolean;
+  presented: boolean;
+  presentedAt?: string | null;
+  removed: boolean;
+  removedAt?: string | null;
+  notes?: string;
+}
+
 export interface GroupSecurityConfig {
   enabled?: boolean;
   mode?: 'recommended' | 'strict' | 'custom';
   suppressSyncNotifications?: boolean;
   activeGroupIds?: string[];
+  presentation?: MemberPresentationConfig;
   joinRequests?: {
     enabled: boolean;
     autoReview: boolean;
@@ -295,9 +324,9 @@ export interface GroupSecurityEvent {
   groupName: string;
   participantId: string;
   participantPhone: string;
-  action: 'join' | 'leave' | 'remove' | 'warn' | 'link_revoked' | 'msg_deleted' | 'group_closed' | 'group_opened' | 'request_approved' | 'request_rejected';
+  action: 'join' | 'leave' | 'remove' | 'warn' | 'link_revoked' | 'msg_deleted' | 'group_closed' | 'group_opened' | 'request_approved' | 'request_rejected' | 'presentation_welcome' | 'presentation_done' | 'presentation_kick';
   details: string;
-  flag?: 'blacklist' | 'international' | 'bot_detected' | 'anti_link' | 'malicious_link' | 'anti_flood' | 'anti_crash' | 'bad_words' | 'admin_command' | 'normal';
+  flag?: 'blacklist' | 'international' | 'bot_detected' | 'anti_link' | 'malicious_link' | 'anti_flood' | 'anti_crash' | 'bad_words' | 'admin_command' | 'presentation_timeout' | 'presentation_completed' | 'normal';
   automatedActionTaken?: string;
 }
 

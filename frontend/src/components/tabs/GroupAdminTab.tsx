@@ -4,7 +4,7 @@ import { api } from '../../services/api';
 import { StepGuide } from '../common/StepGuide';
 import { DeepGroupAuditModal } from '../common/DeepGroupAuditModal';
 import { HeroCard, HeroButton, HeroBadge, HeroSwitch } from '../ui';
-import type { WhatsAppGroupTarget, BlacklistEntry } from '../../types';
+import type { WhatsAppGroupTarget, BlacklistEntry, PendingMemberPresentation } from '../../types';
 import {
   ShieldCheckAnimated,
   ClockAnimated,
@@ -188,9 +188,42 @@ export const GroupAdminTab: React.FC = () => {
     groupSecurityConfig?.suppressSyncNotifications ?? true
   );
 
-  // Load Blacklist on Mount
+  // Member Presentation State (Apresentação Obrigatória de Membros com Prazo 24h & Auto-Kick)
+  const [presEnabled, setPresEnabled] = useState(groupSecurityConfig?.presentation?.enabled ?? true);
+  const [presDeadlineHours, setPresDeadlineHours] = useState(groupSecurityConfig?.presentation?.deadlineHours ?? 24);
+  const [presWelcomeTemplate, setPresWelcomeTemplate] = useState(
+    groupSecurityConfig?.presentation?.welcomeTemplate ||
+      '👋 Olá @{membro}, seja muito bem-vindo(a) ao grupo *{grupo}*!\n\n📌 *APRESENTAÇÃO OBRIGATÓRIA DE NOVO MEMBRO*\nPara mantermos a ordem, segurança e acolhimento na nossa comunidade, solicitamos que faça sua apresentação enviando:\n\n👤 *Nome:*\n📸 *Foto:* (foto sua ou avatar)\n🎂 *Idade:*\n📍 *Cidade e Estado:*\n🔮 *Vertente / O que você segue ou estuda:*\n📖 *Confirmação de leitura das Regras do Grupo*\n\n⏳ *ATENÇÃO AO PRAZO:* Você tem até *{prazo} horas* para realizar sua apresentação aqui no grupo.\n⚠️ *Caso não se apresente dentro de {prazo}h, o sistema de moderação automática efetuará a sua remoção.*\n\nFique à vontade e participe com respeito! ✨'
+  );
+  const [presAutoKick, setPresAutoKick] = useState(groupSecurityConfig?.presentation?.autoKickOnTimeout ?? true);
+  const [presNotifyOnTimeout, setPresNotifyOnTimeout] = useState(groupSecurityConfig?.presentation?.notifyOnTimeout ?? true);
+  const [presTimeoutKickMsg, setPresTimeoutKickMsg] = useState(
+    groupSecurityConfig?.presentation?.timeoutKickMessage ||
+      '⚠️ @{membro} o prazo de {prazo} horas para apresentação no grupo *{grupo}* expirou sem resposta. Conforme as regras da comunidade, você foi removido automaticamente pela administração.'
+  );
+  const [presConfirmOnDone, setPresConfirmOnDone] = useState(groupSecurityConfig?.presentation?.confirmOnPresentation ?? true);
+  const [presConfirmMsg, setPresConfirmMsg] = useState(
+    groupSecurityConfig?.presentation?.confirmMessage ||
+      '✅ Olá @{membro}, sua apresentação foi registrada com sucesso! Seja muito bem-vindo(a) ao grupo *{grupo}*! 🎉'
+  );
+  const [isSavingPresentation, setIsSavingPresentation] = useState(false);
+
+  // Monitor de apresentações pendentes
+  const [presentations, setPresentations] = useState<PendingMemberPresentation[]>([]);
+  const [isLoadingPresentations, setIsLoadingPresentations] = useState(false);
+  const [presentationSearch, setPresentationSearch] = useState('');
+  const [presentationFilter, setPresentationFilter] = useState<'all' | 'pending' | 'presented' | 'removed'>('all');
+
+  // Modal e controle de IA
+  const [showAiModal, setShowAiModal] = useState(false);
+  const [isGeneratingAi, setIsGeneratingAi] = useState(false);
+  const [aiTone, setAiTone] = useState<'acolhedor' | 'rigoroso' | 'espiritual' | 'comercial' | 'formal'>('acolhedor');
+  const [aiCustomInstruction, setAiCustomInstruction] = useState('');
+
+  // Load Blacklist and Presentations on Mount
   useEffect(() => {
     loadBlacklistData();
+    loadPresentations();
   }, []);
 
   const loadBlacklistData = async () => {
@@ -256,6 +289,22 @@ export const GroupAdminTab: React.FC = () => {
         setVisionBlockPix(groupSecurityConfig.visionDefense.blockQrCodePix ?? true);
         setVisionBlockScam(groupSecurityConfig.visionDefense.blockPhishingBanners ?? true);
         setVisionBlockAdult(groupSecurityConfig.visionDefense.blockAdultContent ?? true);
+      }
+      if (groupSecurityConfig.presentation) {
+        setPresEnabled(groupSecurityConfig.presentation.enabled ?? true);
+        setPresDeadlineHours(groupSecurityConfig.presentation.deadlineHours ?? 24);
+        if (groupSecurityConfig.presentation.welcomeTemplate) {
+          setPresWelcomeTemplate(groupSecurityConfig.presentation.welcomeTemplate);
+        }
+        setPresAutoKick(groupSecurityConfig.presentation.autoKickOnTimeout ?? true);
+        setPresNotifyOnTimeout(groupSecurityConfig.presentation.notifyOnTimeout ?? true);
+        if (groupSecurityConfig.presentation.timeoutKickMessage) {
+          setPresTimeoutKickMsg(groupSecurityConfig.presentation.timeoutKickMessage);
+        }
+        setPresConfirmOnDone(groupSecurityConfig.presentation.confirmOnPresentation ?? true);
+        if (groupSecurityConfig.presentation.confirmMessage) {
+          setPresConfirmMsg(groupSecurityConfig.presentation.confirmMessage);
+        }
       }
     }
   }, [groupSecurityConfig]);
@@ -353,11 +402,158 @@ export const GroupAdminTab: React.FC = () => {
 
   useEffect(() => {
     loadJoinRequests();
+    loadPresentations();
     const interval = setInterval(() => {
       loadJoinRequests();
-    }, 10000);
+      loadPresentations();
+    }, 12000);
     return () => clearInterval(interval);
   }, []);
+
+  const loadPresentations = async () => {
+    setIsLoadingPresentations(true);
+    try {
+      const res = await api.getPresentations();
+      if (res.success) {
+        setPresentations(res.presentations || []);
+      }
+    } catch {
+      // Silencioso
+    } finally {
+      setIsLoadingPresentations(false);
+    }
+  };
+
+  const handleSavePresentation = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setIsSavingPresentation(true);
+    try {
+      await api.saveGroupSecuritySettings({
+        ...groupSecurityConfig,
+        presentation: {
+          enabled: presEnabled,
+          deadlineHours: Number(presDeadlineHours) || 24,
+          welcomeTemplate: presWelcomeTemplate,
+          autoKickOnTimeout: presAutoKick,
+          notifyOnTimeout: presNotifyOnTimeout,
+          timeoutKickMessage: presTimeoutKickMsg,
+          confirmOnPresentation: presConfirmOnDone,
+          confirmMessage: presConfirmMsg,
+        },
+      });
+      addToast({
+        type: 'success',
+        title: 'Apresentação Salva',
+        message: 'Regras de apresentação obrigatória e auto-kick em 24h salvas com sucesso.',
+      });
+      await refreshGroupAdmin();
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Erro ao Salvar', message: err.message });
+    } finally {
+      setIsSavingPresentation(false);
+    }
+  };
+
+  const handleMarkPresented = async (id: string, phone: string) => {
+    try {
+      await api.markPresentationDone(id);
+      addToast({
+        type: 'success',
+        title: 'Apresentação Confirmada',
+        message: `Membro +${phone} foi marcado como apresentado.`,
+      });
+      await loadPresentations();
+      await refreshGroupAdmin();
+    } catch (e: any) {
+      addToast({ type: 'error', title: 'Erro', message: e.message });
+    }
+  };
+
+  const handleKickPresentationMember = (id: string, phone: string, groupName: string) => {
+    showConfirm({
+      title: 'Expulsar Membro Agora',
+      message: `Deseja remover imediatamente o membro +${phone} do grupo "${groupName}" por falta de apresentação?`,
+      isDanger: true,
+      confirmLabel: 'Expulsar Agora',
+      onConfirm: async () => {
+        try {
+          await api.kickPresentationMember(id);
+          addToast({
+            type: 'info',
+            title: 'Membro Expulso',
+            message: `Membro +${phone} foi removido do grupo.`,
+          });
+          await loadPresentations();
+          await refreshGroupAdmin();
+        } catch (err: any) {
+          addToast({ type: 'error', title: 'Erro ao Expulsar', message: e.message });
+        }
+      },
+    });
+  };
+
+  const handleDeletePresentation = async (id: string) => {
+    try {
+      await api.deletePresentationRecord(id);
+      addToast({
+        type: 'info',
+        title: 'Registro Excluído',
+        message: 'O membro foi removido da lista de acompanhamento de apresentação.',
+      });
+      await loadPresentations();
+    } catch (e: any) {
+      addToast({ type: 'error', title: 'Erro ao Excluir', message: e.message });
+    }
+  };
+
+  const handleGenerateAiPresentationCopy = async () => {
+    setIsGeneratingAi(true);
+    try {
+      const res = await api.generatePresentationCopy({
+        tone: aiTone,
+        instructions: aiCustomInstruction,
+        currentTemplate: presWelcomeTemplate,
+        deadlineHours: presDeadlineHours,
+      });
+
+      if (res.success && res.generatedText) {
+        setPresWelcomeTemplate(res.generatedText);
+        addToast({
+          type: 'success',
+          title: 'Texto Gerado com IA',
+          message: 'Novo texto de apresentação gerado e aplicado no editor!',
+        });
+        setShowAiModal(false);
+      }
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Falha na IA', message: err.message });
+    } finally {
+      setIsGeneratingAi(false);
+    }
+  };
+
+  const getRemainingTime = (deadlineAt: string) => {
+    const totalMs = new Date(deadlineAt).getTime() - Date.now();
+    if (totalMs <= 0) return { expired: true, text: 'Prazo Esgotado' };
+    const hours = Math.floor(totalMs / (1000 * 60 * 60));
+    const minutes = Math.floor((totalMs % (1000 * 60 * 60)) / (1000 * 60));
+    return { expired: false, text: `${hours}h ${minutes}m restantes` };
+  };
+
+  const filteredPresentations = useMemo(() => {
+    return presentations.filter((p) => {
+      const matchSearch =
+        !presentationSearch ||
+        p.phone.includes(presentationSearch) ||
+        p.groupName.toLowerCase().includes(presentationSearch.toLowerCase());
+      if (!matchSearch) return false;
+
+      if (presentationFilter === 'pending') return !p.presented && !p.removed;
+      if (presentationFilter === 'presented') return p.presented;
+      if (presentationFilter === 'removed') return p.removed;
+      return true;
+    });
+  }, [presentations, presentationSearch, presentationFilter]);
 
   const filteredEvents = useMemo(() => {
     const list = Array.isArray(securityEvents) ? securityEvents : [];
@@ -730,6 +926,16 @@ export const GroupAdminTab: React.FC = () => {
           action: visionAction as any,
           warningMessage:
             'Aviso: Imagens contendo QR Codes Pix, links suspeitos ou promessas financeiras sao proibidas neste grupo.',
+        },
+        presentation: {
+          enabled: presEnabled,
+          deadlineHours: Number(presDeadlineHours) || 24,
+          welcomeTemplate: presWelcomeTemplate,
+          autoKickOnTimeout: presAutoKick,
+          notifyOnTimeout: presNotifyOnTimeout,
+          timeoutKickMessage: presTimeoutKickMsg,
+          confirmOnPresentation: presConfirmOnDone,
+          confirmMessage: presConfirmMsg,
         },
       });
       addToast({
@@ -2210,7 +2416,474 @@ export const GroupAdminTab: React.FC = () => {
         </div>
       </HeroCard>
 
-      {/* Card de Solicitações de Entrada Pendentes (Join Requests - Aprovação por IA) */}
+      {/* Card de Configuração: Sistema de Apresentação Obrigatória de Membros (Prazo 24h & Auto-Kick) */}
+      <HeroCard className="overflow-hidden p-0 rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 border-b border-[var(--border-subtle)] p-6 bg-[var(--bg-canvas)]">
+          <div>
+            <div className="flex items-center gap-2.5">
+              <h3 className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2">
+                <ClockAnimated size={20} />
+                <span>Apresentação Obrigatória de Novos Membros (Prazo 24h & Auto-Kick)</span>
+              </h3>
+              {presEnabled && (
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
+                  Sistema Ativo ({presDeadlineHours}h)
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+              Ao entrar no grupo, o bot envia texto solicitando nome, foto, idade, cidade/estado, vertente e regras. Membros que não se apresentarem no prazo de {presDeadlineHours} horas são removidos automaticamente pelo bot.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            <HeroButton
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setShowAiModal(true)}
+              className="flex items-center gap-2 border-[var(--accent)]/30 text-[var(--accent)] hover:bg-[var(--accent)]/10"
+            >
+              <Sparkles className="h-4 w-4" />
+              <span>Gerar / Incrementar com IA</span>
+            </HeroButton>
+
+            <HeroButton
+              type="button"
+              variant="primary"
+              size="sm"
+              disabled={isSavingPresentation}
+              onClick={handleSavePresentation}
+              className="flex items-center gap-2"
+            >
+              <Check className="h-4 w-4" />
+              <span>{isSavingPresentation ? 'Salvando...' : 'Salvar Regras'}</span>
+            </HeroButton>
+          </div>
+        </div>
+
+        <div className="p-6 space-y-6 text-xs">
+          {/* Controles Principais */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 flex items-center justify-between">
+              <div>
+                <strong className="block text-[var(--text-primary)] font-semibold">Ativar Apresentação Obrigatória</strong>
+                <span className="text-[11px] text-[var(--text-secondary)]">
+                  Cobra apresentação de quem entra (por link ou convite de admin)
+                </span>
+              </div>
+              <HeroSwitch checked={presEnabled} onChange={setPresEnabled} />
+            </div>
+
+            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 flex items-center justify-between">
+              <div>
+                <strong className="block text-[var(--text-primary)] font-semibold">Remoção Automática (Auto-Kick)</strong>
+                <span className="text-[11px] text-[var(--text-secondary)]">
+                  Expulsa do grupo quem não se apresentar dentro de {presDeadlineHours}h
+                </span>
+              </div>
+              <HeroSwitch checked={presAutoKick} onChange={setPresAutoKick} />
+            </div>
+
+            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
+              <label className="block text-[var(--text-primary)] font-semibold mb-1">
+                Prazo Limite para Apresentação
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min={1}
+                  max={72}
+                  value={presDeadlineHours}
+                  onChange={(e) => setPresDeadlineHours(Math.max(1, parseInt(e.target.value) || 24))}
+                  className="w-20 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)] font-bold text-center"
+                />
+                <span className="text-xs text-[var(--text-secondary)] font-medium">horas (Padrão: 24h)</span>
+                <div className="flex gap-1 ml-auto">
+                  <button
+                    type="button"
+                    onClick={() => setPresDeadlineHours(12)}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer transition-colors ${
+                      presDeadlineHours === 12
+                        ? 'bg-[var(--accent)] text-white'
+                        : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--border-subtle)]'
+                    }`}
+                  >
+                    12h
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPresDeadlineHours(24)}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer transition-colors ${
+                      presDeadlineHours === 24
+                        ? 'bg-[var(--accent)] text-white'
+                        : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--border-subtle)]'
+                    }`}
+                  >
+                    24h
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPresDeadlineHours(48)}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer transition-colors ${
+                      presDeadlineHours === 48
+                        ? 'bg-[var(--accent)] text-white'
+                        : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--border-subtle)]'
+                    }`}
+                  >
+                    48h
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Editor de Texto de Boas-Vindas e Apresentação Personalizada */}
+          <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <strong className="block text-sm text-[var(--text-primary)] font-bold flex items-center gap-2">
+                  <span>Mensagem Personalizada de Saudação & Apresentação</span>
+                </strong>
+                <span className="text-[11px] text-[var(--text-secondary)]">
+                  Esta mensagem é enviada marcando o novo membro assim que ele entra no grupo
+                </span>
+              </div>
+
+              <HeroButton
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setShowAiModal(true)}
+                className="flex items-center gap-1.5 border-[var(--accent)]/40 text-[var(--accent)] hover:bg-[var(--accent)]/10 shrink-0"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Incrementar com IA</span>
+              </HeroButton>
+            </div>
+
+            <textarea
+              rows={9}
+              value={presWelcomeTemplate}
+              onChange={(e) => setPresWelcomeTemplate(e.target.value)}
+              className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] leading-relaxed"
+              placeholder="Digite o texto de apresentação com as orientações do grupo..."
+            />
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <span className="text-[11px] font-semibold text-[var(--text-tertiary)]">Tags dinâmicas suportadas:</span>
+              <button
+                type="button"
+                onClick={() => setPresWelcomeTemplate((prev) => prev + ' @{membro}')}
+                className="px-2 py-0.5 rounded-md bg-[var(--accent)]/10 text-[var(--accent)] font-mono text-[10px] cursor-pointer hover:bg-[var(--accent)]/20 transition-colors"
+                title="Insere a marcação direta do novo membro"
+              >
+                @{'{membro}'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPresWelcomeTemplate((prev) => prev + ' {grupo}')}
+                className="px-2 py-0.5 rounded-md bg-[var(--accent)]/10 text-[var(--accent)] font-mono text-[10px] cursor-pointer hover:bg-[var(--accent)]/20 transition-colors"
+                title="Insere o nome da comunidade"
+              >
+                {'{grupo}'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPresWelcomeTemplate((prev) => prev + ' {prazo}')}
+                className="px-2 py-0.5 rounded-md bg-[var(--accent)]/10 text-[var(--accent)] font-mono text-[10px] cursor-pointer hover:bg-[var(--accent)]/20 transition-colors"
+                title="Insere a quantidade de horas (ex: 24)"
+              >
+                {'{prazo}'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPresWelcomeTemplate((prev) => prev + ' {nome}')}
+                className="px-2 py-0.5 rounded-md bg-[var(--bg-surface)] text-[var(--text-secondary)] font-mono text-[10px] cursor-pointer hover:bg-[var(--border-subtle)] transition-colors"
+                title="Insere o nome ou telefone do membro"
+              >
+                {'{nome}'}
+              </button>
+            </div>
+          </div>
+
+          {/* Opções Complementares: Notificação de Kick e Confirmação */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <strong className="block text-[var(--text-primary)] font-medium">Avisar no Grupo Antes do Auto-Kick</strong>
+                  <span className="text-[11px] text-[var(--text-secondary)]">
+                    Envia mensagem explicando a remoção por prazo esgotado
+                  </span>
+                </div>
+                <HeroSwitch checked={presNotifyOnTimeout} onChange={setPresNotifyOnTimeout} />
+              </div>
+              {presNotifyOnTimeout && (
+                <textarea
+                  rows={3}
+                  value={presTimeoutKickMsg}
+                  onChange={(e) => setPresTimeoutKickMsg(e.target.value)}
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 font-mono text-[11px] text-[var(--text-primary)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                  placeholder="Mensagem de expulsão por tempo esgotado..."
+                />
+              )}
+            </div>
+
+            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <strong className="block text-[var(--text-primary)] font-medium">Confirmar Apresentação Recebida</strong>
+                  <span className="text-[11px] text-[var(--text-secondary)]">
+                    Envia mensagem de boas-vindas definitivas quando o membro se apresentar
+                  </span>
+                </div>
+                <HeroSwitch checked={presConfirmOnDone} onChange={setPresConfirmOnDone} />
+              </div>
+              {presConfirmOnDone && (
+                <textarea
+                  rows={3}
+                  value={presConfirmMsg}
+                  onChange={(e) => setPresConfirmMsg(e.target.value)}
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 font-mono text-[11px] text-[var(--text-primary)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                  placeholder="Mensagem enviada após a apresentação..."
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      </HeroCard>
+
+      {/* Card de Monitoramento: Membros em Apresentação Obrigatória (Contagem Regressiva em Tempo Real) */}
+      <HeroCard className="overflow-hidden p-0 rounded-3xl border border-[var(--border-subtle)]">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 border-b border-[var(--border-subtle)] p-6 bg-[var(--bg-surface)]">
+          <div>
+            <div className="flex items-center gap-2.5">
+              <h3 className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2">
+                <Users className="h-5 w-5 text-[var(--accent)]" />
+                <span>Membros em Apresentação Obrigatória ({presentations.length})</span>
+              </h3>
+              {presentations.filter((p) => !p.presented && !p.removed).length > 0 && (
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/10 text-amber-500 border border-amber-500/20">
+                  {presentations.filter((p) => !p.presented && !p.removed).length} Aguardando Apresentação
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+              Acompanhamento de prazo de 24 horas por membro em cada grupo. Se o membro não enviar mensagem, o auto-kick é acionado.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[var(--text-tertiary)]" />
+              <input
+                type="text"
+                placeholder="Buscar membro ou grupo..."
+                value={presentationSearch}
+                onChange={(e) => setPresentationSearch(e.target.value)}
+                className="w-48 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pl-9 pr-3 py-1.5 text-xs text-[var(--text-primary)] placeholder-[var(--text-tertiary)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+              />
+            </div>
+
+            <div className="flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setPresentationFilter('all')}
+                className={`px-3 py-1 rounded-lg font-medium cursor-pointer transition-colors ${
+                  presentationFilter === 'all'
+                    ? 'bg-[var(--accent)] text-white'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                Todos ({presentations.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setPresentationFilter('pending')}
+                className={`px-3 py-1 rounded-lg font-medium cursor-pointer transition-colors ${
+                  presentationFilter === 'pending'
+                    ? 'bg-[var(--accent)] text-white'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                Aguardando ({presentations.filter((p) => !p.presented && !p.removed).length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setPresentationFilter('presented')}
+                className={`px-3 py-1 rounded-lg font-medium cursor-pointer transition-colors ${
+                  presentationFilter === 'presented'
+                    ? 'bg-[var(--accent)] text-white'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                Apresentou-se ({presentations.filter((p) => p.presented).length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setPresentationFilter('removed')}
+                className={`px-3 py-1 rounded-lg font-medium cursor-pointer transition-colors ${
+                  presentationFilter === 'removed'
+                    ? 'bg-[var(--accent)] text-white'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                Removidos ({presentations.filter((p) => p.removed).length})
+              </button>
+            </div>
+
+            <HeroButton
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isLoadingPresentations}
+              onClick={loadPresentations}
+              className="flex items-center gap-1.5"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isLoadingPresentations ? 'animate-spin' : ''}`} />
+              <span>Atualizar</span>
+            </HeroButton>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-[var(--bg-canvas)] border-b border-[var(--border-subtle)] text-[var(--text-tertiary)] uppercase font-semibold text-[10px]">
+              <tr>
+                <th className="p-4">Membro</th>
+                <th className="p-4">Grupo / Comunidade</th>
+                <th className="p-4">Entrada no Grupo</th>
+                <th className="p-4">Tempo Restante (24h)</th>
+                <th className="p-4">Status</th>
+                <th className="p-4 text-right">Ações Manuais</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--border-subtle)] text-[var(--text-primary)]">
+              {isLoadingPresentations ? (
+                <tr>
+                  <td colSpan={6} className="p-8 text-center text-[var(--text-secondary)]">
+                    <RefreshCw className="h-5 w-5 animate-spin mx-auto mb-2 text-[var(--accent)]" />
+                    Carregando monitoramento de apresentações...
+                  </td>
+                </tr>
+              ) : filteredPresentations.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="p-8 text-center text-[var(--text-secondary)]">
+                    Nenhum membro encontrado com os filtros selecionados.
+                  </td>
+                </tr>
+              ) : (
+                filteredPresentations.map((item) => {
+                  const rem = getRemainingTime(item.deadlineAt);
+
+                  return (
+                    <tr key={item.id} className="hover:bg-[var(--bg-canvas)] transition-colors">
+                      <td className="p-4">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-bold text-sm text-[var(--accent)]">
+                            +{item.phone}
+                          </span>
+                          <a
+                            href={`https://wa.me/${item.phone}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="p-1 rounded-lg text-[var(--text-tertiary)] hover:text-emerald-500 hover:bg-emerald-500/10 transition-colors"
+                            title="Abrir WhatsApp"
+                          >
+                            <Globe className="h-3.5 w-3.5" />
+                          </a>
+                        </div>
+                      </td>
+
+                      <td className="p-4 font-medium">
+                        <span className="font-semibold text-sm text-[var(--text-primary)] truncate max-w-xs block">
+                          {item.groupName}
+                        </span>
+                      </td>
+
+                      <td className="p-4 text-[var(--text-tertiary)] font-mono whitespace-nowrap">
+                        {new Date(item.joinedAt).toLocaleString('pt-BR')}
+                      </td>
+
+                      <td className="p-4">
+                        {item.presented ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Apresentação Concluída
+                          </span>
+                        ) : item.removed ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/30">
+                            <UserX className="h-3.5 w-3.5" />
+                            Removido do Grupo
+                          </span>
+                        ) : rem.expired ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-red-500/20 text-red-500 border border-red-500/40 animate-pulse">
+                            <AlertTriangle className="h-3.5 w-3.5" />
+                            Prazo Esgotado (Auto-Kick Iminente)
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">
+                            <ClockAnimated size={14} />
+                            {rem.text}
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="p-4">
+                        {item.presented ? (
+                          <HeroBadge variant="success" size="sm">Aprovado</HeroBadge>
+                        ) : item.removed ? (
+                          <HeroBadge variant="danger" size="sm">Removido</HeroBadge>
+                        ) : (
+                          <HeroBadge variant="warning" size="sm">Pendente</HeroBadge>
+                        )}
+                      </td>
+
+                      <td className="p-4 text-right">
+                        <div className="flex items-center justify-end gap-2">
+                          {!item.presented && !item.removed && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleMarkPresented(item.id, item.phone)}
+                                className="px-2.5 py-1 rounded-xl text-xs font-semibold bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20 border border-emerald-500/20 transition-colors flex items-center gap-1 cursor-pointer"
+                                title="Marcar como apresentado manualmente"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                                <span>Apresentou-se</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleKickPresentationMember(item.id, item.phone, item.groupName)}
+                                className="px-2.5 py-1 rounded-xl text-xs font-semibold bg-red-500/10 text-red-600 hover:bg-red-500/20 border border-red-500/20 transition-colors flex items-center gap-1 cursor-pointer"
+                                title="Expulsar agora sem aguardar o prazo de 24h"
+                              >
+                                <UserX className="h-3.5 w-3.5" />
+                                <span>Expulsar Agora</span>
+                              </button>
+                            </>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => handleDeletePresentation(item.id)}
+                            className="p-1.5 rounded-xl text-[var(--text-tertiary)] hover:text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer"
+                            title="Remover registro da lista"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </HeroCard>
       <HeroCard className="overflow-hidden p-0 rounded-3xl border border-[var(--border-subtle)]">
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 border-b border-[var(--border-subtle)] p-6 bg-[var(--bg-surface)]">
           <div>
@@ -2452,6 +3125,15 @@ export const GroupAdminTab: React.FC = () => {
                   } else if (evt.action === 'link_revoked') {
                     badgeVariant = 'danger';
                     label = 'Link Revogado';
+                  } else if (evt.action === 'presentation_welcome') {
+                    badgeVariant = 'primary';
+                    label = 'Apresentação Cobrada';
+                  } else if (evt.action === 'presentation_done') {
+                    badgeVariant = 'success';
+                    label = 'Apresentou-se';
+                  } else if (evt.action === 'presentation_kick') {
+                    badgeVariant = 'danger';
+                    label = 'Expulso (Prazo 24h)';
                   }
 
                   return (
@@ -2496,6 +3178,143 @@ export const GroupAdminTab: React.FC = () => {
         onClose={() => setShowDeepAuditModal(false)}
         onApplyRecommendedPolicy={() => handleApplyPreset('recommended')}
       />
+
+      {/* Modal de Criação / Incremento de Texto de Apresentação com IA */}
+      {showAiModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn">
+          <div className="relative w-full max-w-lg rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 shadow-2xl space-y-5">
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-4">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-2xl bg-[var(--accent)]/15 text-[var(--accent)]">
+                  <Sparkles className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-base text-[var(--text-primary)]">
+                    Criar / Incrementar com Inteligência Artificial
+                  </h3>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    A IA gerará um texto persuasivo e acolhedor com todas as exigências do grupo
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAiModal(false)}
+                className="p-1.5 rounded-xl text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-canvas)] transition-colors cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-4 text-xs">
+              <div>
+                <label className="block text-[var(--text-primary)] font-semibold mb-1.5">
+                  Tom e Estilo da Comunidade
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAiTone('acolhedor')}
+                    className={`p-2.5 rounded-xl border text-left font-medium cursor-pointer transition-all ${
+                      aiTone === 'acolhedor'
+                        ? 'border-[var(--accent)] bg-[var(--accent)]/10 text-[var(--accent)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-medium)]'
+                    }`}
+                  >
+                    <span className="block font-bold">✨ Acolhedor & Amigável</span>
+                    <span className="text-[10px] text-[var(--text-tertiary)]">Receptivo, leve e integrador</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setAiTone('espiritual')}
+                    className={`p-2.5 rounded-xl border text-left font-medium cursor-pointer transition-all ${
+                      aiTone === 'espiritual'
+                        ? 'border-[var(--accent)] bg-[var(--accent)]/10 text-[var(--accent)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-medium)]'
+                    }`}
+                  >
+                    <span className="block font-bold">🔮 Espiritual & Oráculos</span>
+                    <span className="text-[10px] text-[var(--text-tertiary)]">Estudos, respeito e vertentes</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setAiTone('comercial')}
+                    className={`p-2.5 rounded-xl border text-left font-medium cursor-pointer transition-all ${
+                      aiTone === 'comercial'
+                        ? 'border-[var(--accent)] bg-[var(--accent)]/10 text-[var(--accent)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-medium)]'
+                    }`}
+                  >
+                    <span className="block font-bold">💼 Negócios & Vendas</span>
+                    <span className="text-[10px] text-[var(--text-tertiary)]">Networking e foco comercial</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setAiTone('rigoroso')}
+                    className={`p-2.5 rounded-xl border text-left font-medium cursor-pointer transition-all ${
+                      aiTone === 'rigoroso'
+                        ? 'border-[var(--accent)] bg-[var(--accent)]/10 text-[var(--accent)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-medium)]'
+                    }`}
+                  >
+                    <span className="block font-bold">🛡️ Firme & Disciplinado</span>
+                    <span className="text-[10px] text-[var(--text-tertiary)]">Foco em ordem, regras e moderação</span>
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[var(--text-primary)] font-semibold mb-1.5">
+                  Instruções Especiais ou Regras Específicas (Opcional)
+                </label>
+                <textarea
+                  rows={3}
+                  value={aiCustomInstruction}
+                  onChange={(e) => setAiCustomInstruction(e.target.value)}
+                  placeholder="Ex: 'Proibido falar de política, foco em estudos teológicos, não aceitamos fotos de nudez...'"
+                  className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+                />
+              </div>
+
+              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 space-y-1.5 text-[11px] text-[var(--text-secondary)]">
+                <span className="font-bold text-[var(--text-primary)] block">A IA incluirá obrigatoriamente:</span>
+                <ul className="list-disc list-inside space-y-0.5 text-[var(--text-tertiary)]">
+                  <li>Solicitação de Nome, Foto, Idade, Cidade/Estado e Vertente</li>
+                  <li>Confirmação expressa de leitura das regras do grupo</li>
+                  <li>Aviso claro de prazo de {presDeadlineHours}h com auto-kick se não se apresentar</li>
+                  <li>As tags de formatação dinâmica: @{'{membro}'}, {'{grupo}'} e {'{prazo}'}</li>
+                </ul>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2 border-t border-[var(--border-subtle)]">
+              <HeroButton
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setShowAiModal(false)}
+              >
+                Cancelar
+              </HeroButton>
+
+              <HeroButton
+                type="button"
+                variant="primary"
+                size="sm"
+                disabled={isGeneratingAi}
+                onClick={handleGenerateAiPresentationCopy}
+                className="flex items-center gap-2"
+              >
+                <Sparkles className={`h-4 w-4 ${isGeneratingAi ? 'animate-spin' : ''}`} />
+                <span>{isGeneratingAi ? 'Criando Texto com IA...' : 'Gerar e Aplicar no Editor'}</span>
+              </HeroButton>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

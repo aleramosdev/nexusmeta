@@ -47,6 +47,8 @@ export class WhatsAppService {
   private isInitializing = false;
   private static recentSenderMessages: Map<string, { count: number; windowStart: number; lastText: string; dupeCount: number }> = new Map();
   private static recentSenderStickers: Map<string, { count: number; windowStart: number }> = new Map();
+  private presentationInterval: NodeJS.Timeout | null = null;
+  private isProcessingPresentations: boolean = false;
 
   constructor() {
     this.ensureAuthDir();
@@ -190,6 +192,7 @@ export class WhatsAppService {
           this.status = 'disconnected';
           this.stopNightModeScheduler();
           this.stopJoinRequestsScheduler();
+          this.stopPresentationScheduler();
           this.qrCodeDataUrl = null;
           this.sock = null;
           this.isInitializing = false;
@@ -237,6 +240,7 @@ export class WhatsAppService {
           this.lastConnectedAt = new Date().toISOString();
           this.startNightModeScheduler();
           this.startJoinRequestsScheduler();
+          this.startPresentationScheduler();
 
           if (this.sock.user) {
             this.userPhone = (this.sock.user.id.split(':')[0] || this.sock.user.id.split('@')[0]).replace(/\D/g, '');
@@ -857,7 +861,7 @@ export class WhatsAppService {
             }
           }
 
-          // 4. Registro normal de entrada
+          // 4. Registro de entrada
           storage.addGroupSecurityEvent({
             groupId,
             groupName,
@@ -866,11 +870,43 @@ export class WhatsAppService {
             action: 'join',
             flag: 'normal',
             details: `Novo membro ingressou no grupo.`,
-            automatedActionTaken: secConfig.welcome.enabled ? 'Boas-vindas enviadas' : 'Monitorado',
+            automatedActionTaken: secConfig.presentation?.enabled
+              ? 'Apresentação obrigatória iniciada (24h)'
+              : (secConfig.welcome.enabled ? 'Boas-vindas enviadas' : 'Monitorado'),
           });
 
-          // 5. Boas-Vindas
-          if (secConfig.welcome.enabled && secConfig.welcome.message) {
+          // 5. Apresentação Obrigatória de Membro (com prazo de 24h e Auto-Kick) OU Boas-Vindas Simples
+          if (secConfig.presentation?.enabled) {
+            const deadlineHours = secConfig.presentation.deadlineHours || 24;
+            storage.addPendingPresentation(groupId, groupName, participant, phone, deadlineHours);
+
+            const presTemplate = secConfig.presentation.welcomeTemplate ||
+              `👋 Olá @{membro}, seja muito bem-vindo(a) ao grupo *{grupo}*!\n\n📌 *APRESENTAÇÃO OBRIGATÓRIA DE NOVO MEMBRO*\nPara mantermos a ordem, segurança e acolhimento na nossa comunidade, solicitamos que faça sua apresentação enviando:\n\n👤 *Nome:*\n📸 *Foto:* (foto sua ou avatar)\n🎂 *Idade:*\n📍 *Cidade e Estado:*\n🔮 *Vertente / O que você segue ou estuda:*\n📖 *Confirmação de leitura das Regras do Grupo*\n\n⏳ *ATENÇÃO AO PRAZO:* Você tem até *{prazo} horas* para realizar sua apresentação aqui no grupo.\n⚠️ *Caso não se apresente dentro de {prazo}h, o sistema de moderação automática efetuará a sua remoção.*\n\nFique à vontade e participe com respeito! ✨`;
+
+            const welcomeMsg = presTemplate
+              .replace(/@{?membro}?/g, `@${phone}`)
+              .replace(/{nome}/g, `@${phone}`)
+              .replace(/{telefone}/g, `+${phone}`)
+              .replace(/{grupo}/g, groupName)
+              .replace(/{prazo}/g, String(deadlineHours));
+
+            try {
+              await this.sock.sendMessage(groupId, { text: welcomeMsg, mentions: [participant] });
+            } catch (wErr) {
+              console.warn('[Apresentação] Falha ao enviar texto de apresentação obrigatória:', wErr);
+            }
+
+            storage.addGroupSecurityEvent({
+              groupId,
+              groupName,
+              participantId: participant,
+              participantPhone: phone,
+              action: 'presentation_welcome',
+              flag: 'normal',
+              details: `Solicitação de apresentação obrigatória enviada ao membro @${phone}. Prazo de ${deadlineHours}h iniciado.`,
+              automatedActionTaken: `Aguardando apresentação (${deadlineHours}h)`,
+            });
+          } else if (secConfig.welcome.enabled && secConfig.welcome.message) {
             const msg = secConfig.welcome.message
               .replace(/{nome}/g, `+${phone}`)
               .replace(/{telefone}/g, `+${phone}`)
@@ -958,6 +994,40 @@ export class WhatsAppService {
             );
           })
         );
+
+        // ---------------------------------------------------------
+        // VERIFICACAO DE APRESENTACAO OBRIGATORIA DE NOVO MEMBRO
+        // ---------------------------------------------------------
+        if (!isAdmin && secConfig.presentation?.enabled) {
+          const presentedItem = storage.markMemberPresented(groupId, senderPhone);
+          if (presentedItem) {
+            console.log(`[Apresentação] Membro +${senderPhone} realizou apresentação no grupo "${groupName}".`);
+            storage.addGroupSecurityEvent({
+              groupId,
+              groupName,
+              participantId: sender,
+              participantPhone: senderPhone,
+              action: 'presentation_done',
+              flag: 'presentation_completed',
+              details: `Membro realizou a apresentação/mensagem dentro do prazo de ${presentedItem.deadlineHours || 24}h. Participação regularizada.`,
+              automatedActionTaken: secConfig.presentation.confirmOnPresentation ? 'Confirmação enviada' : 'Apresentação concluída',
+            });
+
+            if (secConfig.presentation.confirmOnPresentation && secConfig.presentation.confirmMessage) {
+              const confirmMsg = secConfig.presentation.confirmMessage
+                .replace(/@{?membro}?/g, `@${senderPhone}`)
+                .replace(/{nome}/g, `@${senderPhone}`)
+                .replace(/{telefone}/g, `+${senderPhone}`)
+                .replace(/{grupo}/g, groupName);
+
+              try {
+                await this.sock.sendMessage(groupId, { text: confirmMsg, mentions: [sender] });
+              } catch (cErr) {
+                // Silencioso
+              }
+            }
+          }
+        }
 
         // ---------------------------------------------------------
         // 0. VERIFICACAO DE LISTA NEGRA E THREAT INTEL PARA REMETENTE
@@ -1805,6 +1875,117 @@ export class WhatsAppService {
     }
   }
 
+  // --- Sistema de Apresentação Obrigatória (Prazo 24h & Auto-Kick) ---
+  public startPresentationScheduler(): void {
+    if (this.presentationInterval) clearInterval(this.presentationInterval);
+    this.presentationInterval = setInterval(() => {
+      this.checkPendingPresentationsTimeout().catch((err) => {
+        console.warn('[Apresentação] Erro no ciclo de verificação de prazo de apresentações:', err?.message || err);
+      });
+    }, 30000); // Roda a cada 30 segundos
+    console.log('[Apresentação] Scheduler de prazo de apresentações obrigatórias (24h) inicializado.');
+
+    setTimeout(() => {
+      this.checkPendingPresentationsTimeout().catch(() => {});
+    }, 8000);
+  }
+
+  public stopPresentationScheduler(): void {
+    if (this.presentationInterval) {
+      clearInterval(this.presentationInterval);
+      this.presentationInterval = null;
+    }
+  }
+
+  public async checkPendingPresentationsTimeout(): Promise<void> {
+    if (this.status !== 'connected' || !this.sock || this.isProcessingPresentations) return;
+    this.isProcessingPresentations = true;
+
+    try {
+      const secConfig = storage.getGroupSecurityConfig();
+      if (!secConfig.enabled || !secConfig.presentation?.enabled || !secConfig.presentation?.autoKickOnTimeout) {
+        return;
+      }
+
+      const expiredList = storage.getExpiredPendingPresentations();
+      if (!Array.isArray(expiredList) || expiredList.length === 0) return;
+
+      const targets = storage.getTargets();
+
+      for (const item of expiredList) {
+        const target = targets.find((t) => t.id === item.groupId);
+        if (!target || !storage.isGroupBotActive(item.groupId)) {
+          // Se o bot não for admin ou estiver inativo neste grupo, pula
+          continue;
+        }
+
+        const groupName = target.name || item.groupName || 'Comunidade';
+        const deadlineHours = item.deadlineHours || secConfig.presentation.deadlineHours || 24;
+
+        console.log(`[Apresentação] Prazo de ${deadlineHours}h expirou para +${item.phone} no grupo "${groupName}". Executando remoção automática...`);
+
+        // 1. Mensagem de aviso de expiração antes da expulsão se configurado
+        if (secConfig.presentation.notifyOnTimeout !== false && secConfig.presentation.timeoutKickMessage) {
+          const kickMsg = secConfig.presentation.timeoutKickMessage
+            .replace(/@{?membro}?/g, `@${item.phone}`)
+            .replace(/{nome}/g, `@${item.phone}`)
+            .replace(/{telefone}/g, `+${item.phone}`)
+            .replace(/{grupo}/g, groupName)
+            .replace(/{prazo}/g, String(deadlineHours));
+
+          try {
+            await this.sock.sendMessage(item.groupId, {
+              text: kickMsg,
+              mentions: [item.participantJid],
+            });
+            await new Promise((r) => setTimeout(r, 1200));
+          } catch (e: any) {
+            console.warn('[Apresentação] Falha ao enviar aviso de expiração:', e?.message || e);
+          }
+        }
+
+        // 2. Executa a remoção do participante
+        try {
+          await this.sock.groupParticipantsUpdate(item.groupId, [item.participantJid], 'remove');
+          console.log(`[Apresentação] Membro +${item.phone} removido com sucesso de "${groupName}".`);
+
+          storage.markMemberRemoved(item.id);
+
+          storage.addGroupSecurityEvent({
+            groupId: item.groupId,
+            groupName,
+            participantId: item.participantJid,
+            participantPhone: item.phone,
+            action: 'presentation_kick',
+            flag: 'presentation_timeout',
+            details: `Membro não realizou apresentação obrigatória no prazo limite de ${deadlineHours}h e foi expulso automaticamente.`,
+            automatedActionTaken: `Removido do grupo por falta de apresentação (${deadlineHours}h)`,
+          });
+
+          storage.addNotification(
+            'verification',
+            `Auto-Kick por Apresentação: ${groupName}`,
+            `Membro +${item.phone} foi expulso do grupo "${groupName}" por não realizar a apresentação obrigatória em ${deadlineHours}h.`,
+            { groupId: item.groupId, phone: item.phone, action: 'presentation_timeout_kick' }
+          );
+        } catch (kickErr: any) {
+          console.error(`[Apresentação] Falha ao expulsar membro +${item.phone} de "${groupName}":`, kickErr?.message || kickErr);
+          // Marca como removido se participante não existe ou não autorizado para evitar retentativa em loop
+          const errMsg = String(kickErr?.message || '');
+          if (errMsg.includes('not-authorized') || errMsg.includes('404') || errMsg.includes('400') || errMsg.includes('item-not-found')) {
+            storage.markMemberRemoved(item.id);
+          }
+        }
+
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+    } catch (err: any) {
+      console.warn('[Apresentação] Erro ao processar expirações de apresentação:', err?.message || err);
+    } finally {
+      this.isProcessingPresentations = false;
+    }
+  }
+
   public async approveJoinRequest(groupId: string, participantJid: string): Promise<boolean> {
     if (this.status !== 'connected' || !this.sock) {
       throw new Error('WhatsApp nao esta conectado.');
@@ -2010,7 +2191,37 @@ export class WhatsAppService {
       automatedActionTaken: 'Entrada aprovada com sucesso',
     });
 
-    if (secConfig.welcome.enabled && secConfig.welcome.message) {
+    if (secConfig.presentation?.enabled) {
+      const deadlineHours = secConfig.presentation.deadlineHours || 24;
+      storage.addPendingPresentation(groupId, groupName, participantJid, phone, deadlineHours);
+
+      const presTemplate = secConfig.presentation.welcomeTemplate ||
+        `👋 Olá @{membro}, seja muito bem-vindo(a) ao grupo *{grupo}*!\n\n📌 *APRESENTAÇÃO OBRIGATÓRIA DE NOVO MEMBRO*\nPara mantermos a ordem, segurança e acolhimento na nossa comunidade, solicitamos que faça sua apresentação enviando:\n\n👤 *Nome:*\n📸 *Foto:* (foto sua ou avatar)\n🎂 *Idade:*\n📍 *Cidade e Estado:*\n🔮 *Vertente / O que você segue ou estuda:*\n📖 *Confirmação de leitura das Regras do Grupo*\n\n⏳ *ATENÇÃO AO PRAZO:* Você tem até *{prazo} horas* para realizar sua apresentação aqui no grupo.\n⚠️ *Caso não se apresente dentro de {prazo}h, o sistema de moderação automática efetuará a sua remoção.*\n\nFique à vontade e participe com respeito! ✨`;
+
+      const welcomeMsg = presTemplate
+        .replace(/@{?membro}?/g, `@${phone}`)
+        .replace(/{nome}/g, `@${phone}`)
+        .replace(/{telefone}/g, `+${phone}`)
+        .replace(/{grupo}/g, groupName)
+        .replace(/{prazo}/g, String(deadlineHours));
+
+      try {
+        await this.sock.sendMessage(groupId, { text: welcomeMsg, mentions: [participantJid] });
+      } catch (wErr) {
+        console.warn('[Apresentação] Falha ao enviar texto de apresentação após aprovação:', wErr);
+      }
+
+      storage.addGroupSecurityEvent({
+        groupId,
+        groupName,
+        participantId: participantJid,
+        participantPhone: phone,
+        action: 'presentation_welcome',
+        flag: 'normal',
+        details: `Solicitação de apresentação enviada após aprovação. Prazo de ${deadlineHours}h iniciado.`,
+        automatedActionTaken: `Aguardando apresentação (${deadlineHours}h)`,
+      });
+    } else if (secConfig.welcome.enabled && secConfig.welcome.message) {
       const msg = secConfig.welcome.message
         .replace(/{nome}/g, `+${phone}`)
         .replace(/{telefone}/g, `+${phone}`)

@@ -18,6 +18,7 @@ import type {
   ForgotPasswordResponse,
   SecurityAuditLog,
   SwarmPredictionResult,
+  PendingMemberPresentation,
 } from '../types';
 import { firestoreAuth } from './firestoreAuth';
 
@@ -447,6 +448,33 @@ export const api = {
     request<{ success: boolean; message: string }>('/group-admin/join-requests/reject', {
       method: 'POST',
       body: JSON.stringify({ groupId, participantJid }),
+    }),
+
+  // Apresentação Obrigatória de Membros (24h & Auto-Kick)
+  getPresentations: () =>
+    request<{ success: boolean; count: number; presentations: PendingMemberPresentation[] }>('/group-admin/presentations'),
+  markPresentationDone: (id: string) =>
+    request<{ success: boolean; item: PendingMemberPresentation }>(`/group-admin/presentations/${id}/mark-presented`, {
+      method: 'POST',
+    }),
+  kickPresentationMember: (id: string) =>
+    request<{ success: boolean; message: string }>(`/group-admin/presentations/${id}/kick-now`, {
+      method: 'POST',
+    }),
+  deletePresentationRecord: (id: string) =>
+    request<{ success: boolean; message: string }>(`/group-admin/presentations/${id}`, {
+      method: 'DELETE',
+    }),
+  generatePresentationCopy: (data: {
+    tone?: string;
+    instructions?: string;
+    currentTemplate?: string;
+    groupName?: string;
+    deadlineHours?: number;
+  }) =>
+    request<{ success: boolean; generatedText: string }>('/group-admin/presentation/ai-generate', {
+      method: 'POST',
+      body: JSON.stringify(data),
     }),
 
   // Blacklist & Threat Intelligence

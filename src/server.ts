@@ -1347,6 +1347,140 @@ export function createServer() {
     }
   });
 
+  // --- Apresentação Obrigatória de Membros (Prazo 24h & Auto-Kick) ---
+  app.get('/api/group-admin/presentations', (req, res) => {
+    try {
+      const list = storage.getPendingPresentations(req.tenantUserId);
+      res.json({
+        success: true,
+        count: list.length,
+        presentations: list,
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/group-admin/presentations/:id/mark-presented', (req, res) => {
+    try {
+      const { id } = req.params;
+      const list = storage.getPendingPresentations(req.tenantUserId);
+      const item = list.find((p) => p.id === id);
+      if (!item) {
+        return res.status(404).json({ success: false, error: 'Apresentação não encontrada.' });
+      }
+      item.presented = true;
+      item.presentedAt = new Date().toISOString();
+      storage.savePendingPresentations(list, req.tenantUserId);
+
+      storage.addGroupSecurityEvent({
+        groupId: item.groupId,
+        groupName: item.groupName,
+        participantId: item.participantJid,
+        participantPhone: item.phone,
+        action: 'presentation_done',
+        flag: 'presentation_completed',
+        details: 'Apresentação confirmada manualmente pelo administrador.',
+        automatedActionTaken: 'Validado manualmente',
+      });
+
+      res.json({ success: true, item });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/group-admin/presentations/:id/kick-now', async (req, res) => {
+    try {
+      const { id } = req.params;
+      const list = storage.getPendingPresentations(req.tenantUserId);
+      const item = list.find((p) => p.id === id);
+      if (!item) {
+        return res.status(404).json({ success: false, error: 'Apresentação não encontrada.' });
+      }
+
+      await whatsapp.removeParticipant(item.groupId, item.participantJid);
+      item.removed = true;
+      item.removedAt = new Date().toISOString();
+      storage.savePendingPresentations(list, req.tenantUserId);
+
+      storage.addGroupSecurityEvent({
+        groupId: item.groupId,
+        groupName: item.groupName,
+        participantId: item.participantJid,
+        participantPhone: item.phone,
+        action: 'presentation_kick',
+        flag: 'presentation_timeout',
+        details: 'Membro expulso manualmente na lista de apresentações pendentes.',
+        automatedActionTaken: 'Expulso pelo administrador',
+      });
+
+      res.json({ success: true, message: `Membro +${item.phone} expulso com sucesso.` });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.delete('/api/group-admin/presentations/:id', (req, res) => {
+    try {
+      const { id } = req.params;
+      storage.deletePendingPresentation(id, req.tenantUserId);
+      res.json({ success: true, message: 'Registro de apresentação removido.' });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post(['/api/group-admin/presentation/ai-generate', '/api/ai/generate-presentation-copy'], async (req, res) => {
+    try {
+      const { tone, instructions, currentTemplate, groupName, deadlineHours } = req.body;
+      const hours = deadlineHours || 24;
+
+      const prompt = `Você é um especialista sênior em moderação, engajamento e gestão de comunidades de WhatsApp.
+Sua tarefa é criar ou aprimorar um TEXTO DE BOAS-VINDAS E APRESENTAÇÃO OBRIGATÓRIA PARA NOVOS MEMBROS do grupo de WhatsApp "${groupName || 'Comunidade'}".
+
+INSTRUÇÕES E DIRETRIZES FUNDAMENTAIS:
+1. O texto deve ser acolhedor, transparente, organizado com formatação do WhatsApp (negrito *, emojis elegantes, tópicos com travessão ou ícones).
+2. O texto DEVE conter as seguintes variáveis exatamente como escritas para substituição no sistema:
+   - @{membro} (para marcar o novo membro)
+   - {grupo} (nome do grupo)
+   - {prazo} (horas de prazo limite)
+3. O texto DEVE solicitar expressamente que o novo membro envie os seguintes dados:
+   - Nome completo ou como prefere ser chamado
+   - Foto (foto pessoal ou imagem representativa/avatar)
+   - Idade
+   - Cidade e Estado
+   - Vertente / O que estuda ou segue (linha espiritual, filosófica ou foco de interesse)
+   - Confirmação de que leu e concorda com as Regras do Grupo
+4. O texto DEVE avisar com clareza e firmeza cordial que o membro tem exatamente {prazo} horas para realizar sua apresentação, e que se não se apresentar dentro de {prazo} horas, o sistema de moderação automática efetuará a sua remoção do grupo para proteger a segurança de todos.
+5. Tom desejado: ${tone || 'Acolhedor, seguro e profissional'}.
+${instructions ? `6. Instruções adicionais do administrador: ${instructions}` : ''}
+${currentTemplate ? `7. Texto atual que deve ser melhorado/incrementado:
+"""
+${currentTemplate}
+"""` : ''}
+
+RETORNE APENAS O TEXTO FINAL DA MENSAGEM DO WHATSAPP, PRONTO PARA COPIAR E COLAR. Não inclua introduções, explicações ou aspas extras.`;
+
+      let generatedText = '';
+      try {
+        generatedText = await aiAnalyzer.generateRawText(prompt);
+      } catch (aiErr: any) {
+        console.warn('[AI Presentation Copy] Falha no provedor de IA ativo, gerando fallback de alta qualidade:', aiErr?.message);
+        generatedText = `👋 Olá @{membro}, seja muito bem-vindo(a) ao grupo *{grupo}*!\n\n📌 *APRESENTAÇÃO OBRIGATÓRIA DE NOVO MEMBRO*\nPara mantermos nossa comunidade segura, acolhedora e organizada, solicitamos que faça sua apresentação enviando:\n\n👤 *Nome:* (como gosta de ser chamado)\n📸 *Foto:* (uma foto sua ou avatar representativo)\n🎂 *Idade:*\n📍 *Cidade e Estado:*\n🔮 *Vertente / O que você estuda ou segue:*\n📖 *Confirmação de leitura das Regras do Grupo*\n\n⏳ *ATENÇÃO AO PRAZO:* Você tem até *{prazo} horas* para realizar sua apresentação aqui no grupo.\n⚠️ *Caso não se apresente dentro de {prazo}h, o sistema de moderação automática efetuará a sua remoção.*\n\nFique à vontade e participe com respeito! ✨`;
+      }
+
+      generatedText = generatedText.trim().replace(/^```[a-z]*\n?/i, '').replace(/\n?```$/i, '').trim();
+
+      res.json({
+        success: true,
+        generatedText,
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
   // --- Blacklist / Gestao de Lista Negra Inteligente ---
   app.get('/api/group-admin/blacklist', (req, res) => {
     try {
