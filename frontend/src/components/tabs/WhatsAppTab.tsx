@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { api } from '../../services/api';
 import { StepGuide } from '../common/StepGuide';
@@ -32,6 +32,15 @@ export const WhatsAppTab: React.FC = () => {
   const [isDisconnecting, setIsDisconnecting] = useState(false);
 
   const isConnected = waStatus?.status === 'connected';
+
+  // Polling ativo a cada 2s enquanto estiver nesta aba
+  useEffect(() => {
+    refreshWhatsApp();
+    const interval = setInterval(() => {
+      refreshWhatsApp();
+    }, 2000);
+    return () => clearInterval(interval);
+  }, [refreshWhatsApp]);
 
   const handleConnect = async () => {
     setIsConnecting(true);
@@ -175,6 +184,14 @@ export const WhatsAppTab: React.FC = () => {
           </HeroCardHeader>
 
           <HeroCardContent className="pt-5">
+            {waStatus?.error && (
+              <div className="mb-4">
+                <HeroAlert variant="danger" title="Status da Conexão">
+                  {waStatus.error}
+                </HeroAlert>
+              </div>
+            )}
+
             {isConnected ? (
               /* Estado: Aparelho Conectado */
               <div className="space-y-6">
@@ -251,13 +268,53 @@ export const WhatsAppTab: React.FC = () => {
                     Aponte a câmera do WhatsApp para o QR Code
                   </h4>
                   <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm">
-                    No celular, abra o WhatsApp &gt; Configurações &gt; Aparelhos Conectados &gt; Conectar um Aparelho.
+                    No celular, abra o WhatsApp &gt; Configurações (ou três pontos) &gt; Aparelhos Conectados &gt; Conectar um Aparelho.
                   </p>
                 </div>
 
                 <div className="flex items-center gap-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
                   <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
                   <span>Aguardando leitura do código pelo aparelho...</span>
+                </div>
+
+                <div className="pt-2">
+                  <HeroButton
+                    variant="secondary"
+                    size="sm"
+                    onClick={async () => {
+                      setIsConnecting(true);
+                      try {
+                        await api.disconnectWhatsApp();
+                        await api.connectWhatsApp();
+                        await refreshWhatsApp();
+                        addToast({ type: 'info', title: 'Novo QR Code', message: 'Gerando novo código limpo...' });
+                      } catch (e: any) {
+                        addToast({ type: 'error', title: 'Erro', message: e.message });
+                      } finally {
+                        setIsConnecting(false);
+                      }
+                    }}
+                    isLoading={isConnecting}
+                    className="gap-2 text-xs"
+                  >
+                    <Refresh size="14" variant="Bulk" className={isConnecting ? 'animate-spin' : ''} />
+                    <span>Regenerar QR Code</span>
+                  </HeroButton>
+                </div>
+              </div>
+            ) : waStatus?.status === 'connecting' || isConnecting ? (
+              /* Estado: Conectando / Gerando QR Code */
+              <div className="flex flex-col items-center justify-center py-12 text-center space-y-4">
+                <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-cyan-500/10 text-cyan-600 dark:text-cyan-400">
+                  <Refresh size="28" variant="Bulk" className="animate-spin text-cyan-500" />
+                </div>
+                <div className="space-y-1">
+                  <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Inicializando Socket e Gerando QR Code...
+                  </h4>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm">
+                    Aguarde alguns instantes enquanto o canal seguro é estabelecido com os servidores do WhatsApp.
+                  </p>
                 </div>
               </div>
             ) : (

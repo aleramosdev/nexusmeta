@@ -53,8 +53,15 @@ export class WhatsAppService {
   }
 
   private ensureAuthDir() {
-    if (!fs.existsSync(AUTH_DIR)) {
-      fs.mkdirSync(AUTH_DIR, { recursive: true });
+    try {
+      if (!fs.existsSync(AUTH_DIR)) {
+        fs.mkdirSync(AUTH_DIR, { recursive: true, mode: 0o777 });
+      }
+      try {
+        fs.chmodSync(AUTH_DIR, 0o777);
+      } catch {}
+    } catch (e: any) {
+      console.warn('[WhatsApp] Aviso ao configurar permissões do AUTH_DIR:', e?.message);
     }
   }
 
@@ -102,8 +109,9 @@ export class WhatsAppService {
     this.errorMessage = null;
 
     try {
+      this.ensureAuthDir();
       const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-      let version: [number, number, number] = [2, 3000, 1015901307];
+      let version: [number, number, number] = [2, 3000, 1043857760];
 
       try {
         const fetchedVersion = await fetchLatestBaileysVersion();
@@ -111,7 +119,7 @@ export class WhatsAppService {
           version = fetchedVersion.version;
         }
       } catch (vErr) {
-        console.warn('[WhatsApp] Nao foi possivel obter versao remota, usando versao padrao.');
+        console.warn('[WhatsApp] Nao foi possivel obter versao remota, usando versao padrao estavel.');
       }
 
       const logger = pino({ level: 'silent' });
@@ -133,17 +141,28 @@ export class WhatsAppService {
         logger,
         printQRInTerminal: false,
         auth: state,
-        browser: Browsers ? Browsers.ubuntu('Chrome') : ['Ubuntu', 'Chrome', '20.0.04'],
+        browser: Browsers ? Browsers.ubuntu('Chrome') : ['NexusMeta AI', 'Chrome', '124.0.0.0'],
         generateHighQualityLinkPreview: true,
         agent,
         syncFullHistory: false,
         shouldSyncHistoryMessage: () => false,
-        markOnlineOnConnect: false,
-        fireInitQueries: false,
+        markOnlineOnConnect: true,
+        fireInitQueries: true,
+        connectTimeoutMs: 60000,
+        defaultQueryTimeoutMs: 60000,
+        keepAliveIntervalMs: 25000,
+        retryRequestDelayMs: 250,
+        qrTimeout: 45000,
         shouldIgnoreJid: (jid: string) => !jid || jid.endsWith('@broadcast') || jid.endsWith('@newsletter'),
       });
 
-      this.sock.ev.on('creds.update', saveCreds);
+      this.sock.ev.on('creds.update', async () => {
+        try {
+          await saveCreds();
+        } catch (saveErr: any) {
+          console.error('[WhatsApp] Erro ao salvar credenciais Baileys:', saveErr?.message || saveErr);
+        }
+      });
 
       this.sock.ev.on('connection.update', async (update: any) => {
         const { connection, lastDisconnect, qr } = update;
@@ -183,7 +202,8 @@ export class WhatsAppService {
           const secConfig = storage.getGroupSecurityConfig();
 
           if (shouldReconnect) {
-            console.log('[WhatsApp] Tentando restabelecer conexao em 5 segundos...');
+            const reconnectDelay = (statusCode === 515 || statusCode === DisconnectReason.restartRequired) ? 1000 : 3000;
+            console.log(`[WhatsApp] Tentando restabelecer conexao em ${reconnectDelay / 1000}s...`);
             if (!secConfig.suppressSyncNotifications) {
               storage.addNotification(
                 'error',
@@ -191,7 +211,7 @@ export class WhatsAppService {
                 'Conexao com o WhatsApp foi interrompida. Tentando reconectar automaticamente...'
               );
             }
-            setTimeout(() => this.connect(), 5000);
+            setTimeout(() => this.connect(), reconnectDelay);
           } else {
             this.errorMessage = 'Sessao deslogada no aparelho. E necessario novo escaneamento.';
             if (!secConfig.suppressSyncNotifications) {

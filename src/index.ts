@@ -39,13 +39,14 @@ async function main() {
     console.log('======================================================\n');
   });
 
-  if (fs.existsSync(AUTH_DIR) && fs.readdirSync(AUTH_DIR).length > 0) {
-    console.log('[WhatsApp] Sessao existente identificada. Reconectando...');
+  const credsFile = path.join(AUTH_DIR, 'creds.json');
+  if (fs.existsSync(credsFile)) {
+    console.log('[WhatsApp] Sessao existente identificada (creds.json). Reconectando...');
     whatsapp.connect().catch((err) => {
       console.error('[WhatsApp] Falha ao restabelecer sessao automaticamente:', err);
     });
   } else {
-    console.log('[WhatsApp] Nenhuma sessao ativa. Acesse o painel web para escanear o QR Code.');
+    console.log('[WhatsApp] Nenhuma sessao ativa com credenciais salvas. Acesse o painel web para escanear o QR Code.');
   }
 
   const shutdown = async () => {

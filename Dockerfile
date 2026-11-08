@@ -1,4 +1,4 @@
-# Multi-stage Dockerfile para BotWhatsApp Meta SaaS (Google Cloud Run / GKE / Compute Engine)
+# Multi-stage Dockerfile para BotWhatsApp Meta SaaS (Railway / Cloud Run / VPS)
 FROM node:22-alpine AS builder
 
 WORKDIR /app
@@ -28,9 +28,6 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
 
-# Criar usuário não-root para segurança
-RUN addgroup -S appgroup && adduser -S appuser -G appgroup
-
 COPY package*.json ./
 RUN npm ci --omit=dev
 
@@ -39,11 +36,9 @@ COPY --from=builder /app/dist ./dist
 # Copiar build do frontend para a pasta pública
 COPY --from=builder /app/public ./public
 
-# Permissões dos diretórios de dados e sessão para persistência
+# Criar diretórios de persistência com permissões completas
 RUN mkdir -p /app/data /app/auth_info_baileys /app/public && \
-    chown -R appuser:appgroup /app/data /app/auth_info_baileys /app/public
-
-USER appuser
+    chmod -R 777 /app/data /app/auth_info_baileys /app/public
 
 EXPOSE 3000
 
