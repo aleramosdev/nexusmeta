@@ -283,11 +283,31 @@ export interface BlacklistEntry {
   hitsCount?: number;
 }
 
+export interface PendingJoinRequest {
+  groupId: string;
+  groupName: string;
+  participantJid: string;
+  phone: string;
+  requestMethod: string;
+  requestTime: string;
+  isSafe: boolean;
+  threatReason?: string | null;
+  isBlacklisted?: boolean;
+  isInternational?: boolean;
+}
+
 export interface GroupSecurityConfig {
   enabled: boolean;
   mode?: 'recommended' | 'strict' | 'custom';
   suppressSyncNotifications?: boolean;
   activeGroupIds?: string[]; // IDs dos grupos administrados onde o bot esta autorizado a atuar
+  joinRequests?: {
+    enabled: boolean;
+    autoReview: boolean; // Analisa e aprova/recusa automaticamente pedidos de entrada
+    action: 'approve_if_clean' | 'approve_all' | 'reject_all';
+    rejectBlacklisted: boolean;
+    rejectInternational: boolean;
+  };
   antiInternational: {
     enabled: boolean;
     allowedCountryCodes: string[];

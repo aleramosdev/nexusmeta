@@ -160,6 +160,13 @@ export interface GroupSecurityConfig {
   mode?: 'recommended' | 'strict' | 'custom';
   suppressSyncNotifications?: boolean;
   activeGroupIds?: string[];
+  joinRequests?: {
+    enabled: boolean;
+    autoReview: boolean;
+    action: 'approve_if_clean' | 'approve_all' | 'reject_all';
+    rejectBlacklisted: boolean;
+    rejectInternational: boolean;
+  };
   antiInternational?: {
     enabled: boolean;
     allowedCountryCodes: string[];
@@ -288,10 +295,23 @@ export interface GroupSecurityEvent {
   groupName: string;
   participantId: string;
   participantPhone: string;
-  action: 'join' | 'leave' | 'remove' | 'warn' | 'link_revoked' | 'msg_deleted' | 'group_closed' | 'group_opened';
+  action: 'join' | 'leave' | 'remove' | 'warn' | 'link_revoked' | 'msg_deleted' | 'group_closed' | 'group_opened' | 'request_approved' | 'request_rejected';
   details: string;
   flag?: 'blacklist' | 'international' | 'bot_detected' | 'anti_link' | 'malicious_link' | 'anti_flood' | 'anti_crash' | 'bad_words' | 'admin_command' | 'normal';
   automatedActionTaken?: string;
+}
+
+export interface PendingJoinRequest {
+  groupId: string;
+  groupName: string;
+  participantJid: string;
+  phone: string;
+  requestMethod: string;
+  requestTime: string;
+  isSafe: boolean;
+  threatReason?: string | null;
+  isBlacklisted?: boolean;
+  isInternational?: boolean;
 }
 
 export interface WhatsAppStatus {

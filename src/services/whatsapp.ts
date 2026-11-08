@@ -189,6 +189,7 @@ export class WhatsAppService {
 
           this.status = 'disconnected';
           this.stopNightModeScheduler();
+          this.stopJoinRequestsScheduler();
           this.qrCodeDataUrl = null;
           this.sock = null;
           this.isInitializing = false;
@@ -235,6 +236,7 @@ export class WhatsAppService {
           this.isInitializing = false;
           this.lastConnectedAt = new Date().toISOString();
           this.startNightModeScheduler();
+          this.startJoinRequestsScheduler();
 
           if (this.sock.user) {
             this.userPhone = (this.sock.user.id.split(':')[0] || this.sock.user.id.split('@')[0]).replace(/\D/g, '');
@@ -263,6 +265,19 @@ export class WhatsAppService {
       // Listener de eventos de participantes de grupos (Entradas, Saidas, Raids, Blacklist)
       this.sock.ev.on('group-participants.update', async (update: any) => {
         await this.handleGroupParticipantsUpdate(update);
+      });
+
+      // Listener de solicitacoes de entrada em grupos com aprovacao de administradores (Membership Approval)
+      this.sock.ev.on('group.join-request', async (update: any) => {
+        try {
+          console.log('[WhatsApp] Evento group.join-request recebido:', update);
+          const { id: groupId, participant, action } = update;
+          if (action === 'created' && groupId && participant) {
+            await this.processSingleJoinRequest(groupId, participant, 'realtime_event');
+          }
+        } catch (err: any) {
+          console.error('[WhatsApp] Erro no listener group.join-request:', err?.message || err);
+        }
       });
 
       // Listener de novos grupos em tempo real (quando entra em nova comunidade pelo celular)
@@ -1763,6 +1778,351 @@ export class WhatsAppService {
         }
       }
     }
+  }
+
+  // --- Sistema de Aprovacao e Moderacao de Pedidos de Entrada (Join Requests) ---
+  private joinRequestsInterval: NodeJS.Timeout | null = null;
+  private isProcessingJoinRequests: boolean = false;
+
+  public startJoinRequestsScheduler(): void {
+    if (this.joinRequestsInterval) clearInterval(this.joinRequestsInterval);
+    this.joinRequestsInterval = setInterval(() => {
+      this.processAllPendingJoinRequests().catch((err) => {
+        console.warn('[Defesa de Grupos] Erro no ciclo de pedidos de entrada pendentes:', err?.message || err);
+      });
+    }, 15000);
+    console.log('[Defesa de Grupos] Scheduler de pedidos de entrada (Join Requests) inicializado.');
+
+    setTimeout(() => {
+      this.processAllPendingJoinRequests().catch(() => {});
+    }, 5000);
+  }
+
+  public stopJoinRequestsScheduler(): void {
+    if (this.joinRequestsInterval) {
+      clearInterval(this.joinRequestsInterval);
+      this.joinRequestsInterval = null;
+    }
+  }
+
+  public async approveJoinRequest(groupId: string, participantJid: string): Promise<boolean> {
+    if (this.status !== 'connected' || !this.sock) {
+      throw new Error('WhatsApp nao esta conectado.');
+    }
+    await this.sock.groupRequestParticipantsUpdate(groupId, [participantJid], 'approve');
+    const resolved = await this.resolveParticipantPhone(participantJid, participantJid, groupId);
+    const phone = resolved.phone;
+    const targets = storage.getTargets();
+    const target = targets.find((t) => t.id === groupId);
+    const groupName = target?.name || 'Grupo WhatsApp';
+
+    storage.addGroupSecurityEvent({
+      groupId,
+      groupName,
+      participantId: participantJid,
+      participantPhone: phone,
+      action: 'join',
+      flag: 'normal',
+      details: 'Solicitacao de entrada aprovada manualmente pelo administrador.',
+      automatedActionTaken: 'Entrada aprovada (manual)',
+    });
+    return true;
+  }
+
+  public async rejectJoinRequest(groupId: string, participantJid: string): Promise<boolean> {
+    if (this.status !== 'connected' || !this.sock) {
+      throw new Error('WhatsApp nao esta conectado.');
+    }
+    await this.sock.groupRequestParticipantsUpdate(groupId, [participantJid], 'reject');
+    const resolved = await this.resolveParticipantPhone(participantJid, participantJid, groupId);
+    const phone = resolved.phone;
+    const targets = storage.getTargets();
+    const target = targets.find((t) => t.id === groupId);
+    const groupName = target?.name || 'Grupo WhatsApp';
+
+    storage.addGroupSecurityEvent({
+      groupId,
+      groupName,
+      participantId: participantJid,
+      participantPhone: phone,
+      action: 'remove',
+      flag: 'blacklist',
+      details: 'Solicitacao de entrada recusada manualmente pelo administrador.',
+      automatedActionTaken: 'Solicitacao recusada (manual)',
+    });
+    return true;
+  }
+
+  public async processSingleJoinRequest(
+    groupId: string,
+    participantJid: string,
+    source: 'realtime_event' | 'scheduler' | 'manual'
+  ): Promise<{ action: 'approved' | 'rejected' | 'ignored'; reason?: string; phone: string }> {
+    if (this.status !== 'connected' || !this.sock) {
+      return { action: 'ignored', reason: 'WhatsApp desconectado', phone: '' };
+    }
+
+    const secConfig = storage.getGroupSecurityConfig();
+    const targets = storage.getTargets();
+    const target = targets.find((t) => t.id === groupId);
+    const groupName = target?.name || 'Grupo WhatsApp';
+
+    if (!target || !storage.isGroupBotActive(groupId)) {
+      return { action: 'ignored', reason: 'Bot inativo para este grupo', phone: '' };
+    }
+
+    const resolved = await this.resolveParticipantPhone(participantJid, participantJid, groupId);
+    const phone = resolved.phone;
+    if (!phone) {
+      return { action: 'ignored', reason: 'Nao foi possivel extrair o telefone', phone: '' };
+    }
+
+    console.log(`[Defesa de Grupos] Analisando solicitacao de entrada: +${phone} no grupo "${groupName}" (Origem: ${source})`);
+
+    // 1. Verificacao de Blacklist e Threat Intel
+    const isManualBlocked = (secConfig.blacklist.blockedNumbers || []).some(
+      (b) => phone === b || phone.startsWith(b) || (b && phone.includes(b))
+    );
+    const intelCheck = secConfig.blacklist.enableThreatIntelFeeds !== false
+      ? BlacklistManager.checkPhone(phone)
+      : { isBlocked: false };
+
+    if (isManualBlocked || intelCheck.isBlocked) {
+      const threatReason = intelCheck.reason || 'Numero em Lista Negra';
+      console.warn(`[Defesa de Grupos] RECUSANDO entrada de +${phone} no grupo "${groupName}": ${threatReason}`);
+
+      try {
+        await this.sock.groupRequestParticipantsUpdate(groupId, [participantJid], 'reject');
+      } catch (err: any) {
+        console.error('[Defesa de Grupos] Erro ao rejeitar participante:', err?.message);
+      }
+
+      storage.addGroupSecurityEvent({
+        groupId,
+        groupName,
+        participantId: participantJid,
+        participantPhone: phone,
+        action: 'remove',
+        flag: 'blacklist',
+        details: `Solicitacao de entrada recusada automaticamente: ${threatReason}`,
+        automatedActionTaken: 'Solicitacao recusada automaticamente',
+      });
+
+      storage.addNotification(
+        'error',
+        'Solicitacao Recusada (Blacklist)',
+        `O numero +${phone} tentou entrar no grupo "${groupName}" e foi bloqueado por constar na Lista Negra.`
+      );
+
+      return { action: 'rejected', reason: threatReason, phone };
+    }
+
+    // 2. Verificacao de DDI Internacional
+    if (secConfig.antiInternational.enabled) {
+      const allowedCodes = secConfig.antiInternational.allowedCountryCodes || ['55'];
+      const isAllowed = allowedCodes.some((code) => phone.startsWith(code));
+      const isWhitelisted = (secConfig.antiInternational.whitelistedNumbers || []).includes(phone);
+
+      if (!isAllowed && !isWhitelisted) {
+        console.warn(`[Defesa de Grupos] RECUSANDO entrada de +${phone} no grupo "${groupName}": DDI Internacional nao permitido (+${phone})`);
+
+        try {
+          await this.sock.groupRequestParticipantsUpdate(groupId, [participantJid], 'reject');
+        } catch (err: any) {
+          console.error('[Defesa de Grupos] Erro ao rejeitar DDI internacional:', err?.message);
+        }
+
+        storage.addGroupSecurityEvent({
+          groupId,
+          groupName,
+          participantId: participantJid,
+          participantPhone: phone,
+          action: 'remove',
+          flag: 'international',
+          details: `Solicitacao de entrada recusada: DDI internacional nao autorizado (+${phone})`,
+          automatedActionTaken: 'Solicitacao recusada automaticamente',
+        });
+
+        return { action: 'rejected', reason: 'DDI Internacional nao autorizado', phone };
+      }
+    }
+
+    // 3. Verificacao de Anti-Raid / Invasao em massa
+    if (secConfig.botDefense.enabled && secConfig.botDefense.antiRaid) {
+      const now = Date.now();
+      const windowMs = (secConfig.botDefense.maxJoinsWindowSeconds || 20) * 1000;
+      const threshold = secConfig.botDefense.maxJoinsThreshold || 4;
+
+      const timestamps = (this.recentGroupJoins.get(groupId) || []).filter((t) => now - t <= windowMs);
+      timestamps.push(now);
+      this.recentGroupJoins.set(groupId, timestamps);
+
+      if (timestamps.length >= threshold) {
+        console.warn(`[Defesa de Grupos] RECUSANDO entrada de +${phone} no grupo "${groupName}": Suspeita de Raid/Ataque de Bots`);
+
+        try {
+          await this.sock.groupRequestParticipantsUpdate(groupId, [participantJid], 'reject');
+        } catch (err: any) {
+          console.error('[Defesa de Grupos] Erro ao rejeitar raid:', err?.message);
+        }
+
+        storage.addGroupSecurityEvent({
+          groupId,
+          groupName,
+          participantId: participantJid,
+          participantPhone: phone,
+          action: 'warn',
+          flag: 'bot_detected',
+          details: `Solicitacao de entrada recusada: ataque em lote (raid) detectado`,
+          automatedActionTaken: 'Solicitacao recusada automaticamente',
+        });
+
+        return { action: 'rejected', reason: 'Suspeita de ataque/raid', phone };
+      }
+    }
+
+    // 4. Decisao de Aprovacao
+    const joinAction = secConfig.joinRequests?.action || 'approve_if_clean';
+    if (joinAction === 'reject_all') {
+      try {
+        await this.sock.groupRequestParticipantsUpdate(groupId, [participantJid], 'reject');
+      } catch {}
+      return { action: 'rejected', reason: 'Politica de rejeicao total ativa', phone };
+    }
+
+    console.log(`[Defesa de Grupos] APROVANDO entrada de +${phone} no grupo "${groupName}" (Aprovado por IA de Seguranca)`);
+
+    try {
+      await this.sock.groupRequestParticipantsUpdate(groupId, [participantJid], 'approve');
+    } catch (err: any) {
+      console.error('[Defesa de Grupos] Erro ao aprovar participante:', err?.message);
+      return { action: 'ignored', reason: err?.message, phone };
+    }
+
+    storage.addGroupSecurityEvent({
+      groupId,
+      groupName,
+      participantId: participantJid,
+      participantPhone: phone,
+      action: 'join',
+      flag: 'normal',
+      details: `Solicitacao de entrada analisada e aprovada com sucesso pelo bot`,
+      automatedActionTaken: 'Entrada aprovada com sucesso',
+    });
+
+    if (secConfig.welcome.enabled && secConfig.welcome.message) {
+      const msg = secConfig.welcome.message
+        .replace(/{nome}/g, `+${phone}`)
+        .replace(/{telefone}/g, `+${phone}`)
+        .replace(/{grupo}/g, groupName);
+
+      try {
+        await this.sock.sendMessage(groupId, { text: msg, mentions: [participantJid] });
+      } catch (wErr) {
+        // Silencioso
+      }
+    }
+
+    return { action: 'approved', phone };
+  }
+
+  public async processAllPendingJoinRequests(): Promise<{ totalChecked: number; approved: number; rejected: number }> {
+    if (this.status !== 'connected' || !this.sock || this.isProcessingJoinRequests) {
+      return { totalChecked: 0, approved: 0, rejected: 0 };
+    }
+
+    this.isProcessingJoinRequests = true;
+    let totalChecked = 0;
+    let approved = 0;
+    let rejected = 0;
+
+    try {
+      const targets = storage.getTargets();
+      const adminGroups = targets.filter((t) => (t.iAmAdmin || t.isOwner) && storage.isGroupBotActive(t.id));
+
+      for (const group of adminGroups) {
+        try {
+          const pending = await this.sock.groupRequestParticipantsList(group.id);
+          if (Array.isArray(pending) && pending.length > 0) {
+            console.log(`[Defesa de Grupos] ${pending.length} pedido(s) de entrada pendente(s) no grupo "${group.name}".`);
+
+            for (const item of pending) {
+              totalChecked++;
+              const participantJid = item.jid || item.id || (typeof item === 'string' ? item : '');
+              if (!participantJid) continue;
+
+              const res = await this.processSingleJoinRequest(group.id, participantJid, 'scheduler');
+              if (res.action === 'approved') approved++;
+              else if (res.action === 'rejected') rejected++;
+
+              await new Promise((r) => setTimeout(r, 600));
+            }
+          }
+        } catch (grpErr: any) {
+          // Grupos sem modo de aprovacao lancam erro comum, apenas ignorado
+        }
+      }
+    } catch (e: any) {
+      console.warn('[Defesa de Grupos] Aviso ao processar pedidos de entrada:', e?.message || e);
+    } finally {
+      this.isProcessingJoinRequests = false;
+    }
+
+    return { totalChecked, approved, rejected };
+  }
+
+  public async getPendingJoinRequestsList(): Promise<any[]> {
+    if (this.status !== 'connected' || !this.sock) {
+      return [];
+    }
+
+    const targets = storage.getTargets();
+    const adminGroups = targets.filter((t) => (t.iAmAdmin || t.isOwner) && storage.isGroupBotActive(t.id));
+    const secConfig = storage.getGroupSecurityConfig();
+    const results: any[] = [];
+
+    for (const group of adminGroups) {
+      try {
+        const pending = await this.sock.groupRequestParticipantsList(group.id);
+        if (Array.isArray(pending) && pending.length > 0) {
+          for (const item of pending) {
+            const participantJid = item.jid || item.id || (typeof item === 'string' ? item : '');
+            if (!participantJid) continue;
+
+            const resolved = await this.resolveParticipantPhone(participantJid, item, group.id);
+            const phone = resolved.phone;
+
+            const isManualBlocked = (secConfig.blacklist.blockedNumbers || []).some(
+              (b) => phone === b || phone.startsWith(b) || (b && phone.includes(b))
+            );
+            const intelCheck = secConfig.blacklist.enableThreatIntelFeeds !== false
+              ? BlacklistManager.checkPhone(phone)
+              : { isBlocked: false };
+
+            const isBlacklisted = isManualBlocked || intelCheck.isBlocked;
+            const allowedCodes = secConfig.antiInternational.allowedCountryCodes || ['55'];
+            const isInternational = !allowedCodes.some((code) => phone.startsWith(code));
+
+            results.push({
+              groupId: group.id,
+              groupName: group.name,
+              participantJid,
+              phone,
+              requestMethod: item.request_method || 'invite_link',
+              requestTime: item.request_time ? new Date(parseInt(item.request_time, 10) * 1000).toISOString() : new Date().toISOString(),
+              isSafe: !isBlacklisted && !isInternational,
+              threatReason: intelCheck.reason || (isManualBlocked ? 'Lista Negra Manual' : (isInternational ? 'DDI Estrangeiro' : null)),
+              isBlacklisted,
+              isInternational,
+            });
+          }
+        }
+      } catch (e) {
+        // Ignora grupos sem modo de aprovacao
+      }
+    }
+
+    return results;
   }
 }
 

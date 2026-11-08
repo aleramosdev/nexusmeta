@@ -38,6 +38,13 @@ export const DEFAULT_GROUP_SECURITY_CONFIG: GroupSecurityConfig = {
   mode: 'recommended',
   suppressSyncNotifications: true,
   activeGroupIds: [],
+  joinRequests: {
+    enabled: true,
+    autoReview: true,
+    action: 'approve_if_clean',
+    rejectBlacklisted: true,
+    rejectInternational: true,
+  },
   antiInternational: {
     enabled: true,
     allowedCountryCodes: ['55'],
@@ -809,6 +816,10 @@ export class StorageService {
         mode: parsed.mode || DEFAULT_GROUP_SECURITY_CONFIG.mode || 'recommended',
         suppressSyncNotifications: parsed.suppressSyncNotifications ?? DEFAULT_GROUP_SECURITY_CONFIG.suppressSyncNotifications ?? true,
         activeGroupIds: Array.isArray(parsed.activeGroupIds) ? parsed.activeGroupIds : undefined,
+        joinRequests: {
+          ...DEFAULT_GROUP_SECURITY_CONFIG.joinRequests,
+          ...parsed.joinRequests,
+        },
         antiInternational: {
           ...DEFAULT_GROUP_SECURITY_CONFIG.antiInternational,
           ...parsed.antiInternational,
@@ -879,12 +890,21 @@ export class StorageService {
     const config = this.getGroupSecurityConfig(userId);
     if (!config.enabled) return false;
 
-    if (Array.isArray(config.activeGroupIds)) {
-      return config.activeGroupIds.includes(groupId);
+    const target = this.getTargets(userId).find((t) => t.id === groupId);
+    // Somente atua se for admin ou dono do grupo
+    if (!target || (!target.iAmAdmin && !target.isOwner)) {
+      return false;
     }
 
-    const target = this.getTargets(userId).find((t) => t.id === groupId);
-    return Boolean(target && (target.iAmAdmin || target.isOwner));
+    if (Array.isArray(config.activeGroupIds)) {
+      if (config.activeGroupIds.length > 0) {
+        return config.activeGroupIds.includes(groupId);
+      }
+      // Se a lista estiver vazia (estado padrão), atua em todos os grupos onde é administrador
+      return true;
+    }
+
+    return true;
   }
 
   public saveGroupSecurityConfig(config: GroupSecurityConfig, userId?: string): void {

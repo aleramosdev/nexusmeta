@@ -403,6 +403,8 @@ export const api = {
     request<{ success: boolean; groups: WhatsAppGroupTarget[] }>('/group-admin/admin-groups'),
   getGroupSecurityEvents: () =>
     request<{ success: boolean; events: GroupSecurityEvent[] }>('/group-admin/events'),
+  clearGroupSecurityEvents: () =>
+    request<{ success: boolean }>('/group-admin/events', { method: 'DELETE' }),
   toggleGroupBot: (groupId: string, active: boolean) =>
     request<{ success: boolean; isBotActive: boolean; activeGroupIds: string[] }>('/group-admin/active-groups/toggle', {
       method: 'POST',
@@ -427,6 +429,24 @@ export const api = {
     request<{ success: boolean; event: GroupSecurityEvent }>('/group-admin/test/simulate-event', {
       method: 'POST',
       body: JSON.stringify({ type }),
+    }),
+
+  // Pedidos de Entrada Pendentes (Join Requests)
+  getJoinRequests: () =>
+    request<{ success: boolean; count: number; requests: any[] }>('/group-admin/join-requests'),
+  syncJoinRequests: () =>
+    request<{ success: boolean; totalChecked: number; approved: number; rejected: number }>('/group-admin/join-requests/sync', {
+      method: 'POST',
+    }),
+  approveJoinRequest: (groupId: string, participantJid: string) =>
+    request<{ success: boolean; message: string }>('/group-admin/join-requests/approve', {
+      method: 'POST',
+      body: JSON.stringify({ groupId, participantJid }),
+    }),
+  rejectJoinRequest: (groupId: string, participantJid: string) =>
+    request<{ success: boolean; message: string }>('/group-admin/join-requests/reject', {
+      method: 'POST',
+      body: JSON.stringify({ groupId, participantJid }),
     }),
 
   // Blacklist & Threat Intelligence

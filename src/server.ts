@@ -1302,6 +1302,51 @@ export function createServer() {
     }
   });
 
+  // --- Pedidos de Entrada Pendentes (Join Requests / Aprovacao de Novos Membros) ---
+  app.get('/api/group-admin/join-requests', async (req, res) => {
+    try {
+      const requests = await whatsapp.getPendingJoinRequestsList();
+      res.json({ success: true, count: requests.length, requests });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/group-admin/join-requests/sync', async (req, res) => {
+    try {
+      const result = await whatsapp.processAllPendingJoinRequests();
+      res.json({ success: true, ...result });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/group-admin/join-requests/approve', async (req, res) => {
+    try {
+      const { groupId, participantJid } = req.body;
+      if (!groupId || !participantJid) {
+        return res.status(400).json({ success: false, error: 'groupId e participantJid sao obrigatorios' });
+      }
+      await whatsapp.approveJoinRequest(groupId, participantJid);
+      res.json({ success: true, message: 'Solicitacao aprovada com sucesso.' });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/group-admin/join-requests/reject', async (req, res) => {
+    try {
+      const { groupId, participantJid } = req.body;
+      if (!groupId || !participantJid) {
+        return res.status(400).json({ success: false, error: 'groupId e participantJid sao obrigatorios' });
+      }
+      await whatsapp.rejectJoinRequest(groupId, participantJid);
+      res.json({ success: true, message: 'Solicitacao recusada com sucesso.' });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
   // --- Blacklist / Gestao de Lista Negra Inteligente ---
   app.get('/api/group-admin/blacklist', (req, res) => {
     try {

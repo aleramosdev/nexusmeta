@@ -23,6 +23,9 @@ import {
 } from 'iconsax-react';
 import {
   ShieldCheck,
+  ShieldAlert,
+  UserCheck,
+  Check,
   Moon,
   Sun,
   Lock,
@@ -256,6 +259,121 @@ export const GroupAdminTab: React.FC = () => {
       }
     }
   }, [groupSecurityConfig]);
+
+  // Join Requests (Solicitações de Entrada) State
+  const [pendingRequests, setPendingRequests] = useState<any[]>([]);
+  const [isLoadingRequests, setIsLoadingRequests] = useState(false);
+  const [isSyncingRequests, setIsSyncingRequests] = useState(false);
+
+  // Security Events Logs Filter
+  const [eventSearch, setEventSearch] = useState('');
+  const [eventActionFilter, setEventActionFilter] = useState<'all' | 'join' | 'leave' | 'remove' | 'msg_deleted'>('all');
+
+  const loadJoinRequests = async () => {
+    setIsLoadingRequests(true);
+    try {
+      const res = await api.getJoinRequests();
+      if (res.success) {
+        setPendingRequests(res.requests || []);
+      }
+    } catch {
+      // Silencioso
+    } finally {
+      setIsLoadingRequests(false);
+    }
+  };
+
+  const handleSyncJoinRequests = async () => {
+    setIsSyncingRequests(true);
+    try {
+      const res = await api.syncJoinRequests();
+      if (res.success) {
+        addToast({
+          type: 'success',
+          title: 'Varredura Concluída',
+          message: `${res.totalChecked} pedidos analisados: ${res.approved} aprovados, ${res.rejected} recusados.`,
+        });
+        await loadJoinRequests();
+        await refreshGroupAdmin();
+      }
+    } catch (e: any) {
+      addToast({ type: 'error', title: 'Falha na Sincronização', message: e.message });
+    } finally {
+      setIsSyncingRequests(false);
+    }
+  };
+
+  const handleApproveRequest = async (groupId: string, participantJid: string, phone: string) => {
+    try {
+      await api.approveJoinRequest(groupId, participantJid);
+      addToast({
+        type: 'success',
+        title: 'Entrada Aprovada',
+        message: `Membro +${phone} foi aprovado com sucesso no grupo.`,
+      });
+      await loadJoinRequests();
+      await refreshGroupAdmin();
+    } catch (e: any) {
+      addToast({ type: 'error', title: 'Erro ao Aprovar', message: e.message });
+    }
+  };
+
+  const handleRejectRequest = async (groupId: string, participantJid: string, phone: string) => {
+    try {
+      await api.rejectJoinRequest(groupId, participantJid);
+      addToast({
+        type: 'info',
+        title: 'Entrada Recusada',
+        message: `Solicitação de +${phone} foi recusada.`,
+      });
+      await loadJoinRequests();
+      await refreshGroupAdmin();
+    } catch (e: any) {
+      addToast({ type: 'error', title: 'Erro ao Recusar', message: e.message });
+    }
+  };
+
+  const handleClearEvents = () => {
+    showConfirm({
+      title: 'Limpar Logs de Moderação',
+      message: 'Tem certeza que deseja apagar todo o registro de eventos de segurança dos grupos?',
+      isDanger: true,
+      confirmLabel: 'Limpar Logs',
+      onConfirm: async () => {
+        try {
+          await api.clearGroupSecurityEvents();
+          addToast({ type: 'info', title: 'Logs Limpos', message: 'Histórico de eventos resetado com sucesso.' });
+          await refreshGroupAdmin();
+        } catch (e: any) {
+          addToast({ type: 'error', title: 'Erro', message: e.message });
+        }
+      },
+    });
+  };
+
+  useEffect(() => {
+    loadJoinRequests();
+    const interval = setInterval(() => {
+      loadJoinRequests();
+    }, 10000);
+    return () => clearInterval(interval);
+  }, []);
+
+  const filteredEvents = useMemo(() => {
+    const list = Array.isArray(securityEvents) ? securityEvents : [];
+    return list.filter((evt) => {
+      const matchSearch =
+        !eventSearch ||
+        evt.groupName.toLowerCase().includes(eventSearch.toLowerCase()) ||
+        evt.participantPhone.includes(eventSearch) ||
+        evt.details.toLowerCase().includes(eventSearch.toLowerCase());
+      if (!matchSearch) return false;
+
+      if (eventActionFilter !== 'all' && evt.action !== eventActionFilter) return false;
+
+      return true;
+    });
+  }, [securityEvents, eventSearch, eventActionFilter]);
 
   // Filtered Admin Groups
   const filteredAdminGroups = useMemo(() => {
@@ -2082,6 +2200,286 @@ export const GroupAdminTab: React.FC = () => {
                             <RotateCcw className="h-3.5 w-3.5 text-rose-500" />
                           </button>
                         </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </HeroCard>
+
+      {/* Card de Solicitações de Entrada Pendentes (Join Requests - Aprovação por IA) */}
+      <HeroCard className="overflow-hidden p-0 rounded-3xl border border-[var(--border-subtle)]">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 border-b border-[var(--border-subtle)] p-6 bg-[var(--bg-surface)]">
+          <div>
+            <div className="flex items-center gap-2.5">
+              <h3 className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2">
+                <UserCheck className="h-5 w-5 text-emerald-500" />
+                <span>Solicitações de Entrada Pendentes ({pendingRequests.length})</span>
+              </h3>
+              {pendingRequests.length > 0 && (
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/10 text-amber-500 border border-amber-500/20 animate-pulse">
+                  Requer Atenção
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+              O bot analisa pedidos de entrada de grupos protegidos e aplica filtros contra Lista Negra e DDI internacional
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <HeroButton
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={handleSyncJoinRequests}
+              isLoading={isSyncingRequests}
+              className="flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isSyncingRequests ? 'animate-spin' : ''}`} />
+              <span>{isSyncingRequests ? 'Varrendo Grupos...' : 'Varredura e Aprovação Automática'}</span>
+            </HeroButton>
+
+            <HeroButton
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={loadJoinRequests}
+              isLoading={isLoadingRequests}
+              className="flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isLoadingRequests ? 'animate-spin' : ''}`} />
+              <span>Atualizar</span>
+            </HeroButton>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]">
+                <th className="p-4 font-semibold">Grupo Alvo</th>
+                <th className="p-4 font-semibold">Solicitante</th>
+                <th className="p-4 font-semibold">Auditoria de Segurança</th>
+                <th className="p-4 font-semibold">Horário do Pedido</th>
+                <th className="p-4 font-semibold text-right">Decisão do Administrador</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--border-subtle)] text-[var(--text-primary)]">
+              {pendingRequests.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="p-8 text-center text-[var(--text-secondary)]">
+                    <div className="flex flex-col items-center justify-center space-y-2">
+                      <CheckCircle2 className="h-8 w-8 text-emerald-500/60" />
+                      <span className="font-semibold text-sm text-[var(--text-primary)]">Fila de Entrada Limpa</span>
+                      <p className="text-xs text-[var(--text-tertiary)] max-w-sm">
+                        Nenhum pedido de entrada aguardando aprovação no momento. Os novos pedidos são capturados e analisados automaticamente pelo bot em tempo real.
+                      </p>
+                    </div>
+                  </td>
+                </tr>
+              ) : (
+                pendingRequests.map((req) => (
+                  <tr key={`${req.groupId}_${req.participantJid}`} className="hover:bg-[var(--bg-canvas)] transition-colors">
+                    <td className="p-4 font-medium">
+                      <div className="flex flex-col">
+                        <span className="font-semibold text-sm text-[var(--text-primary)]">{req.groupName}</span>
+                        <span className="text-[11px] text-[var(--text-tertiary)] font-mono">{req.groupId}</span>
+                      </div>
+                    </td>
+
+                    <td className="p-4">
+                      <div className="flex flex-col">
+                        <span className="font-semibold font-mono text-[var(--accent)]">+{req.phone}</span>
+                        <span className="text-[11px] text-[var(--text-tertiary)] font-mono truncate max-w-[150px]">{req.participantJid}</span>
+                      </div>
+                    </td>
+
+                    <td className="p-4">
+                      {req.isSafe ? (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                          <span>Seguro (Liberado)</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20">
+                          <AlertTriangle className="h-3.5 w-3.5 text-rose-500" />
+                          <span>{req.threatReason || 'Risco Detectado'}</span>
+                        </span>
+                      )}
+                    </td>
+
+                    <td className="p-4 text-[var(--text-secondary)]">
+                      {new Date(req.requestTime).toLocaleString('pt-BR')}
+                    </td>
+
+                    <td className="p-4 text-right">
+                      <div className="flex items-center justify-end gap-2">
+                        <HeroButton
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => handleApproveRequest(req.groupId, req.participantJid, req.phone)}
+                          className="bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 gap-1.5 cursor-pointer text-xs"
+                        >
+                          <Check className="h-3.5 w-3.5 text-emerald-500" />
+                          <span>Aprovar</span>
+                        </HeroButton>
+
+                        <HeroButton
+                          type="button"
+                          variant="danger"
+                          size="sm"
+                          onClick={() => handleRejectRequest(req.groupId, req.participantJid, req.phone)}
+                          className="gap-1.5 cursor-pointer text-xs"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          <span>Recusar</span>
+                        </HeroButton>
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </HeroCard>
+
+      {/* Card de Logs de Moderação & Auditoria de Segurança dos Grupos */}
+      <HeroCard className="overflow-hidden p-0 rounded-3xl border border-[var(--border-subtle)]">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 border-b border-[var(--border-subtle)] p-6 bg-[var(--bg-surface)]">
+          <div>
+            <h3 className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2">
+              <ShieldAlert className="h-5 w-5 text-cyan-500" />
+              <span>Logs de Moderação &amp; Auditoria dos Grupos ({securityEvents.length})</span>
+            </h3>
+            <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+              Registro contínuo e em tempo real de todas as ações de segurança tomadas pelo bot nos grupos
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[var(--text-tertiary)]" />
+              <input
+                type="text"
+                value={eventSearch}
+                onChange={(e) => setEventSearch(e.target.value)}
+                placeholder="Filtrar eventos..."
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pl-8 pr-3.5 py-2 text-xs text-[var(--text-primary)] placeholder-[var(--text-tertiary)] focus:outline-none focus:border-[var(--accent)]"
+              />
+            </div>
+
+            <select
+              value={eventActionFilter}
+              onChange={(e) => setEventActionFilter(e.target.value as any)}
+              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)] focus:outline-none"
+            >
+              <option value="all">Todas as Ações</option>
+              <option value="join">Entradas / Ingressos</option>
+              <option value="leave">Saídas</option>
+              <option value="remove">Expulsões / Bloqueios</option>
+              <option value="msg_deleted">Mensagens Apagadas</option>
+            </select>
+
+            <HeroButton
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={refreshGroupAdmin}
+              className="flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Atualizar</span>
+            </HeroButton>
+
+            <HeroButton
+              type="button"
+              variant="danger"
+              size="sm"
+              onClick={handleClearEvents}
+              className="flex items-center gap-1.5 cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Limpar Logs</span>
+            </HeroButton>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]">
+                <th className="p-4 font-semibold">Data / Hora</th>
+                <th className="p-4 font-semibold">Grupo</th>
+                <th className="p-4 font-semibold">Ação / Tipo</th>
+                <th className="p-4 font-semibold">Participante</th>
+                <th className="p-4 font-semibold">Detalhes do Incidente</th>
+                <th className="p-4 font-semibold">Ação do Bot</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--border-subtle)] text-[var(--text-primary)]">
+              {filteredEvents.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="p-8 text-center text-[var(--text-secondary)]">
+                    Nenhum registro de evento encontrado com os filtros atuais.
+                  </td>
+                </tr>
+              ) : (
+                filteredEvents.slice(0, 100).map((evt) => {
+                  let badgeVariant: 'primary' | 'success' | 'warning' | 'danger' | 'neutral' = 'neutral';
+                  let label = evt.action;
+
+                  if (evt.action === 'join') {
+                    badgeVariant = 'success';
+                    label = 'Novo Membro';
+                  } else if (evt.action === 'leave') {
+                    badgeVariant = 'neutral';
+                    label = 'Saída';
+                  } else if (evt.action === 'remove') {
+                    badgeVariant = 'danger';
+                    label = 'Expulso / Recusado';
+                  } else if (evt.action === 'msg_deleted') {
+                    badgeVariant = 'warning';
+                    label = 'Mensagem Apagada';
+                  } else if (evt.action === 'warn') {
+                    badgeVariant = 'warning';
+                    label = 'Advertência';
+                  } else if (evt.action === 'link_revoked') {
+                    badgeVariant = 'danger';
+                    label = 'Link Revogado';
+                  }
+
+                  return (
+                    <tr key={evt.id} className="hover:bg-[var(--bg-canvas)] transition-colors">
+                      <td className="p-4 text-[var(--text-tertiary)] font-mono whitespace-nowrap">
+                        {new Date(evt.timestamp).toLocaleString('pt-BR')}
+                      </td>
+
+                      <td className="p-4 font-medium">
+                        <span className="font-semibold text-sm text-[var(--text-primary)]">{evt.groupName}</span>
+                      </td>
+
+                      <td className="p-4">
+                        <HeroBadge variant={badgeVariant} size="sm">
+                          {label}
+                        </HeroBadge>
+                      </td>
+
+                      <td className="p-4 font-mono text-[var(--accent)] font-semibold whitespace-nowrap">
+                        {evt.participantPhone ? `+${evt.participantPhone}` : evt.participantId}
+                      </td>
+
+                      <td className="p-4 text-[var(--text-secondary)] max-w-md">
+                        {evt.details}
+                      </td>
+
+                      <td className="p-4 font-medium text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                        {evt.automatedActionTaken || 'Processado'}
                       </td>
                     </tr>
                   );
