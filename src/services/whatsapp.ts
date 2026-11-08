@@ -324,7 +324,22 @@ export class WhatsAppService {
     }
 
     console.log('[WhatsApp] Sincronizando todos os grupos participantes...');
-    const groupsData = await this.sock.groupFetchAllParticipating();
+    let groupsData: Record<string, any> = {};
+    try {
+      groupsData = await this.sock.groupFetchAllParticipating();
+    } catch (fetchErr: any) {
+      const errMsg = fetchErr?.message || String(fetchErr);
+      console.warn('[WhatsApp] Aviso ao buscar grupos participantes:', errMsg);
+      if (errMsg.includes('rate-overlimit') || errMsg.includes('overlimit')) {
+        const cached = storage.getTargets();
+        if (cached.length > 0) {
+          console.log(`[WhatsApp] Rate-limit temporario do WhatsApp. Retornando ${cached.length} grupos ja armazenados.`);
+          return { count: cached.length, groups: cached };
+        }
+        throw new Error('O WhatsApp limitou temporariamente novas consultas em lote (rate-overlimit). Aguarde cerca de 1 minuto para sincronizar novamente.');
+      }
+      throw fetchErr;
+    }
     const user = this.sock.user;
     const myPhone = user?.id ? user.id.split(':')[0].replace(/\D/g, '') : (this.userPhone || '');
     const myLid = user?.lid ? user.lid.split(':')[0].split('@')[0].replace(/\D/g, '') : (this.userLid || '');
