@@ -38,7 +38,6 @@ RUN npm ci --omit=dev
 COPY --from=builder /app/dist ./dist
 # Copiar build do frontend para a pasta pública
 COPY --from=builder /app/public ./public
-COPY data/ ./data/
 
 # Permissões dos diretórios de dados e sessão para persistência
 RUN mkdir -p /app/data /app/auth_info_baileys /app/public && \
