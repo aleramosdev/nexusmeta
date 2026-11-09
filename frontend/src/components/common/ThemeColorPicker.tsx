@@ -51,7 +51,7 @@ export const ThemeColorPicker: React.FC<ThemeColorPickerProps> = ({ compact = fa
         <button
           type="button"
           onClick={() => setTheme('system')}
-          className={`flex h-7 w-7 items-center justify-center rounded-lg transition-all duration-150 cursor-pointer ${
+          className={`hidden sm:flex h-7 w-7 items-center justify-center rounded-lg transition-all duration-150 cursor-pointer ${
             theme === 'system'
               ? 'bg-white dark:bg-[#1e222d] text-[var(--accent)] shadow-[0_1px_2px_rgba(0,0,0,0.1)] border border-black/[0.04] dark:border-white/[0.08]'
               : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -68,13 +68,13 @@ export const ThemeColorPicker: React.FC<ThemeColorPickerProps> = ({ compact = fa
         <button
           type="button"
           onClick={() => setIsOpen(!isOpen)}
-          className="flex h-8 items-center gap-1.5 px-2.5 rounded-xl border border-black/[0.08] dark:border-white/[0.1] bg-black/[0.03] dark:bg-white/[0.06] hover:bg-black/[0.06] dark:hover:bg-white/[0.1] text-xs font-medium transition-all cursor-pointer"
+          className="flex h-7 sm:h-8 items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 rounded-xl border border-black/[0.08] dark:border-white/[0.1] bg-black/[0.03] dark:bg-white/[0.06] hover:bg-black/[0.06] dark:hover:bg-white/[0.1] text-xs font-medium transition-all cursor-pointer"
           title="Cor de Destaque"
           aria-expanded={isOpen}
           aria-haspopup="dialog"
         >
           <span
-            className="h-3 w-3 rounded-full border border-black/10 dark:border-white/20 shadow-xs"
+            className="h-2.5 w-2.5 sm:h-3 sm:w-3 rounded-full border border-black/10 dark:border-white/20 shadow-xs shrink-0"
             style={{ backgroundColor: activeAccent.hex }}
           />
           {!compact && (
@@ -82,7 +82,7 @@ export const ThemeColorPicker: React.FC<ThemeColorPickerProps> = ({ compact = fa
               {activeAccent.name.split(' ')[0]}
             </span>
           )}
-          <Palette className="h-3 w-3 text-slate-400" />
+          <Palette className="h-3 w-3 text-slate-400 shrink-0" />
         </button>
 
         {isOpen && (

@@ -132,7 +132,7 @@ export const AnalyticsTab: React.FC = () => {
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
+          <table className="w-full text-left border-collapse text-xs min-w-[600px]">
             <thead>
               <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]">
                 <th className="p-4 font-semibold">Conteudo</th>

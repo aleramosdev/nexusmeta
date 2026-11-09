@@ -76,7 +76,7 @@ export const TrialBanner: React.FC = () => {
     <>
       {/* Banner Superior Fixo quando o Trial está ativo */}
       {!isExpired && (
-        <div className="w-full bg-[var(--bg-surface-elevated)] border-b border-[var(--border-subtle)] px-5 py-3 text-xs flex flex-wrap items-center justify-between gap-4 shadow-sm backdrop-blur-xl">
+        <div className="w-full bg-[var(--bg-surface-elevated)] border-b border-[var(--border-subtle)] px-3.5 sm:px-5 py-2.5 sm:py-3 text-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm backdrop-blur-xl">
           <div className="flex items-center gap-3">
             <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/25">
               <ClockAnimated size={16} className="text-[var(--accent)]" />

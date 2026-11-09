@@ -147,7 +147,7 @@ export const HistoryTab: React.FC = () => {
       {/* Tabela de Histórico */}
       <HeroCard className="overflow-hidden p-0 space-y-0">
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
+          <table className="w-full text-left border-collapse text-xs min-w-[650px]">
             <thead>
               <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]">
                 <th className="p-4 font-semibold">Horario</th>

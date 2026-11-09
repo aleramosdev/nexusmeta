@@ -180,7 +180,7 @@ export const GroupsTab: React.FC = () => {
       {/* Tabela de Grupos com Design Apple */}
       <div className="overflow-hidden rounded-2xl border border-black/[0.07] dark:border-white/[0.08] bg-white dark:bg-[#14161d] shadow-[0_1px_3px_rgba(0,0,0,0.04),0_6px_18px_rgba(0,0,0,0.02)] dark:shadow-none">
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
+          <table className="w-full text-left border-collapse text-xs min-w-[680px]">
             <thead>
               <tr className="border-b border-black/[0.06] dark:border-white/[0.08] bg-black/[0.02] dark:bg-white/[0.02] text-slate-500 dark:text-slate-400 select-none">
                 <th className="p-3.5 w-10 text-center">

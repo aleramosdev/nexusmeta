@@ -78,17 +78,17 @@ export const NexusLogo: React.FC<NexusLogoProps> = ({
       </div>
 
       {showText && variant !== 'icon-only' && (
-        <div className="flex flex-col leading-tight">
-          <div className="flex items-center gap-2">
-            <span className="text-base font-extrabold tracking-tight bg-gradient-to-r from-slate-900 via-indigo-900 to-slate-800 dark:from-white dark:via-indigo-200 dark:to-slate-100 bg-clip-text text-transparent">
+        <div className="flex flex-col leading-tight min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <span className="text-sm sm:text-base font-extrabold tracking-tight bg-gradient-to-r from-slate-900 via-indigo-900 to-slate-800 dark:from-white dark:via-indigo-200 dark:to-slate-100 bg-clip-text text-transparent truncate">
               NexusMeta
             </span>
-            <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-bold tracking-wide uppercase bg-gradient-to-r from-indigo-500 to-emerald-500 text-white shadow-xs">
+            <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[9px] sm:text-[10px] font-bold tracking-wide uppercase bg-gradient-to-r from-indigo-500 to-emerald-500 text-white shadow-xs shrink-0">
               AI v27
             </span>
           </div>
           {variant === 'full' && (
-            <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 tracking-tight line-clamp-1">
+            <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 tracking-tight line-clamp-1 hidden lg:block">
               Meta Graph v27.0 &bull; Grupos WhatsApp &bull; Conversão IA
             </p>
           )}

@@ -43,24 +43,24 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebarMobile }) => {
 
   return (
     <>
-      <header className="sticky top-0 z-30 flex h-16 w-full items-center justify-between border-b border-black/[0.06] dark:border-white/[0.08] bg-white/80 dark:bg-[#090a0f]/80 px-4 sm:px-6 backdrop-blur-2xl transition-colors duration-200">
+      <header className="sticky top-0 z-30 flex h-16 w-full items-center justify-between border-b border-black/[0.06] dark:border-white/[0.08] bg-white/80 dark:bg-[#090a0f]/80 px-3 sm:px-6 backdrop-blur-2xl transition-colors duration-200">
         {/* Left: Mobile Toggle & Brand Identity */}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0 min-w-0">
           <button
             type="button"
             onClick={onToggleSidebarMobile}
-            className="lg:hidden flex h-9 w-9 items-center justify-center rounded-xl border border-black/[0.08] dark:border-white/[0.1] bg-black/[0.03] dark:bg-white/[0.06] text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
+            className="lg:hidden flex h-9 w-9 items-center justify-center rounded-xl border border-black/[0.08] dark:border-white/[0.1] bg-black/[0.03] dark:bg-white/[0.06] text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer shrink-0"
             aria-label="Abrir Menu de Navegação"
           >
             <HambergerMenu size="20" variant="Linear" className="iconsax-animated" />
           </button>
 
-          <NexusLogo size={36} variant="full" />
+          <NexusLogo size={32} variant="compact" />
         </div>
 
         {/* Center: Tenant Switcher for Superadmin (macOS Segmented Bar Style) */}
         {(currentUser?.role === 'superhiperadmin' || currentUser?.role === 'superadmin') && systemUsers.length > 0 && (
-          <div className="hidden xl:flex items-center gap-2 bg-black/[0.03] dark:bg-white/[0.06] border border-black/[0.06] dark:border-white/[0.08] rounded-xl px-2.5 py-1 text-xs">
+          <div className="hidden xl:flex items-center gap-2 bg-black/[0.03] dark:bg-white/[0.06] border border-black/[0.06] dark:border-white/[0.08] rounded-xl px-2.5 py-1 text-xs shrink-0">
             <SecuritySafe size="15" variant="Bulk" className="iconsax-animated text-purple-600 dark:text-purple-400" />
             <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
               Espaço:
@@ -90,9 +90,9 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebarMobile }) => {
         )}
 
         {/* Right: Controls & Profile */}
-        <div className="flex items-center gap-2 sm:gap-2.5">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
           {/* Seletor de Modo: Fácil (Iniciante) vs Avançado (Pro) */}
-          <div className="flex items-center bg-black/[0.04] dark:bg-white/[0.06] border border-black/[0.06] dark:border-white/[0.08] p-0.5 rounded-xl text-xs">
+          <div className="hidden sm:flex items-center bg-black/[0.04] dark:bg-white/[0.06] border border-black/[0.06] dark:border-white/[0.08] p-0.5 rounded-xl text-xs">
             <button
               type="button"
               onClick={() => setUserMode('simple')}
@@ -103,8 +103,9 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebarMobile }) => {
               }`}
               title="Modo Descomplicado: tela limpa, apenas o essencial para divulgar e vender"
             >
-              <SparklesAnimated size={15} className="group-hover:rotate-12 transition-transform" />
-              <span>Modo Fácil</span>
+              <SparklesAnimated size={14} className="group-hover:rotate-12 transition-transform" />
+              <span className="hidden md:inline">Modo Fácil</span>
+              <span className="md:hidden">Fácil</span>
             </button>
             <button
               type="button"
@@ -116,9 +117,9 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebarMobile }) => {
               }`}
               title="Modo Avançado: configurações técnicas, multi-chips, proxies, APIs e gateways"
             >
-              <SliderHorizontal size="15" variant="Bulk" className="iconsax-animated group-hover:rotate-12 transition-transform" />
-              <span className="hidden sm:inline">Modo Pro</span>
-              <span className="sm:hidden">Pro</span>
+              <SliderHorizontal size="14" variant="Bulk" className="iconsax-animated group-hover:rotate-12 transition-transform" />
+              <span className="hidden md:inline">Modo Pro</span>
+              <span className="md:hidden">Pro</span>
             </button>
           </div>
 
@@ -126,18 +127,19 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebarMobile }) => {
           <button
             type="button"
             onClick={() => setActiveTab('whatsapp')}
-            className={`flex items-center gap-2 rounded-xl px-2.5 sm:px-3 py-1.5 text-xs font-medium border transition-all cursor-pointer group ${
+            className={`flex items-center gap-1.5 sm:gap-2 rounded-xl px-2 sm:px-3 py-1.5 text-xs font-medium border transition-all cursor-pointer group shrink-0 ${
               isConnected
                 ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-500/15'
                 : 'border-rose-500/25 bg-rose-500/10 text-rose-800 dark:text-rose-300 hover:bg-rose-500/15'
             }`}
             title={isConnected ? 'WhatsApp Multi-Device Conectado' : 'WhatsApp Desconectado - Clique para parear'}
           >
-            <SmartphoneAnimated size={16} className="text-emerald-500" />
+            <SmartphoneAnimated size={15} className={isConnected ? 'text-emerald-500' : 'text-rose-500'} />
             <span className="hidden md:inline font-semibold">
               {isConnected ? waStatus?.userName || 'WhatsApp Ativo' : 'Conectar WhatsApp'}
             </span>
-            <span className="md:hidden font-semibold">{isConnected ? 'Online' : 'Offline'}</span>
+            <span className="hidden sm:inline md:hidden font-semibold">{isConnected ? 'Online' : 'Offline'}</span>
+            <span className={`sm:hidden h-2 w-2 rounded-full ${isConnected ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'}`} />
           </button>
 
           {/* Active Queue Status Indicator */}
@@ -145,24 +147,24 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebarMobile }) => {
             <button
               type="button"
               onClick={() => setActiveTab('queue')}
-              className="flex items-center gap-1.5 rounded-xl border border-cyan-500/25 bg-cyan-500/10 px-2.5 py-1.5 text-xs font-semibold text-cyan-800 dark:text-cyan-300 cursor-pointer animate-pulse"
+              className="flex items-center gap-1.5 rounded-xl border border-cyan-500/25 bg-cyan-500/10 px-2 sm:px-2.5 py-1.5 text-xs font-semibold text-cyan-800 dark:text-cyan-300 cursor-pointer animate-pulse shrink-0"
               title="Fila de envios em processamento"
             >
-              <Activity size="15" variant="Linear" className="iconsax-animated animate-icon-pulse text-cyan-500" />
+              <Activity size="14" variant="Linear" className="iconsax-animated animate-icon-pulse text-cyan-500" />
               <span className="hidden sm:inline">Fila Ativa</span>
             </button>
           )}
 
           {/* Theme & Palette Selector */}
-          <ThemeColorPicker />
+          <ThemeColorPicker compact={true} />
 
           {/* User Profile Capsule & Logout */}
           {currentUser && (
-            <div className="flex items-center gap-1 sm:gap-1.5 pl-2 border-l border-black/[0.08] dark:border-white/[0.1]">
+            <div className="flex items-center gap-1 sm:gap-1.5 pl-1.5 sm:pl-2 border-l border-black/[0.08] dark:border-white/[0.1] shrink-0">
               <button
                 type="button"
                 onClick={() => setActiveTab('users')}
-                className="flex items-center gap-2 rounded-xl bg-black/[0.03] dark:bg-white/[0.06] hover:bg-black/[0.06] dark:hover:bg-white/[0.1] border border-black/[0.06] dark:border-white/[0.08] px-2 py-1 text-xs transition-colors cursor-pointer"
+                className="flex items-center gap-1.5 sm:gap-2 rounded-xl bg-black/[0.03] dark:bg-white/[0.06] hover:bg-black/[0.06] dark:hover:bg-white/[0.1] border border-black/[0.06] dark:border-white/[0.08] p-1 sm:px-2 sm:py-1 text-xs transition-colors cursor-pointer shrink-0"
                 title="Perfil e gerenciamento de usuários"
               >
                 <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-[var(--accent)]/20 text-[var(--accent)] font-bold text-[10px]">
@@ -181,11 +183,11 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleSidebarMobile }) => {
               <button
                 type="button"
                 onClick={logout}
-                className="flex h-8 w-8 items-center justify-center rounded-xl border border-black/[0.08] dark:border-white/[0.1] bg-black/[0.03] dark:bg-white/[0.06] text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 hover:border-rose-500/30 transition-colors cursor-pointer group"
+                className="flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-xl border border-black/[0.08] dark:border-white/[0.1] bg-black/[0.03] dark:bg-white/[0.06] text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 hover:border-rose-500/30 transition-colors cursor-pointer group shrink-0"
                 title="Encerrar Sessão (Logout)"
                 aria-label="Encerrar Sessão"
               >
-                <LogOutAnimated size={16} className="" />
+                <LogOutAnimated size={15} />
               </button>
             </div>
           )}

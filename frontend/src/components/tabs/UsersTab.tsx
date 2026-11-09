@@ -563,7 +563,7 @@ export const UsersTab: React.FC = () => {
       {activeView === 'users' ? (
         <HeroCard className="overflow-hidden p-0 border border-[var(--border-subtle)] shadow-sm">
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse">
+            <table className="w-full text-left text-xs border-collapse min-w-[750px]">
               <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-recessed)] text-[var(--text-secondary)] font-bold uppercase tracking-wider text-[11px]">
                 <tr>
                   <th className="py-4 px-5">
@@ -880,7 +880,7 @@ export const UsersTab: React.FC = () => {
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse">
+            <table className="w-full text-left text-xs border-collapse min-w-[750px]">
               <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-recessed)] text-[var(--text-secondary)] font-bold">
                 <tr>
                   <th className="py-3.5 px-5">Data e Hora</th>
