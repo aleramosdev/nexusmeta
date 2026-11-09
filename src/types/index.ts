@@ -247,7 +247,7 @@ export interface PerformanceMetrics {
 // ========================================================
 // GESTÃO & DEFESA DE GRUPOS (BOT DE ADMINISTRAÇÃO)
 // ========================================================
-export type GroupEventAction = 'join' | 'leave' | 'remove' | 'warn' | 'link_revoked' | 'msg_deleted' | 'group_closed' | 'group_opened' | 'request_approved' | 'request_rejected' | 'presentation_welcome' | 'presentation_done' | 'presentation_kick' | 'humanized_chat_reply';
+export type GroupEventAction = 'join' | 'leave' | 'remove' | 'warn' | 'link_revoked' | 'msg_deleted' | 'group_closed' | 'group_opened' | 'request_approved' | 'request_rejected' | 'presentation_welcome' | 'presentation_done' | 'presentation_kick' | 'humanized_chat_reply' | 'description_updated';
 export type GroupSecurityFlag = 'blacklist' | 'international' | 'bot_detected' | 'anti_link' | 'malicious_link' | 'anti_flood' | 'anti_crash' | 'bad_words' | 'media_blocked' | 'admin_command' | 'presentation_timeout' | 'presentation_completed' | 'sensitive_deflection' | 'ai_conversation' | 'normal';
 
 export interface GroupSecurityEvent {
@@ -394,6 +394,10 @@ export interface GroupSecurityConfig {
     windowSeconds: number;
     blockDuplicateMessages: boolean;
     action: 'delete_only' | 'delete_and_warn' | 'delete_and_kick';
+    maxPublicationsPerMember?: number; // Limite de publicacoes/links por membro (ex: 3 permitidas)
+    publicationWindowHours?: number; // Janela de apuracao do limite em horas (ex: 24h)
+    publicationAction?: 'delete_and_warn' | 'delete_and_kick';
+    publicationExceededMessage?: string;
   };
   antiLink: {
     enabled: boolean;
@@ -425,6 +429,14 @@ export interface GroupSecurityConfig {
     closeMessage?: string;
     openMessage?: string;
     managedGroupIds?: string[];
+  };
+  autoRevokeInvite?: {
+    enabled: boolean;
+    intervalType: 'days' | 'weeks' | 'months';
+    intervalValue: number; // ex: 7 dias, 2 semanas, 1 mes
+    lastRevokedAt?: { [groupId: string]: string };
+    targetGroupMode?: 'all_admin' | 'selected';
+    selectedGroupIds?: string[];
   };
   adminCommands: {
     enabled: boolean;

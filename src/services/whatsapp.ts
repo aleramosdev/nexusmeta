@@ -194,6 +194,7 @@ export class WhatsAppService {
           this.stopNightModeScheduler();
           this.stopJoinRequestsScheduler();
           this.stopPresentationScheduler();
+          this.stopAutoRevokeInviteScheduler();
           this.qrCodeDataUrl = null;
           this.sock = null;
           this.isInitializing = false;
@@ -242,6 +243,7 @@ export class WhatsAppService {
           this.startNightModeScheduler();
           this.startJoinRequestsScheduler();
           this.startPresentationScheduler();
+          this.startAutoRevokeInviteScheduler();
 
           if (this.sock.user) {
             this.userPhone = (this.sock.user.id.split(':')[0] || this.sock.user.id.split('@')[0]).replace(/\D/g, '');
@@ -1739,9 +1741,64 @@ export class WhatsAppService {
               shouldDelete = true;
               violationReason = `Link malicioso / proibido (${inspection.threatCategory}): ${inspection.reason}`;
             } else if (isLinkGroup && allowInLinkGroup) {
-              // Grupo de links/divulgacao e link verificado seguro -> NUNCA APAGAR!
-              shouldDelete = false;
-              console.log(`[Defesa Anti-Link] Link em grupo de divulgacao "${groupName}" verificado legitimo de +${senderPhone}. Mensagem preservada.`);
+              // Grupo de divulgação/links: verifica o limite de publicações permitidas (Anti-Flood)
+              const maxAllowedPubs = secConfig.antiSpam?.maxPublicationsPerMember ?? 3;
+              const winHours = secConfig.antiSpam?.publicationWindowHours ?? 24;
+              const pubCheck = storage.checkMemberPublicationLimit(groupId, senderPhone, maxAllowedPubs, winHours);
+
+              if (pubCheck.isExceeded) {
+                const isRapid = pubCheck.isRapidFlood;
+                const violationMsg = isRapid
+                  ? `Flood em rajada: envio de link muito rápido (menos de 25s após publicação anterior)`
+                  : `Limite de publicações excedido: membro já enviou ${pubCheck.count}/${maxAllowedPubs} publicações permitidas a cada ${winHours}h`;
+
+                console.log(`[Anti-Flood Publicações] ${violationMsg} de +${senderPhone} no grupo "${groupName}"`);
+
+                try {
+                  await this.sock.sendMessage(groupId, { delete: m.key });
+                } catch (delErr: any) {
+                  console.warn('[Anti-Flood Publicações] Erro ao deletar publicação excedente:', delErr.message);
+                }
+
+                // Envia aviso educativo no grupo mencionando o membro
+                const warnMsg = (secConfig.antiSpam?.publicationExceededMessage || '⚠️ @{membro}, o limite de divulgação no grupo *{grupo}* é de no máximo *{max} publicações* a cada {horas}h.\nSua postagem excedente foi removida para evitar flood e garantir espaço para todos.')
+                  .replace(/\{membro\}/g, senderPhone)
+                  .replace(/\{grupo\}/g, groupName)
+                  .replace(/\{max\}/g, String(maxAllowedPubs))
+                  .replace(/\{horas\}/g, String(winHours));
+
+                try {
+                  await this.sock.sendMessage(groupId, { text: warnMsg, mentions: [sender] });
+                } catch (e) {}
+
+                const warn = storage.addMemberWarning(groupId, senderPhone, violationMsg);
+                let actionTaken = `Publicação excedente apagada e advertência ${warn.warnCount}/3 aplicada`;
+
+                if (warn.maxReached || secConfig.antiSpam?.publicationAction === 'delete_and_kick') {
+                  try {
+                    await this.removeParticipant(groupId, sender);
+                    actionTaken = `Publicação apagada e membro expulso por reincidência de flood (${warn.warnCount}/3)`;
+                  } catch (e) {}
+                }
+
+                storage.addGroupSecurityEvent({
+                  groupId,
+                  groupName,
+                  participantId: sender,
+                  participantPhone: senderPhone,
+                  action: warn.maxReached ? 'remove' : 'msg_deleted',
+                  flag: 'anti_flood',
+                  details: violationMsg,
+                  automatedActionTaken: actionTaken,
+                });
+
+                continue;
+              } else {
+                // Dentro do limite permitido! Registra a publicação
+                storage.recordMemberPublication(groupId, senderPhone);
+                shouldDelete = false;
+                console.log(`[Anti-Flood Publicações] Publicação ${pubCheck.count + 1}/${maxAllowedPubs} no grupo "${groupName}" autorizada para +${senderPhone}.`);
+              }
             } else if (!checkMaliciousOnly) {
               // Se a opcao de "apenas links maliciosos" estiver desativada, respeita os bloqueios estritos
               const hasWhatsAppLink = /chat\.whatsapp\.com\/[A-Za-z0-9_-]+/i.test(text);
@@ -1972,6 +2029,39 @@ export class WhatsAppService {
       return true;
     }
     await this.sock.groupSettingUpdate(groupId, announce ? 'announcement' : 'not_announcement');
+
+    // Atualiza estado do target imediatamente em memoria e cache
+    try {
+      const targets = storage.getTargets();
+      const target = targets.find((t) => t.id === groupId);
+      if (target) {
+        target.isReadOnly = announce;
+        storage.saveTargets(targets);
+      }
+    } catch (e) {}
+
+    return true;
+  }
+
+  public async updateGroupDescription(groupId: string, description: string): Promise<boolean> {
+    if (this.status !== 'connected' || !this.sock) {
+      throw new Error('WhatsApp nao esta conectado.');
+    }
+    if (!groupId.endsWith('@g.us')) {
+      return true;
+    }
+    await this.sock.groupUpdateDescription(groupId, description);
+
+    // Atualiza o target imediatamente
+    try {
+      const targets = storage.getTargets();
+      const target = targets.find((t) => t.id === groupId);
+      if (target) {
+        target.description = description;
+        storage.saveTargets(targets);
+      }
+    } catch (e) {}
+
     return true;
   }
 
@@ -2014,6 +2104,17 @@ export class WhatsAppService {
       return 'REVOKED_SIM_' + Date.now();
     }
     const newCode = await this.sock.groupRevokeInvite(groupId);
+    
+    // Atualiza o target em memoria e disco com o novo link
+    try {
+      const targets = storage.getTargets();
+      const target = targets.find((t) => t.id === groupId);
+      if (target) {
+        target.manualLink = `https://chat.whatsapp.com/${newCode}`;
+        storage.saveTargets(targets);
+      }
+    } catch (e) {}
+
     return newCode;
   }
 
@@ -2064,7 +2165,9 @@ export class WhatsAppService {
     const targets = storage.getTargets();
     const managedIds = Array.isArray(secConfig.nightMode.managedGroupIds) && secConfig.nightMode.managedGroupIds.length > 0
       ? secConfig.nightMode.managedGroupIds
-      : (secConfig.activeGroupIds || []);
+      : (Array.isArray(secConfig.activeGroupIds) && secConfig.activeGroupIds.length > 0
+          ? secConfig.activeGroupIds
+          : targets.filter(t => t.iAmAdmin || t.isOwner).map(t => t.id));
 
     for (const groupId of managedIds) {
       if (!storage.isGroupBotActive(groupId)) continue;
@@ -2124,6 +2227,114 @@ export class WhatsAppService {
           console.error(`[NightMode] Falha ao abrir grupo ${groupName}:`, err.message);
         }
       }
+    }
+  }
+
+  // --- Sistema de Redefinicao Periodica Automatica de Links de Convite ---
+  private autoRevokeInterval: NodeJS.Timeout | null = null;
+
+  public startAutoRevokeInviteScheduler(): void {
+    if (this.autoRevokeInterval) clearInterval(this.autoRevokeInterval);
+    this.autoRevokeInterval = setInterval(() => {
+      this.checkAutoRevokeSchedule().catch((err) => {
+        console.error('[AutoRevoke] Erro ao checar agendamento de redefinicao de links:', err);
+      });
+    }, 10 * 60 * 1000); // Executa a cada 10 minutos
+    console.log('[AutoRevoke] Scheduler de redefinicao automatica de links inicializado.');
+
+    // Executa uma verificacao inicial apos 15 segundos
+    setTimeout(() => {
+      this.checkAutoRevokeSchedule().catch(() => {});
+    }, 15000);
+  }
+
+  public stopAutoRevokeInviteScheduler(): void {
+    if (this.autoRevokeInterval) {
+      clearInterval(this.autoRevokeInterval);
+      this.autoRevokeInterval = null;
+    }
+  }
+
+  public async checkAutoRevokeSchedule(): Promise<void> {
+    if (this.status !== 'connected' || !this.sock) return;
+    const secConfig = storage.getGroupSecurityConfig();
+    if (!secConfig.enabled || !secConfig.autoRevokeInvite?.enabled) return;
+
+    const autoRevoke = secConfig.autoRevokeInvite;
+    const intervalVal = Math.max(1, autoRevoke.intervalValue || 7);
+    const intervalType = autoRevoke.intervalType || 'days';
+
+    let intervalMs = intervalVal * 24 * 60 * 60 * 1000;
+    if (intervalType === 'weeks') {
+      intervalMs = intervalVal * 7 * 24 * 60 * 60 * 1000;
+    } else if (intervalType === 'months') {
+      intervalMs = intervalVal * 30 * 24 * 60 * 60 * 1000;
+    }
+
+    const now = Date.now();
+    const lastRevokedAt = { ...(autoRevoke.lastRevokedAt || {}) };
+    const targets = storage.getTargets();
+
+    let targetGroupIds: string[] = [];
+    if (autoRevoke.targetGroupMode === 'selected' && Array.isArray(autoRevoke.selectedGroupIds) && autoRevoke.selectedGroupIds.length > 0) {
+      targetGroupIds = autoRevoke.selectedGroupIds;
+    } else if (Array.isArray(secConfig.activeGroupIds) && secConfig.activeGroupIds.length > 0) {
+      targetGroupIds = secConfig.activeGroupIds;
+    } else {
+      targetGroupIds = targets.filter(t => t.iAmAdmin || t.isOwner).map(t => t.id);
+    }
+
+    let configUpdated = false;
+
+    for (const groupId of targetGroupIds) {
+      if (!storage.isGroupBotActive(groupId)) continue;
+      const target = targets.find(t => t.id === groupId);
+      if (!target || (!target.iAmAdmin && !target.isOwner)) continue;
+
+      const groupName = target.name || 'Grupo';
+      const lastIso = lastRevokedAt[groupId];
+      const lastTime = lastIso ? new Date(lastIso).getTime() : 0;
+
+      // Inicializa na primeira execucao para evitar revogar todos de uma vez
+      if (!lastIso) {
+        lastRevokedAt[groupId] = new Date().toISOString();
+        configUpdated = true;
+        continue;
+      }
+
+      if (now - lastTime >= intervalMs) {
+        try {
+          console.log(`[AutoRevoke] Redefinindo link de convite do grupo "${groupName}" (intervalo: ${intervalVal} ${intervalType})...`);
+          const newCode = await this.revokeInviteLink(groupId);
+          lastRevokedAt[groupId] = new Date().toISOString();
+          configUpdated = true;
+
+          storage.addGroupSecurityEvent({
+            groupId,
+            groupName,
+            participantId: 'sistema_agendamento',
+            participantPhone: 'sistema',
+            action: 'link_revoked',
+            flag: 'normal',
+            details: `Link de convite redefinido automaticamente pelo ciclo programado (${intervalVal} ${intervalType}).`,
+            automatedActionTaken: `Novo link gerado com sucesso: https://chat.whatsapp.com/${newCode}`,
+          });
+
+          storage.addNotification(
+            'verification',
+            `Link Redefinido: ${groupName}`,
+            `O link oficial do grupo "${groupName}" foi renovado automaticamente conforme a frequencia definida.`,
+            { groupId, newCode, action: 'auto_link_revocation' }
+          );
+        } catch (err: any) {
+          console.error(`[AutoRevoke] Erro ao redefinir link do grupo "${groupName}":`, err.message);
+        }
+      }
+    }
+
+    if (configUpdated) {
+      secConfig.autoRevokeInvite.lastRevokedAt = lastRevokedAt;
+      storage.saveGroupSecurityConfig(secConfig);
     }
   }
 

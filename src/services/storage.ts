@@ -46,6 +46,7 @@ const NOTIFICATIONS_FILE = path.join(DATA_DIR, 'notifications.json');
 const GROUP_SECURITY_CONFIG_FILE = path.join(DATA_DIR, 'group_security_config.json');
 const GROUP_SECURITY_EVENTS_FILE = path.join(DATA_DIR, 'group_security_events.json');
 const GROUP_WARNS_FILE = path.join(DATA_DIR, 'group_warns.json');
+const GROUP_PUBLICATIONS_FILE = path.join(DATA_DIR, 'group_publications.json');
 const SWARM_PREDICTIONS_FILE = path.join(DATA_DIR, 'swarm_predictions.json');
 const PENDING_PRESENTATIONS_FILE = path.join(DATA_DIR, 'pending_presentations.json');
 
@@ -143,14 +144,18 @@ Seu estilo de falar é 100% HUMANIZADO, como uma pessoa real conversando no zap 
     action: 'delete_only',
   },
   antiSpam: {
-    enabled: false,
+    enabled: true,
     maxMessagesPerWindow: 5,
     windowSeconds: 10,
     blockDuplicateMessages: true,
     action: 'delete_and_warn',
+    maxPublicationsPerMember: 3,
+    publicationWindowHours: 24,
+    publicationAction: 'delete_and_warn',
+    publicationExceededMessage: '⚠️ @{membro}, o limite neste grupo é de no máximo {max} publicações a cada {horas}h. Sua publicação foi removida para evitar flood.',
   },
   antiLink: {
-    enabled: false,
+    enabled: true,
     blockWhatsappLinks: false,
     blockTelegramLinks: false,
     blockAllLinks: false,
@@ -178,6 +183,14 @@ Seu estilo de falar é 100% HUMANIZADO, como uma pessoa real conversando no zap 
     sendAnnouncements: true,
     closeMessage: 'Aviso: Grupo temporariamente fechado para mensagens noturnas.',
     openMessage: 'Bom dia! O grupo esta aberto para mensagens e interacoes.',
+  },
+  autoRevokeInvite: {
+    enabled: false,
+    intervalType: 'days',
+    intervalValue: 7,
+    lastRevokedAt: {},
+    targetGroupMode: 'all_admin',
+    selectedGroupIds: [],
   },
   adminCommands: {
     enabled: true,
@@ -1083,6 +1096,11 @@ export class StorageService {
           ...DEFAULT_GROUP_SECURITY_CONFIG.nightMode,
           ...parsed.nightMode,
         },
+        autoRevokeInvite: {
+          ...(DEFAULT_GROUP_SECURITY_CONFIG.autoRevokeInvite || {}),
+          ...(parsed.autoRevokeInvite || {}),
+          lastRevokedAt: (parsed.autoRevokeInvite && parsed.autoRevokeInvite.lastRevokedAt) || {},
+        },
         adminCommands: {
           ...DEFAULT_GROUP_SECURITY_CONFIG.adminCommands,
           ...parsed.adminCommands,
@@ -1260,6 +1278,77 @@ export class StorageService {
       list = list.filter((w) => w.groupId !== groupId);
     }
     this.saveMemberWarnings(list);
+  }
+
+  // --- Historico e Controle de Flood de Publicacoes / Divulgacoes ---
+  public getMemberPublications(userId?: string): { groupId: string; phone: string; timestamps: number[] }[] {
+    const file = this.getFilePath(GROUP_PUBLICATIONS_FILE, 'group_publications.json', userId);
+    try {
+      if (fs.existsSync(file)) {
+        return JSON.parse(fs.readFileSync(file, 'utf8'));
+      }
+    } catch (e) {}
+    return [];
+  }
+
+  public saveMemberPublications(pubs: { groupId: string; phone: string; timestamps: number[] }[], userId?: string): void {
+    const file = this.getFilePath(GROUP_PUBLICATIONS_FILE, 'group_publications.json', userId);
+    try {
+      fs.writeFileSync(file, JSON.stringify(pubs, null, 2), 'utf8');
+    } catch (e) {}
+  }
+
+  public checkMemberPublicationLimit(
+    groupId: string,
+    phone: string,
+    maxAllowed = 3,
+    windowHours = 24,
+    userId?: string
+  ): { count: number; maxAllowed: number; isExceeded: boolean; isRapidFlood: boolean } {
+    const cleanPhone = phone.replace(/\D/g, '');
+    const pubs = this.getMemberPublications(userId);
+    const winMs = windowHours * 60 * 60 * 1000;
+    const now = Date.now();
+    const entry = pubs.find((p) => p.groupId === groupId && p.phone === cleanPhone);
+    const recent = entry ? entry.timestamps.filter((ts) => now - ts < winMs) : [];
+
+    // Flood ultra-rapido (postagem em menos de 25 segundos)
+    const isRapidFlood = recent.length > 0 && now - recent[recent.length - 1] < 25000;
+    const isExceeded = recent.length >= maxAllowed;
+
+    return {
+      count: recent.length,
+      maxAllowed,
+      isExceeded: isExceeded || isRapidFlood,
+      isRapidFlood,
+    };
+  }
+
+  public recordMemberPublication(groupId: string, phone: string, userId?: string): void {
+    const cleanPhone = phone.replace(/\D/g, '');
+    const pubs = this.getMemberPublications(userId);
+    const now = Date.now();
+    const retainMs = 48 * 60 * 60 * 1000;
+    let entry = pubs.find((p) => p.groupId === groupId && p.phone === cleanPhone);
+    if (!entry) {
+      entry = { groupId, phone: cleanPhone, timestamps: [now] };
+      pubs.push(entry);
+    } else {
+      entry.timestamps = entry.timestamps.filter((ts) => now - ts < retainMs);
+      entry.timestamps.push(now);
+    }
+    this.saveMemberPublications(pubs, userId);
+  }
+
+  public resetMemberPublications(groupId: string, phone?: string, userId?: string): void {
+    let pubs = this.getMemberPublications(userId);
+    if (phone) {
+      const cleanPhone = phone.replace(/\D/g, '');
+      pubs = pubs.filter((p) => !(p.groupId === groupId && p.phone === cleanPhone));
+    } else {
+      pubs = pubs.filter((p) => p.groupId !== groupId);
+    }
+    this.saveMemberPublications(pubs, userId);
   }
 
   // --- MiroFish Swarm Intelligence Predictions ---

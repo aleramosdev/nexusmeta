@@ -421,10 +421,47 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ groupId, mute, groupName }),
     }),
+  batchMuteGroups: (mute: boolean, groupIds?: string[]) =>
+    request<{ success: boolean; mute: boolean; affectedCount: number }>('/group-admin/action/batch-mute', {
+      method: 'POST',
+      body: JSON.stringify({ mute, groupIds }),
+    }),
   revokeInviteLink: (groupId: string, groupName?: string) =>
     request<{ success: boolean; newCode: string; newInviteUrl: string }>('/group-admin/action/revoke-link', {
       method: 'POST',
       body: JSON.stringify({ groupId, groupName }),
+    }),
+  batchRevokeInviteLinks: (groupIds?: string[]) =>
+    request<{ success: boolean; revokedCount: number; results: any[] }>('/group-admin/action/batch-revoke-links', {
+      method: 'POST',
+      body: JSON.stringify({ groupIds }),
+    }),
+  getGroupDescription: (groupId: string) =>
+    request<{ success: boolean; groupId: string; description: string; groupName: string }>(`/group-admin/groups/${groupId}/description`),
+  standardizeGroupDescriptionWithAI: (
+    groupId: string,
+    data: {
+      category?: string;
+      tone?: string;
+      customRules?: string;
+      includePresentationRule?: boolean;
+      includePublicationLimit?: boolean;
+      maxPublications?: number;
+      groupName?: string;
+      currentDescription?: string;
+    }
+  ) =>
+    request<{ success: boolean; groupId: string; groupName: string; description: string }>(
+      `/group-admin/groups/${groupId}/ai-standardize-description`,
+      {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }
+    ),
+  saveGroupDescription: (groupId: string, description: string) =>
+    request<{ success: boolean; groupId: string; description: string }>(`/group-admin/groups/${groupId}/description`, {
+      method: 'POST',
+      body: JSON.stringify({ description }),
     }),
   simulateSecurityEvent: (type: string) =>
     request<{ success: boolean; event: GroupSecurityEvent }>('/group-admin/test/simulate-event', {

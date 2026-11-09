@@ -1942,6 +1942,196 @@ RETORNE APENAS O TEXTO FINAL DA MENSAGEM DO WHATSAPP, PRONTO PARA COPIAR E COLAR
     }
   });
 
+  // --- Trancamento / Abertura em Lote (Batch Mute/Unmute) ---
+  app.post('/api/group-admin/action/batch-mute', async (req, res) => {
+    try {
+      const { mute, groupIds } = req.body;
+      if (typeof mute !== 'boolean') {
+        return res.status(400).json({ success: false, error: 'Campo mute (boolean) e obrigatorio' });
+      }
+
+      const targets = storage.getTargets();
+      const adminTargets = targets.filter(t => t.iAmAdmin || t.isOwner);
+      const targetIds = Array.isArray(groupIds) && groupIds.length > 0
+        ? groupIds
+        : adminTargets.map(t => t.id);
+
+      const secCfg = storage.getGroupSecurityConfig();
+      let affectedCount = 0;
+
+      for (const gid of targetIds) {
+        const target = targets.find(t => t.id === gid);
+        if (!target) continue;
+        const gName = target.name || 'Grupo';
+
+        try {
+          if (mute) {
+            if (secCfg.nightMode?.sendAnnouncements !== false) {
+              const closeMsg = (secCfg.nightMode?.closeMessage || 'Aviso aos membros: O grupo {grupo} esta temporariamente fechado para mensagens. Desejamos uma excelente noite e descanso a todos! Amanha retornaremos com nossas atividades normalmente.')
+                .replace(/\{grupo\}/g, gName);
+              await whatsapp.sendGroupMessage(gid, closeMsg).catch(() => {});
+            }
+            await whatsapp.setGroupAnnounce(gid, true);
+          } else {
+            await whatsapp.setGroupAnnounce(gid, false);
+            if (secCfg.nightMode?.sendAnnouncements !== false) {
+              const openMsg = (secCfg.nightMode?.openMessage || 'Bom dia a todos! O grupo {grupo} esta aberto. O envio de mensagens esta liberado para conversas e interacoes. Respeitem as regras e tenham um excelente dia!')
+                .replace(/\{grupo\}/g, gName);
+              await whatsapp.sendGroupMessage(gid, openMsg).catch(() => {});
+            }
+          }
+          target.isReadOnly = mute;
+          affectedCount++;
+
+          storage.addGroupSecurityEvent({
+            groupId: gid,
+            groupName: gName,
+            participantId: '',
+            participantPhone: '',
+            action: mute ? 'group_closed' : 'group_opened',
+            flag: 'admin_command',
+            details: mute ? 'Grupo silenciado em acao em lote.' : 'Grupo reaberto em acao em lote.',
+            automatedActionTaken: mute ? 'Grupo fechado para membros' : 'Grupo liberado para mensagens',
+          });
+        } catch (e: any) {
+          console.warn(`[BatchMute] Erro ao alterar grupo ${gName}:`, e.message);
+        }
+      }
+
+      storage.saveTargets(targets);
+      res.json({ success: true, mute, affectedCount });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  // --- Revogacao em Lote de Links de Convite ---
+  app.post('/api/group-admin/action/batch-revoke-links', async (req, res) => {
+    try {
+      const { groupIds } = req.body;
+      const targets = storage.getTargets();
+      const adminTargets = targets.filter(t => t.iAmAdmin || t.isOwner);
+      const targetIds = Array.isArray(groupIds) && groupIds.length > 0
+        ? groupIds
+        : adminTargets.map(t => t.id);
+
+      let revokedCount = 0;
+      const results: { groupId: string; groupName: string; newInviteUrl: string }[] = [];
+
+      for (const gid of targetIds) {
+        const target = targets.find(t => t.id === gid);
+        if (!target) continue;
+        const gName = target.name || 'Grupo';
+
+        try {
+          const newCode = await whatsapp.revokeInviteLink(gid);
+          const newInviteUrl = `https://chat.whatsapp.com/${newCode}`;
+          target.manualLink = newInviteUrl;
+          revokedCount++;
+          results.push({ groupId: gid, groupName: gName, newInviteUrl });
+
+          storage.addGroupSecurityEvent({
+            groupId: gid,
+            groupName: gName,
+            participantId: '',
+            participantPhone: '',
+            action: 'link_revoked',
+            flag: 'admin_command',
+            details: 'Link de convite renovado em lote pelo painel de controle.',
+            automatedActionTaken: `Novo link gerado: ${newInviteUrl}`,
+          });
+        } catch (e: any) {
+          console.warn(`[BatchRevoke] Erro ao revogar link de ${gName}:`, e.message);
+        }
+      }
+
+      storage.saveTargets(targets);
+      res.json({ success: true, revokedCount, results });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  // --- Atualizacao & Padronizacao de Descricao de Grupo com IA ---
+  app.get('/api/group-admin/groups/:groupId/description', async (req, res) => {
+    try {
+      const { groupId } = req.params;
+      const targets = storage.getTargets();
+      const target = targets.find(t => t.id === groupId);
+      let description = target?.description || '';
+
+      if (whatsapp.getStatus().status === 'connected') {
+        try {
+          const meta = await whatsapp.getGroupMetadata(groupId);
+          if (meta && typeof meta.desc === 'string') {
+            description = meta.desc;
+          }
+        } catch (e) {}
+      }
+
+      res.json({ success: true, groupId, description, groupName: target?.name || 'Grupo' });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/group-admin/groups/:groupId/ai-standardize-description', async (req, res) => {
+    try {
+      const { groupId } = req.params;
+      const { category, tone, customRules, includePresentationRule, includePublicationLimit, maxPublications } = req.body;
+      const targets = storage.getTargets();
+      const target = targets.find(t => t.id === groupId);
+      const groupName = target?.name || req.body.groupName || 'Comunidade';
+      const currentDesc = target?.description || req.body.currentDescription || '';
+
+      const description = await aiAnalyzer.standardizeGroupDescription({
+        groupName,
+        currentDescription: currentDesc,
+        category,
+        tone,
+        customRules,
+        includePresentationRule,
+        includePublicationLimit,
+        maxPublications,
+      });
+
+      res.json({ success: true, groupId, groupName, description });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/group-admin/groups/:groupId/description', async (req, res) => {
+    try {
+      const { groupId } = req.params;
+      const { description } = req.body;
+      if (typeof description !== 'string') {
+        return res.status(400).json({ success: false, error: 'Campo description (string) e obrigatorio' });
+      }
+
+      await whatsapp.updateGroupDescription(groupId, description);
+
+      const targets = storage.getTargets();
+      const target = targets.find(t => t.id === groupId);
+      const groupName = target?.name || 'Grupo';
+
+      storage.addGroupSecurityEvent({
+        groupId,
+        groupName,
+        participantId: '',
+        participantPhone: '',
+        action: 'description_updated',
+        flag: 'normal',
+        details: 'Descricao e regras da comunidade atualizadas pelo painel de controle.',
+        automatedActionTaken: 'Descricao do grupo atualizada no WhatsApp',
+      });
+
+      res.json({ success: true, groupId, description });
+    } catch (err: any) {
+      res.status(400).json({ success: false, error: err.message });
+    }
+  });
+
   app.post('/api/group-admin/action/warn', async (req, res) => {
     try {
       const { groupId, participantPhone, reason, groupName } = req.body;

@@ -1048,6 +1048,80 @@ Responda EXCLUSIVAMENTE em formato JSON puro:
   }
 
   /**
+   * Padroniza e gera descricao profissional com regras e moderacao por IA para grupo do WhatsApp
+   */
+  public async standardizeGroupDescription(params: {
+    groupName: string;
+    currentDescription?: string;
+    category?: string;
+    tone?: string;
+    customRules?: string;
+    includePresentationRule?: boolean;
+    includePublicationLimit?: boolean;
+    maxPublications?: number;
+  }): Promise<string> {
+    const {
+      groupName,
+      currentDescription = '',
+      category = 'Comunidade Geral',
+      tone = 'acolhedor',
+      customRules = '',
+      includePresentationRule = true,
+      includePublicationLimit = true,
+      maxPublications = 3,
+    } = params;
+
+    const prompt = `Você é um especialista sênior em moderação, engajamento e segurança de comunidades no WhatsApp.
+Sua missão é criar ou padronizar uma DESCRIÇÃO OFICIAL COMPLETA para o seguinte grupo de WhatsApp:
+- Nome do Grupo: "${groupName}"
+- Categoria / Nicho: ${category}
+- Tom de Voz: ${tone} (ex: acolhedor e humanizado, ou firme e moderador)
+${currentDescription ? `- Descrição Atual do Grupo (para referência/melhoria):\n"""\n${currentDescription}\n"""` : ''}
+${customRules ? `- Regras Adicionais Solicitadas pelo Administrador:\n"""\n${customRules}\n"""` : ''}
+
+DIRETRIZES OBRIGATÓRIAS DE ESTRUTURA PARA A DESCRIÇÃO:
+1. Comece com um cabeçalho marcante com o nome da comunidade e uma breve explicação acolhedora de seu objetivo.
+2. Adicione a seção: 📜 *REGRAS & DIRETRIZES DA COMUNIDADE*
+${includePresentationRule ? `3. Inclua a regra: 👤 *Apresentação Obrigatória*: Novos membros devem se apresentar (nome, foto, idade, cidade/estado, vertente/estudos) em até 24 horas sob pena de remoção automática pela moderação.` : ''}
+${includePublicationLimit ? `4. Inclua a regra: 🔗 *Limite de Publicações*: No máximo ${maxPublications} publicações / divulgações a cada 24 horas por membro para evitar flood e manter a organização. Violações geram exclusão da mensagem e banimento por reincidência.` : ''}
+5. Inclua a regra: 🚫 *Proibição Absoluta de Conteúdo Adulto*: Não toleramos pornografia (+18), nudes, vazados ou materiais ilícitos. Banimento sumário e irrevogável.
+6. Inclua a regra: 🛡️ *Proibição de Golpes & Spam*: Fake Pix, vírus, links suspeitos e invasão no PV de membros sem autorização prévia resultam em banimento imediato.
+7. Adicione uma nota de moderação: 🤖 *Segurança Automatizada*: Este grupo é monitorado ativamente por inteligência artificial e bot de administração.
+8. Encerre com boas-vindas acolhedoras e orientação para chamar a moderação em caso de dúvidas.
+
+REQUISITOS DE FORMATAÇÃO:
+- Use formatação oficial do WhatsApp: negrito com asteriscos (*texto*), itálico com underscores (_texto_).
+- Use emojis elegantes e bem distribuídos para facilitar a leitura.
+- Retorne APENAS o texto pronto da descrição para o WhatsApp, sem introduções explicativas, sem blocos de código markdown (\`\`\`), sem aspas extras.`;
+
+    try {
+      const generated = await this.generateRawText(prompt, { maxTokens: 1200 });
+      let clean = generated.trim();
+      if (clean.startsWith('```markdown')) clean = clean.slice(11);
+      if (clean.startsWith('```')) clean = clean.slice(3);
+      if (clean.endsWith('```')) clean = clean.slice(0, -3);
+      return clean.trim();
+    } catch (err: any) {
+      console.warn('[AI Standardize Description Fallback]', err?.message);
+      let fallback = `✨ *BEM-VINDO(A) AO GRUPO ${groupName.toUpperCase()}* ✨\n\n`;
+      fallback += `Comunidade dedicada a trocas produtivas, respeito e compartilhamento saudável.\n\n`;
+      fallback += `📜 *REGRAS DA COMUNIDADE:*\n\n`;
+      if (includePresentationRule) {
+        fallback += `1️⃣ *Apresentação Obrigatória:* Envie seu nome, idade, cidade e vertente em até 24h para permanecer no grupo.\n`;
+      }
+      if (includePublicationLimit) {
+        fallback += `2️⃣ *Controle de Flood:* Limite de até ${maxPublications} publicações a cada 24h por membro. Respeite o espaço de todos!\n`;
+      }
+      fallback += `3️⃣ *Proibido Conteúdo +18:* Pornografia, vazados e nudes resultam em banimento imediato.\n`;
+      fallback += `4️⃣ *Proibido Golpes e Spam:* Links maliciosos, fake pix e invasão de privado são estritamente proibidos.\n`;
+      fallback += `5️⃣ *Respeito Mútuo:* Mantenha a ética e a cordialidade com todos os participantes.\n\n`;
+      fallback += `🤖 *Grupo monitorado 24h por Bot de Segurança e IA.*\n`;
+      fallback += `Dúvidas ou denúncias? Chame a Administração!`;
+      return fallback;
+    }
+  }
+
+  /**
    * Analisa textos livres com multiplos links, estuda cada um e configura automaticamente
    */
   public async analyzeAndExtractPromotions(rawText: string): Promise<Array<{

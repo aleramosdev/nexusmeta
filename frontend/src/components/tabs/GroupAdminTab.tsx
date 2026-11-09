@@ -81,7 +81,7 @@ export const GroupAdminTab: React.FC = () => {
 
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<'all' | 'active' | 'inactive'>('all');
-  type GroupAdminSection = 'communities' | 'humanized-chat' | 'presentation' | 'join-requests' | 'security' | 'blacklist' | 'logs';
+  type GroupAdminSection = 'communities' | 'description-ai' | 'humanized-chat' | 'presentation' | 'join-requests' | 'security' | 'blacklist' | 'logs';
   const [currentSection, setCurrentSection] = useState<GroupAdminSection>('communities');
   const [isSavingPolicies, setIsSavingPolicies] = useState(false);
   const [isSavingNightMode, setIsSavingNightMode] = useState(false);
@@ -175,6 +175,45 @@ export const GroupAdminTab: React.FC = () => {
   const [antiSpamAction, setAntiSpamAction] = useState(
     groupSecurityConfig?.antiSpam?.action || 'delete_and_warn'
   );
+  const [maxPublicationsPerMember, setMaxPublicationsPerMember] = useState(
+    groupSecurityConfig?.antiSpam?.maxPublicationsPerMember ?? 3
+  );
+  const [publicationWindowHours, setPublicationWindowHours] = useState(
+    groupSecurityConfig?.antiSpam?.publicationWindowHours ?? 24
+  );
+  const [publicationAction, setPublicationAction] = useState(
+    groupSecurityConfig?.antiSpam?.publicationAction || 'delete_and_warn'
+  );
+  const [publicationExceededMessage, setPublicationExceededMessage] = useState(
+    groupSecurityConfig?.antiSpam?.publicationExceededMessage ||
+      '⚠️ @{membro}, o limite neste grupo é de no máximo {max} publicações a cada {horas}h. Sua publicação foi removida para evitar flood.'
+  );
+
+  // Redefinição Programada de Links de Convite State
+  const [autoRevokeEnabled, setAutoRevokeEnabled] = useState(
+    groupSecurityConfig?.autoRevokeInvite?.enabled ?? false
+  );
+  const [autoRevokeIntervalValue, setAutoRevokeIntervalValue] = useState(
+    groupSecurityConfig?.autoRevokeInvite?.intervalValue || 7
+  );
+  const [autoRevokeIntervalType, setAutoRevokeIntervalType] = useState<'days' | 'weeks' | 'months'>(
+    groupSecurityConfig?.autoRevokeInvite?.intervalType || 'days'
+  );
+  const [isRevokingBatchLinks, setIsRevokingBatchLinks] = useState(false);
+  const [isBatchMuting, setIsBatchMuting] = useState(false);
+
+  // Gestão de Descrição & Regras Padronizadas por IA
+  const [descSelectedGroupId, setDescSelectedGroupId] = useState<string>('');
+  const [descGroupDescription, setDescGroupDescription] = useState<string>('');
+  const [descCategory, setDescCategory] = useState<string>('Links & Divulgação');
+  const [descTone, setDescTone] = useState<string>('acolhedor');
+  const [descCustomRules, setDescCustomRules] = useState<string>('');
+  const [descIncludePresentation, setDescIncludePresentation] = useState<boolean>(true);
+  const [descIncludePublicationLimit, setDescIncludePublicationLimit] = useState<boolean>(true);
+  const [descMaxPublications, setDescMaxPublications] = useState<number>(3);
+  const [isGeneratingDescWithAI, setIsGeneratingDescWithAI] = useState<boolean>(false);
+  const [isSavingDescription, setIsSavingDescription] = useState<boolean>(false);
+  const [isLoadingGroupDesc, setIsLoadingGroupDesc] = useState<boolean>(false);
 
   // IA Vision State
   const [visionEnabled, setVisionEnabled] = useState(groupSecurityConfig?.visionDefense?.enabled ?? true);
@@ -351,6 +390,17 @@ export const GroupAdminTab: React.FC = () => {
         setWindowSecs(groupSecurityConfig.antiSpam.windowSeconds || 10);
         setBlockDuplicateMessages(groupSecurityConfig.antiSpam.blockDuplicateMessages ?? true);
         setAntiSpamAction(groupSecurityConfig.antiSpam.action || 'delete_and_warn');
+        setMaxPublicationsPerMember(groupSecurityConfig.antiSpam.maxPublicationsPerMember ?? 3);
+        setPublicationWindowHours(groupSecurityConfig.antiSpam.publicationWindowHours ?? 24);
+        setPublicationAction(groupSecurityConfig.antiSpam.publicationAction || 'delete_and_warn');
+        if (groupSecurityConfig.antiSpam.publicationExceededMessage) {
+          setPublicationExceededMessage(groupSecurityConfig.antiSpam.publicationExceededMessage);
+        }
+      }
+      if (groupSecurityConfig.autoRevokeInvite) {
+        setAutoRevokeEnabled(groupSecurityConfig.autoRevokeInvite.enabled ?? false);
+        setAutoRevokeIntervalValue(groupSecurityConfig.autoRevokeInvite.intervalValue || 7);
+        setAutoRevokeIntervalType(groupSecurityConfig.autoRevokeInvite.intervalType || 'days');
       }
       if (groupSecurityConfig.visionDefense) {
         setVisionEnabled(groupSecurityConfig.visionDefense.enabled);
@@ -903,6 +953,129 @@ export const GroupAdminTab: React.FC = () => {
     });
   };
 
+  // Trancar / Destrancar Grupos em Lote (Manualmente)
+  const handleBatchMute = (mute: boolean) => {
+    showConfirm({
+      title: mute ? 'Trancar Todos os Grupos' : 'Abrir Todos os Grupos',
+      message: mute
+        ? 'Deseja realmente TRANCAR todas as comunidades administradas? Apenas administradores poderão enviar mensagens.'
+        : 'Deseja realmente ABRIR todas as comunidades administradas? Todos os membros poderão voltar a interagir.',
+      isDanger: mute,
+      confirmLabel: mute ? 'Trancar Todos' : 'Abrir Todos',
+      onConfirm: async () => {
+        setIsBatchMuting(true);
+        try {
+          const res = await api.batchMuteGroups(mute);
+          addToast({
+            type: 'success',
+            title: mute ? 'Grupos Trancados' : 'Grupos Abertos',
+            message: `${res.affectedCount} grupo(s) foram ${mute ? 'trancados para apenas administradores' : 'liberados para todos os membros'}.`,
+          });
+          await refreshGroupAdmin();
+          await refreshTargets();
+        } catch (err: any) {
+          addToast({ type: 'error', title: 'Erro na Operação', message: err.message });
+        } finally {
+          setIsBatchMuting(false);
+        }
+      },
+    });
+  };
+
+  // Redefinir Links de Todos os Grupos em Lote (Manualmente)
+  const handleBatchRevokeLinks = () => {
+    showConfirm({
+      title: 'Redefinir Links de Todos os Grupos',
+      message: 'Atenção: Isso invalidará os links oficiais atuais de TODOS os seus grupos administrados e gerará novos links de convite imediatamente. Deseja continuar?',
+      isDanger: true,
+      confirmLabel: 'Redefinir Todos os Links',
+      onConfirm: async () => {
+        setIsRevokingBatchLinks(true);
+        try {
+          const res = await api.batchRevokeInviteLinks();
+          addToast({
+            type: 'success',
+            title: 'Links Renovados',
+            message: `${res.revokedCount} links de convite foram redefinidos com sucesso no WhatsApp!`,
+          });
+          await refreshGroupAdmin();
+          await refreshTargets();
+        } catch (err: any) {
+          addToast({ type: 'error', title: 'Erro ao Redefinir Links', message: err.message });
+        } finally {
+          setIsRevokingBatchLinks(false);
+        }
+      },
+    });
+  };
+
+  // Abrir Editor de Descrição & Regras Padronizadas por IA
+  const handleOpenDescriptionEditor = async (g: WhatsAppGroupTarget) => {
+    setDescSelectedGroupId(g.id);
+    setIsLoadingGroupDesc(true);
+    setCurrentSection('description-ai');
+    try {
+      const res = await api.getGroupDescription(g.id);
+      setDescGroupDescription(res.description || g.description || '');
+    } catch {
+      setDescGroupDescription(g.description || '');
+    } finally {
+      setIsLoadingGroupDesc(false);
+    }
+  };
+
+  // Gerar Descrição Padronizada com IA
+  const handleGenerateDescWithAI = async () => {
+    if (!descSelectedGroupId) {
+      addToast({ type: 'error', title: 'Selecione um Grupo', message: 'Escolha uma comunidade antes de gerar a descrição.' });
+      return;
+    }
+    const target = adminGroups.find((g) => g.id === descSelectedGroupId);
+    setIsGeneratingDescWithAI(true);
+    try {
+      const res = await api.standardizeGroupDescriptionWithAI(descSelectedGroupId, {
+        groupName: target?.name || 'Comunidade',
+        currentDescription: descGroupDescription,
+        category: descCategory,
+        tone: descTone,
+        customRules: descCustomRules,
+        includePresentationRule: descIncludePresentation,
+        includePublicationLimit: descIncludePublicationLimit,
+        maxPublications: descMaxPublications,
+      });
+      setDescGroupDescription(res.description);
+      addToast({
+        type: 'success',
+        title: 'Descrição Gerada por IA',
+        message: 'Texto e regras gerados com sucesso! Revise e clique em Salvar no WhatsApp.',
+      });
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Falha na IA', message: err.message });
+    } finally {
+      setIsGeneratingDescWithAI(false);
+    }
+  };
+
+  // Salvar Descrição no WhatsApp
+  const handleSaveDescriptionToWhatsApp = async () => {
+    if (!descSelectedGroupId) return;
+    setIsSavingDescription(true);
+    try {
+      await api.saveGroupDescription(descSelectedGroupId, descGroupDescription);
+      addToast({
+        type: 'success',
+        title: 'Descrição Atualizada no WhatsApp',
+        message: 'A descrição e regras oficiais foram aplicadas ao grupo com sucesso!',
+      });
+      await refreshGroupAdmin();
+      await refreshTargets();
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Erro ao Salvar no WhatsApp', message: err.message });
+    } finally {
+      setIsSavingDescription(false);
+    }
+  };
+
   // Save Night Mode
   const handleSaveNightMode = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1101,6 +1274,17 @@ export const GroupAdminTab: React.FC = () => {
           windowSeconds: windowSecs,
           blockDuplicateMessages,
           action: antiSpamAction as any,
+          maxPublicationsPerMember,
+          publicationWindowHours,
+          publicationAction: publicationAction as any,
+          publicationExceededMessage,
+        },
+        autoRevokeInvite: {
+          enabled: autoRevokeEnabled,
+          intervalType: autoRevokeIntervalType,
+          intervalValue: autoRevokeIntervalValue,
+          lastRevokedAt: groupSecurityConfig?.autoRevokeInvite?.lastRevokedAt || {},
+          targetGroupMode: 'all_admin',
         },
         antiLink: {
           ...groupSecurityConfig?.antiLink,
@@ -1472,6 +1656,19 @@ export const GroupAdminTab: React.FC = () => {
           <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-black/20 text-white">
             {adminGroups.length}
           </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setCurrentSection('description-ai')}
+          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
+            currentSection === 'description-ai'
+              ? 'bg-[var(--accent)] text-white shadow-sm'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-canvas)]'
+          }`}
+        >
+          <BookOpen className="h-4 w-4" />
+          <span>Descrição &amp; Regras (IA)</span>
         </button>
 
         <button
@@ -2279,6 +2476,119 @@ export const GroupAdminTab: React.FC = () => {
                       onChange={setBlockDuplicateMessages}
                     />
                   </div>
+
+                  {/* Anti-Flood de Publicações / Links em Grupos */}
+                  <div className="pt-3 mt-2 border-t border-[var(--border-subtle)] space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-[var(--text-primary)]">
+                        🛡️ Anti-Flood de Publicações / Divulgações (Ex: Grupos de Links):
+                      </span>
+                      <span className="text-[10px] text-amber-500 font-semibold bg-amber-500/10 px-2 py-0.5 rounded-full">
+                        Máx 3 Permitidas
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <span className="text-[var(--text-secondary)] block mb-1">Máx publicações por membro:</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={10}
+                          value={maxPublicationsPerMember}
+                          onChange={(e) => setMaxPublicationsPerMember(Number(e.target.value))}
+                          className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] outline-none"
+                        />
+                      </div>
+                      <div>
+                        <span className="text-[var(--text-secondary)] block mb-1">Janela de apuração (horas):</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={72}
+                          value={publicationWindowHours}
+                          onChange={(e) => setPublicationWindowHours(Number(e.target.value))}
+                          className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between pt-1">
+                      <span className="text-[var(--text-secondary)]">Ação ao exceder o limite de publicações:</span>
+                      <select
+                        value={publicationAction}
+                        onChange={(e) => setPublicationAction(e.target.value as any)}
+                        className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[var(--text-primary)] text-[11px] focus:border-[var(--accent)] outline-none"
+                      >
+                        <option value="delete_and_warn">Apagar post excedente e advertir (3 advertências = ban)</option>
+                        <option value="delete_and_kick">Apagar post excedente e expulsar imediatamente</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <span className="text-[var(--text-secondary)] block mb-1">Mensagem de aviso no grupo:</span>
+                      <input
+                        type="text"
+                        value={publicationExceededMessage}
+                        onChange={(e) => setPublicationExceededMessage(e.target.value)}
+                        placeholder="Tags: {membro}, {grupo}, {max}, {horas}"
+                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Redefinicao Automatica / Periodica de Links de Convite */}
+            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 space-y-3.5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <strong className="block text-[var(--text-primary)] font-medium flex items-center gap-2">
+                    <RotateCcw className="h-4 w-4 text-rose-500" />
+                    <span>Redefinição Automática de Links de Convite</span>
+                  </strong>
+                  <span className="text-[11px] text-[var(--text-secondary)]">
+                    Renova periodicamente os links oficiais de convite dos seus grupos para evitar vazamentos e invasões por bots.
+                  </span>
+                </div>
+                <HeroSwitch
+                  checked={autoRevokeEnabled}
+                  onChange={setAutoRevokeEnabled}
+                />
+              </div>
+
+              {autoRevokeEnabled && (
+                <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3 text-[11px]">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <span className="text-[var(--text-secondary)] block mb-1">Frequência de redefinição:</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={90}
+                        value={autoRevokeIntervalValue}
+                        onChange={(e) => setAutoRevokeIntervalValue(Number(e.target.value))}
+                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] outline-none"
+                      />
+                    </div>
+                    <div>
+                      <span className="text-[var(--text-secondary)] block mb-1">Unidade de tempo:</span>
+                      <select
+                        value={autoRevokeIntervalType}
+                        onChange={(e) => setAutoRevokeIntervalType(e.target.value as any)}
+                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] outline-none"
+                      >
+                        <option value="days">Dias</option>
+                        <option value="weeks">Semanas</option>
+                        <option value="months">Meses</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] text-[var(--text-tertiary)]">
+                    Próximo ciclo: a cada {autoRevokeIntervalValue} {autoRevokeIntervalType === 'days' ? 'dia(s)' : autoRevokeIntervalType === 'weeks' ? 'semana(s)' : 'mês(es)'}. Ao renovar, o link antigo para de funcionar e o novo é salvo no sistema.
+                  </p>
                 </div>
               )}
             </div>
@@ -2685,6 +2995,42 @@ export const GroupAdminTab: React.FC = () => {
               <XCircle className="h-3.5 w-3.5" />
               <span>Desativar Todos</span>
             </HeroButton>
+            <HeroButton
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={isBatchMuting}
+              onClick={() => handleBatchMute(true)}
+              className="flex items-center gap-1.5 border-amber-500/30 text-amber-500 hover:bg-amber-500/10"
+              title="Trancar todos os grupos para apenas administradores"
+            >
+              <Lock className="h-3.5 w-3.5" />
+              <span>Trancar Todos</span>
+            </HeroButton>
+            <HeroButton
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={isBatchMuting}
+              onClick={() => handleBatchMute(false)}
+              className="flex items-center gap-1.5 border-emerald-500/30 text-emerald-500 hover:bg-emerald-500/10"
+              title="Abrir todos os grupos para mensagens de todos os membros"
+            >
+              <Unlock className="h-3.5 w-3.5" />
+              <span>Abrir Todos</span>
+            </HeroButton>
+            <HeroButton
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={isRevokingBatchLinks}
+              onClick={handleBatchRevokeLinks}
+              className="flex items-center gap-1.5 border-rose-500/30 text-rose-500 hover:bg-rose-500/10"
+              title="Redefinir links de convite de todos os grupos administrados"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Redefinir Todos os Links</span>
+            </HeroButton>
           </div>
         </div>
 
@@ -2765,27 +3111,39 @@ export const GroupAdminTab: React.FC = () => {
                       </td>
 
                       <td className="p-4 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
+                        <div className="flex items-center justify-end gap-2">
                           <button
                             type="button"
                             onClick={() => handleToggleMute(g)}
-                            className={`rounded-xl border p-2 text-xs transition-colors cursor-pointer ${
+                            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                               isMuted
                                 ? 'border-amber-500/30 bg-amber-500/10 text-amber-500 hover:bg-amber-500/20'
                                 : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-elevated)]'
                             }`}
-                            title={isMuted ? 'Abrir conversa para todos' : 'Silenciar grupo (apenas admins)'}
+                            title={isMuted ? 'Abrir conversa para todos os membros' : 'Trancar grupo (apenas administradores)'}
                           >
                             {isMuted ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+                            <span>{isMuted ? 'Destrancar' : 'Trancar'}</span>
                           </button>
 
                           <button
                             type="button"
                             onClick={() => handleRevokeLink(g)}
-                            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-xs text-[var(--text-secondary)] hover:text-rose-500 hover:bg-[var(--bg-surface-elevated)] transition-colors cursor-pointer"
-                            title="Resetar e revogar link de convite"
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-semibold text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                            title="Resetar e gerar novo link oficial de convite"
                           >
-                            <RotateCcw className="h-3.5 w-3.5 text-rose-500" />
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            <span>Novo Link</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleOpenDescriptionEditor(g)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--accent)]/30 bg-[var(--accent)]/10 px-2.5 py-1.5 text-xs font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/20 transition-colors cursor-pointer"
+                            title="Editar descrição do grupo e padronizar com IA"
+                          >
+                            <Sparkles className="h-3.5 w-3.5" />
+                            <span>Regras &amp; IA</span>
                           </button>
                         </div>
                       </td>
@@ -2797,6 +3155,263 @@ export const GroupAdminTab: React.FC = () => {
           </table>
         </div>
       </HeroCard>
+      )}
+
+      {/* SEÇÃO: PADRONIZAÇÃO DE DESCRIÇÃO & REGRAS COM IA */}
+      {currentSection === 'description-ai' && (
+        <div className="space-y-6">
+          <HeroCard className="p-6 sm:p-7 space-y-6">
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-[var(--border-subtle)] pb-5">
+              <div>
+                <h3 className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2.5">
+                  <SparklesAnimated size={20} />
+                  <span>Padronização de Descrição &amp; Regras da Comunidade com IA</span>
+                </h3>
+                <p className="text-xs text-[var(--text-secondary)] mt-1">
+                  Gere descrições organizadas e acolhedoras com regras contra flood, limites de publicação, ban de conteúdo +18 e apresentação de 24h prontas para aplicar no WhatsApp.
+                </p>
+              </div>
+
+              {descSelectedGroupId && (
+                <div className="flex items-center gap-2">
+                  <HeroButton
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    loading={isSavingDescription}
+                    onClick={handleSaveDescriptionToWhatsApp}
+                    className="flex items-center gap-2 px-4 py-2"
+                  >
+                    <Save className="h-4 w-4" />
+                    <span>Salvar no WhatsApp</span>
+                  </HeroButton>
+                </div>
+              )}
+            </div>
+
+            {/* Seletor de Grupo */}
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-2">
+                <Users className="h-4 w-4 text-[var(--accent)]" />
+                <span>Selecione o Grupo Administrado:</span>
+              </label>
+              <select
+                value={descSelectedGroupId}
+                onChange={async (e) => {
+                  const gid = e.target.value;
+                  setDescSelectedGroupId(gid);
+                  if (gid) {
+                    setIsLoadingGroupDesc(true);
+                    try {
+                      const res = await api.getGroupDescription(gid);
+                      setDescGroupDescription(res.description || '');
+                    } catch {
+                      const target = adminGroups.find((g) => g.id === gid);
+                      setDescGroupDescription(target?.description || '');
+                    } finally {
+                      setIsLoadingGroupDesc(false);
+                    }
+                  } else {
+                    setDescGroupDescription('');
+                  }
+                }}
+                className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] outline-none"
+              >
+                <option value="">-- Escolha um grupo administrado para gerenciar --</option>
+                {adminGroups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name} ({g.participantsCount || 0} membros) {g.isReadOnly ? '[Trancado]' : '[Aberto]'}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {descSelectedGroupId && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 pt-2">
+                {/* Painel de Parâmetros da IA (Esquerda) */}
+                <div className="lg:col-span-5 space-y-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-2">
+                      <Sparkles className="h-4 w-4 text-[var(--accent)]" />
+                      <span>Configurações do Prompt da IA</span>
+                    </span>
+                    <span className="text-[10px] font-mono text-[var(--accent)] bg-[var(--accent)]/10 px-2 py-0.5 rounded-full">
+                      Gemini / IA Ativa
+                    </span>
+                  </div>
+
+                  {/* Categoria */}
+                  <div>
+                    <label className="text-[11px] font-medium text-[var(--text-secondary)] block mb-1">
+                      Nicho / Categoria do Grupo:
+                    </label>
+                    <select
+                      value={descCategory}
+                      onChange={(e) => setDescCategory(e.target.value)}
+                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] outline-none"
+                    >
+                      <option value="Links & Divulgação">Divulgação &amp; Troca de Links (com limite anti-flood)</option>
+                      <option value="Espiritualidade, Ocultismo & Magia">Espiritualidade, Ocultismo &amp; Magia</option>
+                      <option value="Estudos, PDFs & Conhecimento">Estudos, Livros &amp; PDFs</option>
+                      <option value="Bate-Papo, Amizade & Acolhimento">Bate-Papo, Amizade &amp; Convivência</option>
+                      <option value="Negócios, Vendas & Serviços">Negócios, Vendas &amp; Empreendedorismo</option>
+                      <option value="Comunidade Geral">Comunidade Geral</option>
+                    </select>
+                  </div>
+
+                  {/* Tom de Voz */}
+                  <div>
+                    <label className="text-[11px] font-medium text-[var(--text-secondary)] block mb-1">
+                      Tom de Voz da Moderação:
+                    </label>
+                    <div className="grid grid-cols-3 gap-2 text-xs">
+                      {[
+                        { id: 'acolhedor', label: 'Acolhedor' },
+                        { id: 'firme', label: 'Firme / Moderador' },
+                        { id: 'formal', label: 'Formal' },
+                      ].map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setDescTone(t.id)}
+                          className={`p-2 rounded-xl text-center font-medium border text-xs transition-colors cursor-pointer ${
+                            descTone === t.id
+                              ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-elevated)]'
+                          }`}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Regras a Incluir */}
+                  <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
+                    <span className="text-[11px] font-bold text-[var(--text-primary)] block">
+                      Regras Obrigatórias para a IA Inserir:
+                    </span>
+
+                    <label className="flex items-center justify-between text-xs text-[var(--text-secondary)] p-2 rounded-xl hover:bg-[var(--bg-surface)] cursor-pointer">
+                      <span>👤 Apresentação Obrigatória em até 24h</span>
+                      <HeroSwitch
+                        checked={descIncludePresentation}
+                        onChange={setDescIncludePresentation}
+                      />
+                    </label>
+
+                    <label className="flex items-center justify-between text-xs text-[var(--text-secondary)] p-2 rounded-xl hover:bg-[var(--bg-surface)] cursor-pointer">
+                      <span>🔗 Limite de Publicações ({descMaxPublications}/dia anti-flood)</span>
+                      <HeroSwitch
+                        checked={descIncludePublicationLimit}
+                        onChange={setDescIncludePublicationLimit}
+                      />
+                    </label>
+
+                    {descIncludePublicationLimit && (
+                      <div className="flex items-center justify-between pl-4 pr-2 text-xs">
+                        <span className="text-[var(--text-tertiary)]">Máx publicações permitidas:</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={10}
+                          value={descMaxPublications}
+                          onChange={(e) => setDescMaxPublications(Number(e.target.value))}
+                          className="w-16 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-center font-bold text-xs text-[var(--text-primary)]"
+                        />
+                      </div>
+                    )}
+
+                    <div className="text-[11px] text-[var(--text-tertiary)] p-2 rounded-xl bg-[var(--bg-surface)] space-y-1">
+                      <div className="flex items-center gap-1.5 text-emerald-500 font-semibold">
+                        <Check className="h-3 w-3" />
+                        <span>Proibição de +18 / pornô / vazados (ban imediato)</span>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-emerald-500 font-semibold">
+                        <Check className="h-3 w-3" />
+                        <span>Proibição de fake pix, golpes e invasão de PV</span>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-emerald-500 font-semibold">
+                        <Check className="h-3 w-3" />
+                        <span>Aviso de moderação ativa e inteligência artificial</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Instruções Adicionais */}
+                  <div>
+                    <label className="text-[11px] font-medium text-[var(--text-secondary)] block mb-1">
+                      Instruções Especiais ou Regras Próprias (opcional):
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={descCustomRules}
+                      onChange={(e) => setDescCustomRules(e.target.value)}
+                      placeholder="Ex: Permitido apenas links de grupos de magia. Proibido links de cassino ou apostas."
+                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] outline-none resize-none"
+                    />
+                  </div>
+
+                  <HeroButton
+                    type="button"
+                    variant="primary"
+                    loading={isGeneratingDescWithAI}
+                    onClick={handleGenerateDescWithAI}
+                    className="w-full flex items-center justify-center gap-2 py-3 shadow-md"
+                  >
+                    <Sparkles className="h-4 w-4" />
+                    <span>Gerar / Padronizar Descrição com IA</span>
+                  </HeroButton>
+                </div>
+
+                {/* Editor e Visualizador da Descrição (Direita) */}
+                <div className="lg:col-span-7 flex flex-col space-y-3">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-2">
+                      <FileText className="h-4 w-4 text-[var(--accent)]" />
+                      <span>Descrição Oficial do Grupo no WhatsApp:</span>
+                    </label>
+                    <span className="text-[11px] font-mono text-[var(--text-tertiary)]">
+                      {descGroupDescription.length} caracteres
+                    </span>
+                  </div>
+
+                  {isLoadingGroupDesc ? (
+                    <div className="h-80 flex flex-col items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]">
+                      <RefreshCw className="h-6 w-6 animate-spin text-[var(--accent)] mb-2" />
+                      <span className="text-xs">Buscando metadados atuais do WhatsApp...</span>
+                    </div>
+                  ) : (
+                    <textarea
+                      rows={14}
+                      value={descGroupDescription}
+                      onChange={(e) => setDescGroupDescription(e.target.value)}
+                      placeholder="Clique em 'Gerar / Padronizar Descrição com IA' para criar as regras automaticamente ou digite o texto desejado aqui..."
+                      className="w-full flex-1 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 text-xs font-sans text-[var(--text-primary)] leading-relaxed focus:border-[var(--accent)] outline-none resize-y"
+                    />
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                    <p className="text-[11px] text-[var(--text-secondary)]">
+                      Dica: Esta descrição será enviada diretamente à API oficial do grupo no WhatsApp.
+                    </p>
+
+                    <HeroButton
+                      type="button"
+                      variant="primary"
+                      loading={isSavingDescription}
+                      onClick={handleSaveDescriptionToWhatsApp}
+                      className="flex items-center gap-2 px-5 py-2.5 shadow-md"
+                    >
+                      <Save className="h-4 w-4" />
+                      <span>Salvar e Atualizar no WhatsApp</span>
+                    </HeroButton>
+                  </div>
+                </div>
+              </div>
+            )}
+          </HeroCard>
+        </div>
       )}
 
       {/* SEÇÃO: ATENDIMENTO CONVERSACIONAL HUMANIZADO POR IA */}

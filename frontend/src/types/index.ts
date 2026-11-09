@@ -253,6 +253,10 @@ export interface GroupSecurityConfig {
     windowSeconds: number;
     blockDuplicateMessages: boolean;
     action: 'delete_only' | 'delete_and_warn' | 'delete_and_kick';
+    maxPublicationsPerMember?: number; // Limite de publicacoes/links por membro (ex: 3 permitidas)
+    publicationWindowHours?: number; // Janela de apuracao do limite em horas (ex: 24h)
+    publicationAction?: 'delete_and_warn' | 'delete_and_kick';
+    publicationExceededMessage?: string;
   };
   antiLink?: {
     enabled: boolean;
@@ -284,6 +288,14 @@ export interface GroupSecurityConfig {
     closeMessage?: string;
     openMessage?: string;
     managedGroupIds?: string[];
+  };
+  autoRevokeInvite?: {
+    enabled: boolean;
+    intervalType: 'days' | 'weeks' | 'months';
+    intervalValue: number;
+    lastRevokedAt?: { [groupId: string]: string };
+    targetGroupMode?: 'all_admin' | 'selected';
+    selectedGroupIds?: string[];
   };
   adminCommands?: {
     enabled: boolean;
@@ -343,7 +355,7 @@ export interface GroupSecurityEvent {
   groupName: string;
   participantId: string;
   participantPhone: string;
-  action: 'join' | 'leave' | 'remove' | 'warn' | 'link_revoked' | 'msg_deleted' | 'group_closed' | 'group_opened' | 'request_approved' | 'request_rejected' | 'presentation_welcome' | 'presentation_done' | 'presentation_kick';
+  action: 'join' | 'leave' | 'remove' | 'warn' | 'link_revoked' | 'msg_deleted' | 'group_closed' | 'group_opened' | 'request_approved' | 'request_rejected' | 'presentation_welcome' | 'presentation_done' | 'presentation_kick' | 'humanized_chat_reply' | 'description_updated';
   details: string;
   flag?: 'blacklist' | 'international' | 'bot_detected' | 'anti_link' | 'malicious_link' | 'anti_flood' | 'anti_crash' | 'bad_words' | 'admin_command' | 'presentation_timeout' | 'presentation_completed' | 'normal';
   automatedActionTaken?: string;
