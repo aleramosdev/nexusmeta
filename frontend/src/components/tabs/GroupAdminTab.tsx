@@ -96,6 +96,8 @@ export const GroupAdminTab: React.FC = () => {
   const [showAddBlacklist, setShowAddBlacklist] = useState(false);
   const [showBulkImport, setShowBulkImport] = useState(false);
   const [newPattern, setNewPattern] = useState('');
+  const [newName, setNewName] = useState('');
+  const [newEvidence, setNewEvidence] = useState('');
   const [newReason, setNewReason] = useState('Golpe ou spam reportado');
   const [newThreatLevel, setNewThreatLevel] = useState<'medium' | 'high' | 'critical'>('high');
   const [bulkImportText, setBulkImportText] = useState('');
@@ -238,7 +240,11 @@ export const GroupAdminTab: React.FC = () => {
   const [presDeadlineHours, setPresDeadlineHours] = useState(groupSecurityConfig?.presentation?.deadlineHours ?? 24);
   const [presWelcomeTemplate, setPresWelcomeTemplate] = useState(
     groupSecurityConfig?.presentation?.welcomeTemplate ||
-      '👋 Olá @{membro}, seja muito bem-vindo(a) ao grupo *{grupo}*!\n\n📌 *APRESENTAÇÃO OBRIGATÓRIA DE NOVO MEMBRO*\nPara mantermos a ordem, segurança e acolhimento na nossa comunidade, solicitamos que faça sua apresentação enviando:\n\n👤 *Nome:*\n📸 *Foto:* (foto sua ou avatar)\n🎂 *Idade:*\n📍 *Cidade e Estado:*\n🔮 *Vertente / O que você segue ou estuda:*\n📖 *Confirmação de leitura das Regras do Grupo*\n\n⏳ *ATENÇÃO AO PRAZO:* Você tem até *{prazo} horas* para realizar sua apresentação aqui no grupo.\n⚠️ *Caso não se apresente dentro de {prazo}h, o sistema de moderação automática efetuará a sua remoção.*\n\nFique à vontade e participe com respeito! ✨'
+      '👋 Olá @{membro}, seja muito bem-vindo(a) ao grupo *{grupo}*!\n\n📌 *APRESENTAÇÃO OBRIGATÓRIA DE NOVO MEMBRO*\nPara mantermos a ordem, segurança e acolhimento na nossa comunidade, solicitamos que faça sua breve apresentação enviando:\n\n👤 *Nome:*\n🎂 *Idade:*\n📍 *Cidade e Estado:*\n🔮 *Vertente / O que você segue ou estuda:*\n📖 *Confirmação de leitura das Regras do Grupo*\n\n⏳ *ATENÇÃO AO PRAZO:* Você tem até *{prazo} horas* para realizar sua apresentação aqui no grupo.\n⚠️ *Caso não se apresente dentro de {prazo}h, o sistema de moderação automática efetuará a sua remoção.*\n\nFique à vontade e participe com respeito! ✨'
+  );
+  const [presAlreadyPresentedTemplate, setPresAlreadyPresentedTemplate] = useState(
+    groupSecurityConfig?.presentation?.alreadyPresentedWelcomeTemplate ||
+      '👋 Seja muito bem-vinda(o) @{membro} ao grupo *{grupo}*!\n\nVocê já faz parte da nossa comunidade e sua apresentação já foi registrada anteriormente em outro grupo nosso. Não é necessário se apresentar novamente!\n\nMas caso queira compartilhar algo novo, fique à vontade. Por favor, leia as regras deste grupo e tenha uma ótima convivência! ✨'
   );
   const [presAutoKick, setPresAutoKick] = useState(groupSecurityConfig?.presentation?.autoKickOnTimeout ?? true);
   const [presNotifyOnTimeout, setPresNotifyOnTimeout] = useState(groupSecurityConfig?.presentation?.notifyOnTimeout ?? true);
@@ -576,6 +582,7 @@ export const GroupAdminTab: React.FC = () => {
           enabled: presEnabled,
           deadlineHours: Number(presDeadlineHours) || 24,
           welcomeTemplate: presWelcomeTemplate,
+          alreadyPresentedWelcomeTemplate: presAlreadyPresentedTemplate,
           autoKickOnTimeout: presAutoKick,
           notifyOnTimeout: presNotifyOnTimeout,
           timeoutKickMessage: presTimeoutKickMsg,
@@ -1171,12 +1178,17 @@ export const GroupAdminTab: React.FC = () => {
     try {
       const res = await api.addBlacklistEntry({
         pattern: clean,
+        phone: clean,
+        name: newName || undefined,
         reason: newReason || 'Bloqueio manual de seguranca',
         threatLevel: newThreatLevel,
+        evidenceDetails: newEvidence || undefined,
       });
       if (res.success) {
-        addToast({ type: 'success', title: 'Adicionado a Lista Negra', message: res.message });
+        addToast({ type: 'success', title: 'Adicionado a Lista Negra Global', message: res.message });
         setNewPattern('');
+        setNewName('');
+        setNewEvidence('');
         setShowAddBlacklist(false);
         await loadBlacklistData();
         await refreshGroupAdmin();
@@ -1319,6 +1331,7 @@ export const GroupAdminTab: React.FC = () => {
           enabled: presEnabled,
           deadlineHours: Number(presDeadlineHours) || 24,
           welcomeTemplate: presWelcomeTemplate,
+          alreadyPresentedWelcomeTemplate: presAlreadyPresentedTemplate,
           autoKickOnTimeout: presAutoKick,
           notifyOnTimeout: presNotifyOnTimeout,
           timeoutKickMessage: presTimeoutKickMsg,
@@ -1627,7 +1640,7 @@ export const GroupAdminTab: React.FC = () => {
               number: 2,
               title: 'Apresentação Obrigatória (24h)',
               description:
-                'O bot cobra automaticamente Nome, Foto, Idade, Cidade, Vertente e leitura das regras. Membros que não responderem em 24h são expulsos.',
+                'O bot cobra automaticamente Nome, Idade, Cidade/Estado, Vertente e leitura das regras. Membros que já se apresentaram em outro grupo da comunidade são acolhidos sem cobrança repetida.',
             },
             {
               number: 3,
@@ -1640,12 +1653,12 @@ export const GroupAdminTab: React.FC = () => {
         />
       )}
 
-      {/* BARRA DE NAVEGAÇÃO SEGMENTADA POR ABAS */}
-      <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-xs">
+      {/* BARRA DE NAVEGAÇÃO SEGMENTADA POR ABAS (RESPONSIVA MULTI-DISPOSITIVOS) */}
+      <div className="flex items-center gap-2 p-1.5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-xs overflow-x-auto scrollbar-none whitespace-nowrap">
         <button
           type="button"
           onClick={() => setCurrentSection('communities')}
-          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
+          className={`shrink-0 px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
             currentSection === 'communities'
               ? 'bg-[var(--accent)] text-white shadow-sm'
               : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-canvas)]'
@@ -1661,7 +1674,7 @@ export const GroupAdminTab: React.FC = () => {
         <button
           type="button"
           onClick={() => setCurrentSection('description-ai')}
-          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
+          className={`shrink-0 px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
             currentSection === 'description-ai'
               ? 'bg-[var(--accent)] text-white shadow-sm'
               : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-canvas)]'
@@ -1674,7 +1687,7 @@ export const GroupAdminTab: React.FC = () => {
         <button
           type="button"
           onClick={() => setCurrentSection('humanized-chat')}
-          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
+          className={`shrink-0 px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
             currentSection === 'humanized-chat'
               ? 'bg-[var(--accent)] text-white shadow-sm'
               : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-canvas)]'
@@ -1696,7 +1709,7 @@ export const GroupAdminTab: React.FC = () => {
         <button
           type="button"
           onClick={() => setCurrentSection('presentation')}
-          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
+          className={`shrink-0 px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
             currentSection === 'presentation'
               ? 'bg-[var(--accent)] text-white shadow-sm'
               : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-canvas)]'
@@ -1718,7 +1731,7 @@ export const GroupAdminTab: React.FC = () => {
         <button
           type="button"
           onClick={() => setCurrentSection('join-requests')}
-          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
+          className={`shrink-0 px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
             currentSection === 'join-requests'
               ? 'bg-[var(--accent)] text-white shadow-sm'
               : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-canvas)]'
@@ -1736,7 +1749,7 @@ export const GroupAdminTab: React.FC = () => {
         <button
           type="button"
           onClick={() => setCurrentSection('security')}
-          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
+          className={`shrink-0 px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
             currentSection === 'security'
               ? 'bg-[var(--accent)] text-white shadow-sm'
               : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-canvas)]'
@@ -1749,7 +1762,7 @@ export const GroupAdminTab: React.FC = () => {
         <button
           type="button"
           onClick={() => setCurrentSection('blacklist')}
-          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
+          className={`shrink-0 px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
             currentSection === 'blacklist'
               ? 'bg-[var(--accent)] text-white shadow-sm'
               : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-canvas)]'
@@ -1765,7 +1778,7 @@ export const GroupAdminTab: React.FC = () => {
         <button
           type="button"
           onClick={() => setCurrentSection('logs')}
-          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
+          className={`shrink-0 px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
             currentSection === 'logs'
               ? 'bg-[var(--accent)] text-white shadow-sm'
               : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-canvas)]'
@@ -2693,19 +2706,29 @@ export const GroupAdminTab: React.FC = () => {
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3.5">
               <div>
-                <label className="text-[11px] text-[var(--text-secondary)] block mb-1">Número ou Prefixo:</label>
+                <label className="text-[11px] text-[var(--text-secondary)] block mb-1 font-medium">Telefone ou Prefixo: *</label>
                 <input
                   type="text"
                   value={newPattern}
                   onChange={(e) => setNewPattern(e.target.value)}
-                  placeholder="Ex: 5511999990001 ou 23480"
+                  placeholder="Ex: 5521999990001 ou 23480"
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-xs text-[var(--text-primary)] focus:outline-none focus:border-rose-500 font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-[var(--text-secondary)] block mb-1 font-medium">Nome / Identificação:</label>
+                <input
+                  type="text"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="Ex: Trava-Zap / Falso Pix"
                   className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-xs text-[var(--text-primary)] focus:outline-none focus:border-rose-500"
                 />
               </div>
               <div>
-                <label className="text-[11px] text-[var(--text-secondary)] block mb-1">Motivo do Bloqueio:</label>
+                <label className="text-[11px] text-[var(--text-secondary)] block mb-1 font-medium">Motivo do Bloqueio: *</label>
                 <input
                   type="text"
                   value={newReason}
@@ -2715,7 +2738,7 @@ export const GroupAdminTab: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="text-[11px] text-[var(--text-secondary)] block mb-1">Nível de Risco:</label>
+                <label className="text-[11px] text-[var(--text-secondary)] block mb-1 font-medium">Nível de Risco:</label>
                 <select
                   value={newThreatLevel}
                   onChange={(e: any) => setNewThreatLevel(e.target.value)}
@@ -2726,6 +2749,16 @@ export const GroupAdminTab: React.FC = () => {
                   <option value="medium">Médio</option>
                 </select>
               </div>
+            </div>
+            <div>
+              <label className="text-[11px] text-[var(--text-secondary)] block mb-1 font-medium">Evidências e Detalhes da Ameaça (Opcional):</label>
+              <input
+                type="text"
+                value={newEvidence}
+                onChange={(e) => setNewEvidence(e.target.value)}
+                placeholder="Ex: Postou link de phishing serasa.apk no grupo às 14h / disparador de pornografia"
+                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-xs text-[var(--text-primary)] focus:outline-none focus:border-rose-500"
+              />
             </div>
             <div className="flex justify-end gap-2.5 pt-1">
               <HeroButton
@@ -2828,63 +2861,103 @@ export const GroupAdminTab: React.FC = () => {
           </div>
 
           <div className="overflow-x-auto rounded-2xl border border-[var(--border-subtle)]">
-            <table className="w-full text-left border-collapse text-xs">
+            <table className="w-full text-left border-collapse text-xs min-w-[780px]">
               <thead>
                 <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]">
-                  <th className="p-3 font-semibold">Padrao / Numero</th>
-                  <th className="p-3 font-semibold">Tipo</th>
-                  <th className="p-3 font-semibold">Motivo da Ameaca</th>
-                  <th className="p-3 font-semibold">Origem</th>
+                  <th className="p-3 font-semibold">Infrator / Número</th>
+                  <th className="p-3 font-semibold">Origem & Geolocalização</th>
+                  <th className="p-3 font-semibold">Motivo & Evidências</th>
                   <th className="p-3 font-semibold">Risco</th>
+                  <th className="p-3 font-semibold">Denunciante</th>
                   <th className="p-3 font-semibold text-center">Bloqueios</th>
-                  <th className="p-3 font-semibold text-right">Acao</th>
+                  <th className="p-3 font-semibold text-right">Ação</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-subtle)] text-[var(--text-primary)]">
                 {filteredBlacklist.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="p-6 text-center text-[var(--text-secondary)]">
-                      Nenhuma ameaca encontrada com o termo buscado.
+                      Nenhuma ameaça encontrada com o termo buscado.
                     </td>
                   </tr>
                 ) : (
                   filteredBlacklist.map((item) => (
                     <tr key={item.id} className="hover:bg-[var(--bg-canvas)] transition-colors">
-                      <td className="p-3 font-mono font-semibold text-rose-500 dark:text-rose-400">
-                        {item.type === 'prefix' ? `+${item.pattern}*` : `+${item.pattern}`}
-                      </td>
-                      <td className="p-3 text-[11px] text-[var(--text-secondary)]">
-                        {item.type === 'prefix' ? 'Prefixo / Faixa' : 'Numero Exato'}
+                      <td className="p-3">
+                        <div className="flex items-center gap-2.5">
+                          {item.profilePictureUrl ? (
+                            <img
+                              src={item.profilePictureUrl}
+                              alt={item.name || item.pattern}
+                              className="w-8 h-8 rounded-full object-cover border border-[var(--border-subtle)] shrink-0"
+                            />
+                          ) : (
+                            <div className="w-8 h-8 rounded-full bg-rose-500/10 text-rose-500 flex items-center justify-center font-bold text-xs shrink-0 border border-rose-500/20">
+                              {(item.name || item.pattern).charAt(0).toUpperCase()}
+                            </div>
+                          )}
+                          <div>
+                            <div className="font-mono font-bold text-rose-500 dark:text-rose-400">
+                              {item.type === 'prefix' ? `+${item.pattern}*` : `+${item.pattern}`}
+                            </div>
+                            <div className="text-[11px] font-medium text-[var(--text-primary)]">
+                              {item.name || (item.type === 'prefix' ? 'Faixa / Prefixo' : 'Usuário Não Identificado')}
+                            </div>
+                          </div>
+                        </div>
                       </td>
                       <td className="p-3">
+                        <div className="font-medium text-[var(--text-primary)]">
+                          {item.countryName || (item.countryCode ? `DDI +${item.countryCode}` : 'Internacional')}
+                        </div>
+                        {item.stateRegion && (
+                          <div className="text-[10px] text-[var(--text-secondary)]">
+                            {item.stateRegion}
+                          </div>
+                        )}
+                        {item.carrierOrOrigin && (
+                          <div className="text-[10px] text-sky-500 font-mono">
+                            {item.carrierOrOrigin}
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-3 max-w-xs">
                         <span className="block font-medium text-[var(--text-primary)]">{item.reason}</span>
-                        {item.notes && <span className="text-[10px] text-[var(--text-secondary)] block">{item.notes}</span>}
+                        {(item.evidenceDetails || item.notes) && (
+                          <span className="text-[10px] text-[var(--text-secondary)] block truncate">
+                            {item.evidenceDetails || item.notes}
+                          </span>
+                        )}
                       </td>
                       <td className="p-3">
-                        <HeroBadge
-                          variant={item.source === 'threat_intel' ? 'primary' : 'neutral'}
-                          size="sm"
-                        >
-                          {item.source === 'threat_intel' ? 'Threat Intel' : 'Manual'}
-                        </HeroBadge>
+                        <div className="flex items-center gap-1.5">
+                          <HeroBadge
+                            variant={item.threatLevel === 'critical' ? 'danger' : item.threatLevel === 'medium' ? 'neutral' : 'warning'}
+                            size="sm"
+                          >
+                            {item.threatLevel === 'critical' ? 'Crítico' : item.threatLevel === 'medium' ? 'Médio' : 'Alto'}
+                          </HeroBadge>
+                          {item.riskScore !== undefined && (
+                            <span className="text-[10px] font-mono font-bold text-[var(--text-secondary)]">
+                              {item.riskScore}/100
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="p-3">
-                        <HeroBadge
-                          variant={item.threatLevel === 'critical' ? 'danger' : 'warning'}
-                          size="sm"
-                        >
-                          {item.threatLevel === 'critical' ? 'Critico' : 'Alto'}
-                        </HeroBadge>
+                        <span className="text-[11px] text-[var(--text-secondary)]">
+                          {item.reportedBy ? `@${item.reportedBy}` : (item.source === 'threat_intel' ? 'Threat Intel' : 'Comunidade')}
+                        </span>
                       </td>
-                      <td className="p-3 font-mono text-[var(--text-secondary)] text-center">
+                      <td className="p-3 font-mono text-[var(--text-secondary)] text-center font-bold">
                         {item.hitsCount || 0}
                       </td>
                       <td className="p-3 text-right">
                         <button
                           type="button"
                           onClick={() => handleRemoveBlacklistEntry(item.id, item.pattern)}
-                          className="rounded-lg p-1 text-[var(--text-secondary)] hover:text-rose-500 hover:bg-[var(--bg-canvas)] transition-colors"
-                          title="Remover da lista negra"
+                          className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                          title="Remover da lista negra global"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
@@ -3893,6 +3966,65 @@ export const GroupAdminTab: React.FC = () => {
               >
                 <Save className="h-4 w-4" />
                 <span>Salvar Mensagem de Apresentação</span>
+              </HeroButton>
+            </div>
+          </div>
+
+          {/* Editor de Mensagem Acolhedora para Membros Já Apresentados na Comunidade */}
+          <div className="rounded-2xl border border-sky-500/20 bg-sky-500/5 p-5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <strong className="block text-sm text-[var(--text-primary)] font-bold flex items-center gap-2">
+                  <UserCheck className="h-4 w-4 text-sky-500" />
+                  <span>Mensagem para Quem Já Faz Parte da Comunidade</span>
+                </strong>
+                <span className="text-[11px] text-[var(--text-secondary)]">
+                  Enviada automaticamente quando um membro já se apresentou em outro grupo da mesma comunidade. NÃO exige nova apresentação e NÃO inicia contagem regressiva de 24h!
+                </span>
+              </div>
+            </div>
+
+            <textarea
+              rows={4}
+              value={presAlreadyPresentedTemplate}
+              onChange={(e) => setPresAlreadyPresentedTemplate(e.target.value)}
+              className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-sky-500 leading-relaxed"
+              placeholder="Digite a mensagem de boas-vindas acolhedora para membros já cadastrados..."
+            />
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <span className="text-[11px] font-semibold text-[var(--text-tertiary)]">Tags dinâmicas:</span>
+              <button
+                type="button"
+                onClick={() => setPresAlreadyPresentedTemplate((prev) => prev + ' @{membro}')}
+                className="px-2 py-0.5 rounded-md bg-sky-500/10 text-sky-500 font-mono text-[10px] cursor-pointer hover:bg-sky-500/20 transition-colors"
+              >
+                @{'{membro}'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPresAlreadyPresentedTemplate((prev) => prev + ' {grupo}')}
+                className="px-2 py-0.5 rounded-md bg-sky-500/10 text-sky-500 font-mono text-[10px] cursor-pointer hover:bg-sky-500/20 transition-colors"
+              >
+                {'{grupo}'}
+              </button>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-3 border-t border-[var(--border-subtle)] mt-2">
+              <div className="text-[11px] text-[var(--text-tertiary)] flex items-center gap-1.5">
+                <CheckCircle2 className="h-3.5 w-3.5 text-sky-500" />
+                <span>Reconhecimento inteligente por ID da Comunidade WhatsApp mãe.</span>
+              </div>
+              <HeroButton
+                type="button"
+                variant="primary"
+                size="sm"
+                loading={isSavingPresentation}
+                onClick={handleSavePresentation}
+                className="flex items-center justify-center gap-2 px-5 py-2.5 shadow-sm"
+              >
+                <Save className="h-4 w-4" />
+                <span>Salvar Texto da Comunidade</span>
               </HeroButton>
             </div>
           </div>

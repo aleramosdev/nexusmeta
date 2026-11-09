@@ -533,7 +533,17 @@ export const api = {
       blockedNumbers: string[];
       enableThreatIntelFeeds: boolean;
     }>('/group-admin/blacklist'),
-  addBlacklistEntry: (data: { pattern: string; reason?: string; threatLevel?: string; notes?: string; type?: string }) =>
+  addBlacklistEntry: (data: {
+    pattern: string;
+    phone?: string;
+    name?: string;
+    profilePictureUrl?: string;
+    reason?: string;
+    threatLevel?: string;
+    notes?: string;
+    evidenceDetails?: string;
+    type?: string;
+  }) =>
     request<{ success: boolean; message: string; entry: BlacklistEntry; total: number }>('/group-admin/blacklist', {
       method: 'POST',
       body: JSON.stringify(data),

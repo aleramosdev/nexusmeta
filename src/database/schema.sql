@@ -90,6 +90,30 @@ CREATE TABLE IF NOT EXISTS security_audit_logs (
     INDEX idx_audit_ip (ip_address)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Tabela de Lista Negra Global Compartilhada (Inteligência Central de Ameaças entre Todos os Usuários)
+CREATE TABLE IF NOT EXISTS global_blacklist (
+    id VARCHAR(36) PRIMARY KEY,
+    phone VARCHAR(30) NOT NULL UNIQUE,
+    name VARCHAR(150) NULL,
+    profile_picture_url TEXT NULL,
+    country_code VARCHAR(10) NULL,
+    country_name VARCHAR(100) NULL,
+    state_region VARCHAR(100) NULL,
+    carrier_or_origin VARCHAR(150) NULL,
+    risk_score INT DEFAULT 100,
+    threat_level ENUM('medium', 'high', 'critical') DEFAULT 'high',
+    reason VARCHAR(255) NOT NULL,
+    source ENUM('manual', 'community', 'threat_intel', 'auto_ban', 'bot_detection') DEFAULT 'manual',
+    evidence_details TEXT NULL,
+    reported_by_username VARCHAR(100) NULL,
+    hits_count INT DEFAULT 0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_gbl_phone (phone),
+    INDEX idx_gbl_country (country_code),
+    INDEX idx_gbl_threat (threat_level)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Tabela de Proxies Residenciais e Moveis (Anti-Ban de Rede)
 CREATE TABLE IF NOT EXISTS network_proxies (
     id VARCHAR(36) PRIMARY KEY,

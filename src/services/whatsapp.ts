@@ -50,6 +50,7 @@ export class WhatsAppService {
   private static recentSenderStickers: Map<string, { count: number; windowStart: number }> = new Map();
   private presentationInterval: NodeJS.Timeout | null = null;
   private isProcessingPresentations: boolean = false;
+  private welcomedParticipantsLock = new Map<string, number>();
 
   constructor() {
     this.ensureAuthDir();
@@ -451,6 +452,8 @@ export class WhatsAppService {
         iAmAdmin: Boolean(amIAdmin),
         isOwner: Boolean(isOwner),
         source: 'whatsapp_sync',
+        linkedParent: meta.linkedParent || null,
+        communityId: meta.linkedParent || null,
         lastPostedAt: lastPost ? lastPost.timestamp : (existing?.lastPostedAt || null),
         aiClassification: existing?.aiClassification,
         assignedListIds: existing?.assignedListIds || [],
@@ -663,7 +666,8 @@ export class WhatsAppService {
 
     // 5. Fallback para LID nao resolvido
     const fallbackClean = participantJid.split('@')[0].replace(/\D/g, '');
-    return { phone: fallbackClean, isLid, realJid: participantJid };
+    const isActuallyLid = isLid || (fallbackClean.length >= 14 && !fallbackClean.startsWith('55'));
+    return { phone: fallbackClean, isLid: isActuallyLid, realJid: participantJid };
   }
 
   private async handleGroupParticipantsUpdate(update: { id: string; author?: string; participants: any[]; action: 'add' | 'remove' | 'promote' | 'demote' }): Promise<void> {
@@ -893,13 +897,52 @@ export class WhatsAppService {
               : (secConfig.welcome.enabled ? 'Boas-vindas enviadas' : 'Monitorado'),
           });
 
-          // 5. Apresentação Obrigatória de Membro (com prazo de 24h e Auto-Kick) OU Boas-Vindas Simples
-          if (secConfig.presentation?.enabled) {
+          // Deduplicação estrita de saudação/apresentação (evita mensagens duplicadas por múltiplos eventos do Baileys)
+          const lockKey = `${groupId}:${phone}`;
+          const lastWelcomed = this.welcomedParticipantsLock.get(lockKey);
+          if (lastWelcomed && (Date.now() - lastWelcomed) < 60000) {
+            console.log(`[Apresentação] Ignorando evento de boas-vindas duplicado para +${phone} no grupo "${groupName}".`);
+            continue;
+          }
+          this.welcomedParticipantsLock.set(lockKey, Date.now());
+
+          // 5. Apresentação Obrigatória de Membro OU Boas-Vindas de Membro já cadastrado na Comunidade
+          const communityId = target.communityId || target.linkedParent || null;
+          const hasAlreadyPresentedInCommunity = Boolean(communityId && storage.hasMemberPresentedInCommunity(phone, communityId));
+
+          if (hasAlreadyPresentedInCommunity) {
+            console.log(`[Apresentação] Membro +${phone} já se apresentou na comunidade ${communityId}. Enviando mensagem amigável sem cobrança de apresentação.`);
+            const alreadyTemplate = secConfig.presentation?.alreadyPresentedWelcomeTemplate ||
+              `👋 Seja muito bem-vinda(o) @{membro} ao grupo *{grupo}*!\n\nVocê já faz parte da nossa comunidade e sua apresentação já foi registrada anteriormente em outro grupo nosso. Não é necessário se apresentar novamente!\n\nMas caso queira compartilhar algo novo, fique à vontade. Por favor, leia as regras deste grupo e tenha uma ótima convivência! ✨`;
+
+            const welcomeMsg = alreadyTemplate
+              .replace(/@{?membro}?/g, `@${phone}`)
+              .replace(/{nome}/g, `@${phone}`)
+              .replace(/{telefone}/g, `+${phone}`)
+              .replace(/{grupo}/g, groupName);
+
+            try {
+              await this.sock.sendMessage(groupId, { text: welcomeMsg, mentions: [participant] });
+            } catch (wErr) {
+              console.warn('[Apresentação] Falha ao enviar saudação de membro existente na comunidade:', wErr);
+            }
+
+            storage.addGroupSecurityEvent({
+              groupId,
+              groupName,
+              participantId: participant,
+              participantPhone: phone,
+              action: 'join',
+              flag: 'normal',
+              details: `Membro já possui apresentação aprovada na comunidade. Boas-vindas amigáveis enviadas sem exigência de nova apresentação.`,
+              automatedActionTaken: 'Reconhecido como membro ativo da comunidade',
+            });
+          } else if (secConfig.presentation?.enabled) {
             const deadlineHours = secConfig.presentation.deadlineHours || 24;
-            storage.addPendingPresentation(groupId, groupName, participant, phone, deadlineHours);
+            storage.addPendingPresentation(groupId, groupName, participant, phone, deadlineHours, communityId);
 
             const presTemplate = secConfig.presentation.welcomeTemplate ||
-              `👋 Olá @{membro}, seja muito bem-vindo(a) ao grupo *{grupo}*!\n\n📌 *APRESENTAÇÃO OBRIGATÓRIA DE NOVO MEMBRO*\nPara mantermos a ordem, segurança e acolhimento na nossa comunidade, solicitamos que faça sua apresentação enviando:\n\n👤 *Nome:*\n📸 *Foto:* (foto sua ou avatar)\n🎂 *Idade:*\n📍 *Cidade e Estado:*\n🔮 *Vertente / O que você segue ou estuda:*\n📖 *Confirmação de leitura das Regras do Grupo*\n\n⏳ *ATENÇÃO AO PRAZO:* Você tem até *{prazo} horas* para realizar sua apresentação aqui no grupo.\n⚠️ *Caso não se apresente dentro de {prazo}h, o sistema de moderação automática efetuará a sua remoção.*\n\nFique à vontade e participe com respeito! ✨`;
+              `👋 Olá @{membro}, seja muito bem-vindo(a) ao grupo *{grupo}*!\n\n📌 *APRESENTAÇÃO OBRIGATÓRIA DE NOVO MEMBRO*\nPara mantermos a ordem, segurança e acolhimento na nossa comunidade, solicitamos que faça sua breve apresentação enviando:\n\n👤 *Nome:*\n🎂 *Idade:*\n📍 *Cidade e Estado:*\n🔮 *Vertente / O que você segue ou estuda:*\n📖 *Confirmação de leitura das Regras do Grupo*\n\n⏳ *ATENÇÃO AO PRAZO:* Você tem até *{prazo} horas* para realizar sua apresentação aqui no grupo.\n⚠️ *Caso não se apresente dentro de {prazo}h, o sistema de moderação automática efetuará a sua remoção.*\n\nFique à vontade e participe com respeito! ✨`;
 
             const welcomeMsg = presTemplate
               .replace(/@{?membro}?/g, `@${phone}`)
@@ -1004,7 +1047,8 @@ export class WhatsAppService {
                   text,
                   { id: groupId, name: 'Conversa Privada', isOwner: false, isAdmin: false } as any,
                   chatCfg,
-                  false
+                  false,
+                  m
                 ).catch((dmErr) => {
                   console.warn('[Humanized Chat DM] Falha ao responder conversa privada:', dmErr?.message);
                 });
@@ -1926,7 +1970,8 @@ export class WhatsAppService {
                 text,
                 target,
                 chatCfg,
-                hasSensitiveKeyword
+                hasSensitiveKeyword,
+                m
               ).catch((chatErr) => {
                 console.warn('[Humanized Chat] Falha ao processar resposta humanizada:', chatErr?.message);
               });
@@ -1950,24 +1995,18 @@ export class WhatsAppService {
     incomingText: string,
     target: WhatsAppGroupTarget,
     chatCfg: HumanizedChatConfig,
-    hasSensitiveKeyword: boolean
+    hasSensitiveKeyword: boolean,
+    rawMsg?: any
   ): Promise<void> {
     if (!this.sock) return;
 
     try {
-      // 1. Simulação de digitação humana no WhatsApp ("digitando..." por alguns segundos)
+      // 1. Simulação visual de digitação ("digitando...") disparada em background (não bloqueia a chamada da IA)
       if (chatCfg.simulateTypingDelay) {
-        const delaySeconds = Math.max(1, Math.min(8, chatCfg.typingDelaySeconds || 3));
-        try {
-          await this.sock.sendPresenceUpdate('composing', groupId);
-          await new Promise((resolve) => setTimeout(resolve, delaySeconds * 1000));
-          await this.sock.sendPresenceUpdate('paused', groupId);
-        } catch (presenceErr) {
-          // Não impede o envio
-        }
+        this.sock.sendPresenceUpdate('composing', groupId).catch(() => {});
       }
 
-      // 2. Geração da resposta humanizada via IA
+      // 2. Geração rápida da resposta humanizada via IA
       const res = await aiAnalyzer.generateHumanizedReply({
         messageText: incomingText,
         senderName: senderPhone ? `+${senderPhone}` : 'Membro',
@@ -1978,9 +2017,14 @@ export class WhatsAppService {
       });
 
       let finalReply = res.replyText;
-      let mentions: string[] = [];
+      let mentions: string[] = [senderJid];
 
-      // 3. Se for tema sensível (ex: ritual de destruição, pedido prejudicial) e a opção de marcar adms estiver ligada:
+      // Se for grupo, garante citação/marcação do remetente
+      if (groupId.endsWith('@g.us') && senderPhone && !finalReply.includes(senderPhone)) {
+        finalReply = `@${senderPhone} ${finalReply}`;
+      }
+
+      // 3. Se for tema sensível e a opção de marcar adms estiver ligada:
       if (hasSensitiveKeyword && chatCfg.deflectionRules?.tagAdminsOnDeflection) {
         const groupAdmins = (target.admins || []).map((a) => a.id).filter(Boolean);
         const customAdmins = (chatCfg.deflectionRules.customAdminPhones || [])
@@ -1989,17 +2033,29 @@ export class WhatsAppService {
 
         const targetAdminJids = customAdmins.length > 0 ? customAdmins : groupAdmins;
         if (targetAdminJids.length > 0) {
-          mentions = targetAdminJids.slice(0, 3);
-          const adminMentionsStr = mentions.map((jid) => `@${jid.split('@')[0]}`).join(' ');
+          const pickedAdmins = targetAdminJids.slice(0, 3);
+          for (const adm of pickedAdmins) {
+            if (!mentions.includes(adm)) mentions.push(adm);
+          }
+          const adminMentionsStr = pickedAdmins.map((jid) => `@${jid.split('@')[0]}`).join(' ');
           finalReply += `\n\n📌 Chamando a moderação pra te dar uma força: ${adminMentionsStr}`;
         }
       }
 
-      // 4. Envia mensagem de resposta no WhatsApp
-      await this.sock.sendMessage(groupId, {
-        text: finalReply,
-        mentions: mentions.length > 0 ? mentions : undefined,
-      });
+      // 4. Envia mensagem citando a mensagem original (quoted) e mencionando os envolvidos
+      await this.sock.sendMessage(
+        groupId,
+        {
+          text: finalReply,
+          mentions: mentions.length > 0 ? mentions : undefined,
+        },
+        rawMsg ? { quoted: rawMsg } : undefined
+      );
+
+      // Desativa o status de digitando
+      if (chatCfg.simulateTypingDelay) {
+        this.sock.sendPresenceUpdate('paused', groupId).catch(() => {});
+      }
 
       // 5. Registra o evento de moderação nos logs
       storage.addGroupSecurityEvent({
@@ -2018,6 +2074,18 @@ export class WhatsAppService {
       console.log(`[Humanized Chat] Resposta enviada com sucesso no grupo "${groupName}" para +${senderPhone}`);
     } catch (err: any) {
       console.error('[Humanized Chat] Erro ao processar resposta humanizada:', err?.message || err);
+    }
+  }
+
+  public async getProfilePictureUrl(phoneOrJid: string): Promise<string | null> {
+    if (this.status !== 'connected' || !this.sock) return null;
+    try {
+      const clean = phoneOrJid.replace(/\D/g, '');
+      const jid = phoneOrJid.includes('@') ? phoneOrJid : `${clean}@s.whatsapp.net`;
+      const url = await this.sock.profilePictureUrl(jid, 'image');
+      return url || null;
+    } catch {
+      return null;
     }
   }
 
@@ -2690,49 +2758,9 @@ export class WhatsAppService {
       automatedActionTaken: 'Entrada aprovada com sucesso',
     });
 
-    if (secConfig.presentation?.enabled) {
-      const deadlineHours = secConfig.presentation.deadlineHours || 24;
-      storage.addPendingPresentation(groupId, groupName, participantJid, phone, deadlineHours);
-
-      const presTemplate = secConfig.presentation.welcomeTemplate ||
-        `👋 Olá @{membro}, seja muito bem-vindo(a) ao grupo *{grupo}*!\n\n📌 *APRESENTAÇÃO OBRIGATÓRIA DE NOVO MEMBRO*\nPara mantermos a ordem, segurança e acolhimento na nossa comunidade, solicitamos que faça sua apresentação enviando:\n\n👤 *Nome:*\n📸 *Foto:* (foto sua ou avatar)\n🎂 *Idade:*\n📍 *Cidade e Estado:*\n🔮 *Vertente / O que você segue ou estuda:*\n📖 *Confirmação de leitura das Regras do Grupo*\n\n⏳ *ATENÇÃO AO PRAZO:* Você tem até *{prazo} horas* para realizar sua apresentação aqui no grupo.\n⚠️ *Caso não se apresente dentro de {prazo}h, o sistema de moderação automática efetuará a sua remoção.*\n\nFique à vontade e participe com respeito! ✨`;
-
-      const welcomeMsg = presTemplate
-        .replace(/@{?membro}?/g, `@${phone}`)
-        .replace(/{nome}/g, `@${phone}`)
-        .replace(/{telefone}/g, `+${phone}`)
-        .replace(/{grupo}/g, groupName)
-        .replace(/{prazo}/g, String(deadlineHours));
-
-      try {
-        await this.sock.sendMessage(groupId, { text: welcomeMsg, mentions: [participantJid] });
-      } catch (wErr) {
-        console.warn('[Apresentação] Falha ao enviar texto de apresentação após aprovação:', wErr);
-      }
-
-      storage.addGroupSecurityEvent({
-        groupId,
-        groupName,
-        participantId: participantJid,
-        participantPhone: phone,
-        action: 'presentation_welcome',
-        flag: 'normal',
-        details: `Solicitação de apresentação enviada após aprovação. Prazo de ${deadlineHours}h iniciado.`,
-        automatedActionTaken: `Aguardando apresentação (${deadlineHours}h)`,
-      });
-    } else if (secConfig.welcome.enabled && secConfig.welcome.message) {
-      const msg = secConfig.welcome.message
-        .replace(/{nome}/g, `+${phone}`)
-        .replace(/{telefone}/g, `+${phone}`)
-        .replace(/{grupo}/g, groupName);
-
-      try {
-        await this.sock.sendMessage(groupId, { text: msg, mentions: [participantJid] });
-      } catch (wErr) {
-        // Silencioso
-      }
-    }
-
+    // Nota: O envio da mensagem de boas-vindas / apresentacao e processado
+    // de forma centralizada pelo evento 'group-participants.update' (action === 'add')
+    // para evitar mensagens duplicadas.
     return { action: 'approved', phone };
   }
 

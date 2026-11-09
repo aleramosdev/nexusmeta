@@ -4,6 +4,7 @@ import { storage } from './services/storage.js';
 import { whatsapp } from './services/whatsapp.js';
 import { testConnection } from './database/connection.js';
 import { runMigrations } from './database/migrate.js';
+import { BlacklistManager } from './services/blacklistManager.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +22,7 @@ async function main() {
     if (dbOk) {
       await runMigrations();
       await storage.restoreFromDatabase();
+      await BlacklistManager.initFromDatabase();
     } else {
       console.warn('[DATABASE] Aviso: Nao foi possivel conectar ao MySQL. Verifique as credenciais no .env.');
     }

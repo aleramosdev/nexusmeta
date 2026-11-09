@@ -1568,25 +1568,40 @@ RETORNE APENAS O TEXTO FINAL DA MENSAGEM DO WHATSAPP, PRONTO PARA COPIAR E COLAR
     }
   });
 
-  app.post('/api/group-admin/blacklist', (req, res) => {
+  app.post('/api/group-admin/blacklist', async (req, res) => {
     try {
-      const { pattern, phone, reason, threatLevel, source, notes, type } = req.body;
+      const { pattern, phone, name, profilePictureUrl, reason, threatLevel, source, notes, evidenceDetails, type } = req.body;
       const targetPattern = pattern || phone;
       if (!targetPattern) return res.status(400).json({ success: false, error: 'Padrao ou telefone e obrigatorio' });
 
+      // Tenta buscar avatar real do WhatsApp caso nao fornecido
+      let finalAvatar = profilePictureUrl;
+      if (!finalAvatar) {
+        try {
+          finalAvatar = (await whatsapp.getProfilePictureUrl(targetPattern)) || undefined;
+        } catch {}
+      }
+
+      const reportedBy = (req as any).user?.username || 'admin';
+
       const entry = BlacklistManager.addEntry({
         pattern: targetPattern,
+        phone: targetPattern,
+        name,
+        profilePictureUrl: finalAvatar,
         type,
         reason: reason || 'Bloqueio manual de seguranca',
         threatLevel: threatLevel || 'high',
         source: source || 'manual',
         notes,
+        evidenceDetails: evidenceDetails || notes,
+        reportedBy,
       });
 
       storage.addBlacklistNumber(targetPattern);
       res.json({
         success: true,
-        message: 'Entrada cadastrada com sucesso na Lista Negra.',
+        message: 'Entrada cadastrada com sucesso na Lista Negra Global.',
         entry,
         total: BlacklistManager.getAllEntries().length,
       });
@@ -1617,7 +1632,8 @@ RETORNE APENAS O TEXTO FINAL DA MENSAGEM DO WHATSAPP, PRONTO PARA COPIAR E COLAR
       if (!rawText || typeof rawText !== 'string') {
         return res.status(400).json({ success: false, error: 'Texto para importacao e obrigatorio' });
       }
-      const result = BlacklistManager.importBulk(rawText, defaultReason || 'Importacao em lote manual');
+      const reportedBy = (req as any).user?.username || 'admin';
+      const result = BlacklistManager.importBulk(rawText, defaultReason || 'Importacao em lote manual', 'manual', reportedBy);
       res.json({
         success: true,
         message: `${result.added} novos numeros/prefixos importados com sucesso.`,

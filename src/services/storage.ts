@@ -58,7 +58,8 @@ export const DEFAULT_GROUP_SECURITY_CONFIG: GroupSecurityConfig = {
   presentation: {
     enabled: true,
     deadlineHours: 24,
-    welcomeTemplate: `👋 Olá @{membro}, seja muito bem-vindo(a) ao grupo *{grupo}*!\n\n📌 *APRESENTAÇÃO OBRIGATÓRIA DE NOVO MEMBRO*\nPara mantermos a ordem, segurança e acolhimento na nossa comunidade, solicitamos que faça sua apresentação enviando:\n\n👤 *Nome:*\n📸 *Foto:* (foto sua ou avatar)\n🎂 *Idade:*\n📍 *Cidade e Estado:*\n🔮 *Vertente / O que você segue ou estuda:*\n📖 *Confirmação de leitura das Regras do Grupo*\n\n⏳ *ATENÇÃO AO PRAZO:* Você tem até *{prazo} horas* para realizar sua apresentação aqui no grupo.\n⚠️ *Caso não se apresente dentro de {prazo}h, o sistema de moderação automática efetuará a sua remoção.*\n\nFique à vontade e participe com respeito! ✨`,
+    welcomeTemplate: `👋 Olá @{membro}, seja muito bem-vindo(a) ao grupo *{grupo}*!\n\n📌 *APRESENTAÇÃO OBRIGATÓRIA DE NOVO MEMBRO*\nPara mantermos a ordem, segurança e acolhimento na nossa comunidade, solicitamos que faça sua breve apresentação enviando:\n\n👤 *Nome:*\n🎂 *Idade:*\n📍 *Cidade e Estado:*\n🔮 *Vertente / O que você segue ou estuda:*\n📖 *Confirmação de leitura das Regras do Grupo*\n\n⏳ *ATENÇÃO AO PRAZO:* Você tem até *{prazo} horas* para realizar sua apresentação aqui no grupo.\n⚠️ *Caso não se apresente dentro de {prazo}h, o sistema de moderação automática efetuará a sua remoção.*\n\nFique à vontade e participe com respeito! ✨`,
+    alreadyPresentedWelcomeTemplate: `👋 Seja muito bem-vinda(o) @{membro} ao grupo *{grupo}*!\n\nVocê já faz parte da nossa comunidade e sua apresentação já foi registrada anteriormente em outro grupo nosso. Não é necessário se apresentar novamente!\n\nMas caso queira compartilhar algo novo, fique à vontade. Por favor, leia as regras deste grupo e tenha uma ótima convivência! ✨`,
     autoKickOnTimeout: true,
     notifyOnTimeout: true,
     timeoutKickMessage: `⚠️ @{membro} o prazo de {prazo} horas para apresentação no grupo *{grupo}* expirou sem resposta. Conforme as regras da comunidade, você foi removido automaticamente pela administração.`,
@@ -1413,6 +1414,7 @@ export class StorageService {
     participantJid: string,
     phone: string,
     deadlineHours: number = 24,
+    communityId?: string | null,
     userId?: string
   ): PendingMemberPresentation {
     const list = this.getPendingPresentations(userId);
@@ -1429,6 +1431,9 @@ export class StorageService {
       list[existingIndex].deadlineAt = deadline.toISOString();
       list[existingIndex].deadlineHours = deadlineHours;
       list[existingIndex].welcomeSent = true;
+      if (communityId && !list[existingIndex].communityId) {
+        list[existingIndex].communityId = communityId;
+      }
       this.savePendingPresentations(list, userId);
       return list[existingIndex];
     }
@@ -1437,6 +1442,7 @@ export class StorageService {
       id: crypto.randomUUID ? crypto.randomUUID() : `pres_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       groupId,
       groupName,
+      communityId: communityId || null,
       participantJid,
       phone: cleanPhone,
       joinedAt: now.toISOString(),
@@ -1457,6 +1463,18 @@ export class StorageService {
     return newItem;
   }
 
+  public hasMemberPresentedInCommunity(phoneOrJid: string, communityId: string, userId?: string): boolean {
+    if (!communityId) return false;
+    const list = this.getPendingPresentations(userId);
+    const cleanPhone = phoneOrJid.replace(/\D/g, '');
+    return list.some(
+      (p) =>
+        p.communityId === communityId &&
+        p.presented === true &&
+        (p.phone === cleanPhone || (cleanPhone.length >= 8 && p.phone.includes(cleanPhone)) || p.participantJid.includes(cleanPhone))
+    );
+  }
+
   public markMemberPresented(groupId: string, phoneOrJid: string, userId?: string): PendingMemberPresentation | null {
     const list = this.getPendingPresentations(userId);
     const cleanPhone = phoneOrJid.replace(/\D/g, '');
@@ -1472,6 +1490,13 @@ export class StorageService {
     if (item) {
       item.presented = true;
       item.presentedAt = new Date().toISOString();
+      if (!item.communityId) {
+        const targets = this.getTargets(userId);
+        const target = targets.find((t) => t.id === groupId);
+        if (target?.communityId || target?.linkedParent) {
+          item.communityId = target.communityId || target.linkedParent || null;
+        }
+      }
       this.savePendingPresentations(list, userId);
       return item;
     }

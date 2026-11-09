@@ -72,6 +72,8 @@ export interface WhatsAppGroupTarget {
   source: 'whatsapp_sync' | 'manual_link';
   manualLink?: string;
   assignedListIds?: string[];
+  linkedParent?: string | null;
+  communityId?: string | null;
   aiClassification?: {
     canPost: boolean;
     reason: string;
@@ -147,11 +149,21 @@ export interface BlacklistEntry {
   id: string;
   pattern: string;
   type: 'exact_number' | 'prefix' | 'regex';
+  name?: string;
+  phone?: string;
+  profilePictureUrl?: string;
+  countryCode?: string;
+  countryName?: string;
+  stateRegion?: string;
+  carrierOrOrigin?: string;
+  riskScore?: number;
   reason: string;
-  source: 'community' | 'threat_intel' | 'manual' | 'ai_detected';
+  source: 'community' | 'threat_intel' | 'manual' | 'ai_detected' | 'auto_ban';
   threatLevel: 'medium' | 'high' | 'critical';
   addedAt: string;
   notes?: string;
+  evidenceDetails?: string;
+  reportedBy?: string;
   hitsCount?: number;
 }
 
@@ -164,12 +176,14 @@ export interface MemberPresentationConfig {
   timeoutKickMessage?: string;
   confirmOnPresentation?: boolean;
   confirmMessage?: string;
+  alreadyPresentedWelcomeTemplate?: string;
 }
 
 export interface PendingMemberPresentation {
   id: string;
   groupId: string;
   groupName: string;
+  communityId?: string | null;
   participantJid: string;
   phone: string;
   joinedAt: string;
