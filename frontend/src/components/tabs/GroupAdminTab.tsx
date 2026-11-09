@@ -77,6 +77,8 @@ export const GroupAdminTab: React.FC = () => {
 
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  type GroupAdminSection = 'communities' | 'presentation' | 'join-requests' | 'security' | 'blacklist' | 'logs';
+  const [currentSection, setCurrentSection] = useState<GroupAdminSection>('communities');
   const [isSavingPolicies, setIsSavingPolicies] = useState(false);
   const [isSavingNightMode, setIsSavingNightMode] = useState(false);
   const [isApplyingPreset, setIsApplyingPreset] = useState(false);
@@ -600,6 +602,7 @@ export const GroupAdminTab: React.FC = () => {
   }, [blacklistEntries, blacklistSearch]);
 
   const activeCount = adminGroups.filter((g) => g.isBotActive !== false).length;
+  const pendingPresCount = presentations.filter((p) => !p.presented && !p.removed).length;
 
   // Toggle Bot per Group
   const handleToggleBot = async (groupId: string, groupName: string, active: boolean) => {
@@ -1183,33 +1186,182 @@ export const GroupAdminTab: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Guia Didatico Principal */}
-      <StepGuide
-        title="Painel de Gestao & Defesa para Grupos Onde Voce e Administrador"
-        subtitle="Aprenda a blindar suas comunidades contra invasores, automatizar horarios e moderar conteudo com inteligencia"
-        steps={[
-          {
-            number: 1,
-            title: 'Escolha o Modo de Operacao',
-            description:
-              'Selecione o Modo Recomendado (permite compartilhamento normal e bloqueia apenas golpes) ou configure cada opcao manualmente.',
-          },
-          {
-            number: 2,
-            title: 'Defina a Defesa e a Lista Negra',
-            description:
-              'Ative a protecao contra numeros internacionais e cadastre contatos confiaveis na Lista Branca. Consulte ameacas na Lista Negra.',
-          },
-          {
-            number: 3,
-            title: 'Controle de Midias e Night Mode',
-            description:
-              'Gerencie permissoes de fotos, videos, stickers e agende o fechamento noturno automatico com mensagem aos membros.',
-          },
-        ]}
-        tip="Comandos no WhatsApp: Digite !status, !fechar, !abrir, !ban @usuario ou !regras diretamente no chat do grupo pelo celular."
-      />
+      {/* Top Header & Métricas Rápidas */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 rounded-3xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-6 shadow-xs backdrop-blur-xl">
+        <div>
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/30 mb-2">
+            <ShieldCheckAnimated size={16} />
+            <span>Central Unificada &bull; Gestão &amp; Defesa de Comunidades</span>
+          </div>
+          <h1 className="text-xl sm:text-2xl font-black text-[var(--text-primary)]">
+            Comunidades sob Minha Administração
+          </h1>
+          <p className="text-xs text-[var(--text-secondary)] mt-1 max-w-2xl">
+            Monitore suas comunidades, configure a apresentação com auto-kick em 24h, aprove pedidos de entrada e blinde seus grupos com inteligência.
+          </p>
+        </div>
 
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <HeroButton
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setShowDeepAuditModal(true)}
+            className="border-[var(--accent)]/40 text-[var(--accent)] bg-[var(--accent)]/10 hover:bg-[var(--accent)]/20"
+            title="Auditoria com diagnóstico de riscos e vulnerabilidades"
+          >
+            <SparklesAnimated size={15} />
+            <span>Auditoria IA</span>
+          </HeroButton>
+
+          <HeroButton
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => setShowGuideAccordion(!showGuideAccordion)}
+          >
+            <BookOpen className="h-4 w-4 text-[var(--accent)]" />
+            <span>{showGuideAccordion ? 'Ocultar Guia' : 'Guia de Uso'}</span>
+          </HeroButton>
+        </div>
+      </div>
+
+      {/* Guia Didático Colapsável */}
+      {showGuideAccordion && (
+        <StepGuide
+          title="Guia Rápido de Moderação do Bot"
+          subtitle="Aprenda a blindar suas comunidades contra invasores, automatizar horários e moderar conteúdo com inteligência"
+          steps={[
+            {
+              number: 1,
+              title: 'Ative o Bot nas Comunidades Desejadas',
+              description:
+                'Na aba "Minhas Comunidades", ative individualmente os grupos que deseja moderar ou use o botão "Ativar em Todos".',
+            },
+            {
+              number: 2,
+              title: 'Apresentação Obrigatória (24h)',
+              description:
+                'O bot cobra automaticamente Nome, Foto, Idade, Cidade, Vertente e leitura das regras. Membros que não responderem em 24h são expulsos.',
+            },
+            {
+              number: 3,
+              title: 'Pedidos de Entrada & Defesa',
+              description:
+                'Monitore solicitações de entrada de grupos fechados e configure filtros contra DDI internacional, links e spam.',
+            },
+          ]}
+          tip="Comandos no WhatsApp: Digite !status, !fechar, !abrir, !ban @usuario ou !regras diretamente no chat do grupo pelo celular."
+        />
+      )}
+
+      {/* BARRA DE NAVEGAÇÃO SEGMENTADA POR ABAS */}
+      <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] shadow-xs">
+        <button
+          type="button"
+          onClick={() => setCurrentSection('communities')}
+          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
+            currentSection === 'communities'
+              ? 'bg-[var(--accent)] text-white shadow-sm'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-canvas)]'
+          }`}
+        >
+          <Users className="h-4 w-4" />
+          <span>Minhas Comunidades</span>
+          <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-black/20 text-white">
+            {adminGroups.length}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setCurrentSection('presentation')}
+          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
+            currentSection === 'presentation'
+              ? 'bg-[var(--accent)] text-white shadow-sm'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-canvas)]'
+          }`}
+        >
+          <ClockAnimated size={15} />
+          <span>Apresentação (24h)</span>
+          {pendingPresCount > 0 ? (
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-amber-500 text-white animate-pulse">
+              {pendingPresCount}
+            </span>
+          ) : (
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-black/20 text-white">
+              {presentations.length}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setCurrentSection('join-requests')}
+          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
+            currentSection === 'join-requests'
+              ? 'bg-[var(--accent)] text-white shadow-sm'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-canvas)]'
+          }`}
+        >
+          <UserCheck className="h-4 w-4" />
+          <span>Pedidos de Entrada</span>
+          {pendingRequests.length > 0 && (
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-amber-500 text-white animate-pulse">
+              {pendingRequests.length}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setCurrentSection('security')}
+          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
+            currentSection === 'security'
+              ? 'bg-[var(--accent)] text-white shadow-sm'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-canvas)]'
+          }`}
+        >
+          <ShieldCheck className="h-4 w-4" />
+          <span>Blindagem &amp; Moderação</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setCurrentSection('blacklist')}
+          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
+            currentSection === 'blacklist'
+              ? 'bg-[var(--accent)] text-white shadow-sm'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-canvas)]'
+          }`}
+        >
+          <UserX className="h-4 w-4" />
+          <span>Lista Negra</span>
+          <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-black/20 text-white">
+            {blacklistEntries.length}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setCurrentSection('logs')}
+          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
+            currentSection === 'logs'
+              ? 'bg-[var(--accent)] text-white shadow-sm'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-canvas)]'
+          }`}
+        >
+          <FileText className="h-4 w-4" />
+          <span>Logs &amp; Auditoria</span>
+          <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-black/20 text-white">
+            {securityEvents.length}
+          </span>
+        </button>
+      </div>
+
+      {/* SEÇÃO 4: BLINDAGEM & MODERAÇÃO */}
+      {currentSection === 'security' && (
+        <div className="space-y-6">
       {/* SELETOR DE MODO GLOBAL & PRESETS */}
       <HeroCard className="space-y-5 p-6 sm:p-7">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
@@ -1933,9 +2085,13 @@ export const GroupAdminTab: React.FC = () => {
             </HeroButton>
           </form>
         </HeroCard>
-      </div>
+        </div>
+        </div>
+      )}
 
-      {/* SECAO DEDICADA: GESTAO DE LISTA NEGRA INTELIGENTE (BLACKLIST) */}
+      {/* SEÇÃO 5: GESTAO DE LISTA NEGRA INTELIGENTE (BLACKLIST) */}
+      {currentSection === 'blacklist' && (
+        <div className="space-y-6">
       <HeroCard className="space-y-5 p-6 sm:p-7">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
           <div className="flex items-center gap-3">
@@ -2258,8 +2414,11 @@ export const GroupAdminTab: React.FC = () => {
           </HeroButton>
         </div>
       </HeroCard>
+        </div>
+      )}
 
-      {/* Tabela de Grupos Administrados */}
+      {/* SEÇÃO 1: COMUNIDADES SOB MINHA ADMINISTRAÇÃO */}
+      {currentSection === 'communities' && (
       <HeroCard className="overflow-hidden p-0 rounded-3xl">
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 border-b border-[var(--border-subtle)] p-6">
           <div>
@@ -2415,7 +2574,11 @@ export const GroupAdminTab: React.FC = () => {
           </table>
         </div>
       </HeroCard>
+      )}
 
+      {/* SEÇÃO 2: APRESENTAÇÃO OBRIGATÓRIA (24H & AUTO-KICK) */}
+      {currentSection === 'presentation' && (
+        <div className="space-y-6">
       {/* Card de Configuração: Sistema de Apresentação Obrigatória de Membros (Prazo 24h & Auto-Kick) */}
       <HeroCard className="overflow-hidden p-0 rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 border-b border-[var(--border-subtle)] p-6 bg-[var(--bg-canvas)]">
@@ -2884,6 +3047,11 @@ export const GroupAdminTab: React.FC = () => {
           </table>
         </div>
       </HeroCard>
+        </div>
+      )}
+
+      {/* SEÇÃO 3: SOLICITAÇÕES DE ENTRADA PENDENTES */}
+      {currentSection === 'join-requests' && (
       <HeroCard className="overflow-hidden p-0 rounded-3xl border border-[var(--border-subtle)]">
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 border-b border-[var(--border-subtle)] p-6 bg-[var(--bg-surface)]">
           <div>
@@ -3021,8 +3189,10 @@ export const GroupAdminTab: React.FC = () => {
           </table>
         </div>
       </HeroCard>
+      )}
 
-      {/* Card de Logs de Moderação & Auditoria de Segurança dos Grupos */}
+      {/* SEÇÃO 6: LOGS DE MODERAÇÃO & AUDITORIA */}
+      {currentSection === 'logs' && (
       <HeroCard className="overflow-hidden p-0 rounded-3xl border border-[var(--border-subtle)]">
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 border-b border-[var(--border-subtle)] p-6 bg-[var(--bg-surface)]">
           <div>
@@ -3171,6 +3341,7 @@ export const GroupAdminTab: React.FC = () => {
           </table>
         </div>
       </HeroCard>
+      )}
 
       {/* Modal de Auditoria Minuciosa de Grupos por IA */}
       <DeepGroupAuditModal

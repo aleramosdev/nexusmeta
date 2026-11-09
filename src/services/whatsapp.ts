@@ -277,7 +277,7 @@ export class WhatsAppService {
           console.log('[WhatsApp] Evento group.join-request recebido:', update);
           const { id: groupId, participant, action } = update;
           if (action === 'created' && groupId && participant) {
-            await this.processSingleJoinRequest(groupId, participant, 'realtime_event');
+            await this.processSingleJoinRequest(groupId, participant, 'realtime_event', update);
           }
         } catch (err: any) {
           console.error('[WhatsApp] Erro no listener group.join-request:', err?.message || err);
@@ -590,9 +590,15 @@ export class WhatsAppService {
   public async resolveParticipantPhone(participantJid: string, itemObj?: any, groupId?: string): Promise<{ phone: string; isLid: boolean; realJid: string }> {
     const isLid = participantJid.endsWith('@lid');
 
-    // 1. Se o proprio objeto do evento ja trouxer phoneNumber / pn
+    // 1. Se o proprio objeto do evento ja trouxer phoneNumber / pn / participantPn
     if (itemObj && typeof itemObj === 'object') {
-      const explicitPn = itemObj.phoneNumber || itemObj.pn || itemObj.phone || itemObj.idPn;
+      const explicitPn =
+        itemObj.participantPn ||
+        itemObj.userPn ||
+        itemObj.phoneNumber ||
+        itemObj.pn ||
+        itemObj.phone ||
+        itemObj.idPn;
       if (explicitPn && typeof explicitPn === 'string') {
         const clean = explicitPn.split('@')[0].replace(/\D/g, '');
         if (clean && clean.length >= 8 && clean.length <= 15) {
@@ -2037,7 +2043,8 @@ export class WhatsAppService {
   public async processSingleJoinRequest(
     groupId: string,
     participantJid: string,
-    source: 'realtime_event' | 'scheduler' | 'manual'
+    source: 'realtime_event' | 'scheduler' | 'manual',
+    itemObj?: any
   ): Promise<{ action: 'approved' | 'rejected' | 'ignored'; reason?: string; phone: string }> {
     if (this.status !== 'connected' || !this.sock) {
       return { action: 'ignored', reason: 'WhatsApp desconectado', phone: '' };
@@ -2052,7 +2059,7 @@ export class WhatsAppService {
       return { action: 'ignored', reason: 'Bot inativo para este grupo', phone: '' };
     }
 
-    const resolved = await this.resolveParticipantPhone(participantJid, participantJid, groupId);
+    const resolved = await this.resolveParticipantPhone(participantJid, itemObj || participantJid, groupId);
     const phone = resolved.phone;
     if (!phone) {
       return { action: 'ignored', reason: 'Nao foi possivel extrair o telefone', phone: '' };
@@ -2100,31 +2107,41 @@ export class WhatsAppService {
 
     // 2. Verificacao de DDI Internacional
     if (secConfig.antiInternational.enabled) {
-      const allowedCodes = secConfig.antiInternational.allowedCountryCodes || ['55'];
-      const isAllowed = allowedCodes.some((code) => phone.startsWith(code));
-      const isWhitelisted = (secConfig.antiInternational.whitelistedNumbers || []).includes(phone);
+      // REGRA DE PROTECAO DE PRIVACIDADE DO WHATSAPP (LID):
+      // Se for um identificador privado LID do WhatsApp (@lid) e o numero real nao foi exposto (@s.whatsapp.net),
+      // NUNCA rejeite por DDI internacional! Os dígitos de um LID (ex: 262392755830858) são identificadores
+      // internos pseudo-aleatórios e NÃO representam código de país DDI!
+      const isUnresolvedLid = resolved.isLid && !resolved.realJid.endsWith('@s.whatsapp.net');
 
-      if (!isAllowed && !isWhitelisted) {
-        console.warn(`[Defesa de Grupos] RECUSANDO entrada de +${phone} no grupo "${groupName}": DDI Internacional nao permitido (+${phone})`);
+      if (!isUnresolvedLid) {
+        const allowedCodes = secConfig.antiInternational.allowedCountryCodes || ['55'];
+        const isAllowed = allowedCodes.some((code) => phone.startsWith(code));
+        const isWhitelisted = (secConfig.antiInternational.whitelistedNumbers || []).includes(phone);
 
-        try {
-          await this.sock.groupRequestParticipantsUpdate(groupId, [participantJid], 'reject');
-        } catch (err: any) {
-          console.error('[Defesa de Grupos] Erro ao rejeitar DDI internacional:', err?.message);
+        if (!isAllowed && !isWhitelisted) {
+          console.warn(`[Defesa de Grupos] RECUSANDO entrada de +${phone} no grupo "${groupName}": DDI Internacional nao permitido (+${phone})`);
+
+          try {
+            await this.sock.groupRequestParticipantsUpdate(groupId, [participantJid], 'reject');
+          } catch (err: any) {
+            console.error('[Defesa de Grupos] Erro ao rejeitar DDI internacional:', err?.message);
+          }
+
+          storage.addGroupSecurityEvent({
+            groupId,
+            groupName,
+            participantId: participantJid,
+            participantPhone: phone,
+            action: 'remove',
+            flag: 'international',
+            details: `Solicitacao de entrada recusada: DDI internacional nao autorizado (+${phone})`,
+            automatedActionTaken: 'Solicitacao recusada automaticamente',
+          });
+
+          return { action: 'rejected', reason: 'DDI Internacional nao autorizado', phone };
         }
-
-        storage.addGroupSecurityEvent({
-          groupId,
-          groupName,
-          participantId: participantJid,
-          participantPhone: phone,
-          action: 'remove',
-          flag: 'international',
-          details: `Solicitacao de entrada recusada: DDI internacional nao autorizado (+${phone})`,
-          automatedActionTaken: 'Solicitacao recusada automaticamente',
-        });
-
-        return { action: 'rejected', reason: 'DDI Internacional nao autorizado', phone };
+      } else {
+        console.log(`[Defesa de Grupos] Participante com LID protegido do WhatsApp (${participantJid}). DDI preservado.`);
       }
     }
 
@@ -2262,7 +2279,7 @@ export class WhatsAppService {
               const participantJid = item.jid || item.id || (typeof item === 'string' ? item : '');
               if (!participantJid) continue;
 
-              const res = await this.processSingleJoinRequest(group.id, participantJid, 'scheduler');
+              const res = await this.processSingleJoinRequest(group.id, participantJid, 'scheduler', item);
               if (res.action === 'approved') approved++;
               else if (res.action === 'rejected') rejected++;
 
@@ -2311,8 +2328,9 @@ export class WhatsAppService {
               : { isBlocked: false };
 
             const isBlacklisted = isManualBlocked || intelCheck.isBlocked;
+            const isUnresolvedLid = resolved.isLid && !resolved.realJid.endsWith('@s.whatsapp.net');
             const allowedCodes = secConfig.antiInternational.allowedCountryCodes || ['55'];
-            const isInternational = !allowedCodes.some((code) => phone.startsWith(code));
+            const isInternational = !isUnresolvedLid && !allowedCodes.some((code) => phone.startsWith(code));
 
             results.push({
               groupId: group.id,
