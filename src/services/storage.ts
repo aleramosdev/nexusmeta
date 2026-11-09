@@ -66,7 +66,7 @@ export const DEFAULT_GROUP_SECURITY_CONFIG: GroupSecurityConfig = {
   },
   humanizedChat: {
     enabled: true,
-    triggerMode: 'mentions_or_replies',
+    triggerMode: 'all_messages',
     respondInGroups: true,
     respondInPrivate: true,
     humanizationLevel: 'high',
@@ -1097,14 +1097,13 @@ export class StorageService {
     const config = this.getGroupSecurityConfig(userId);
     if (!config.enabled) return false;
 
-    const target = this.getTargets(userId).find((t) => t.id === groupId);
-    // Somente atua se for admin ou dono do grupo
-    if (!target || (!target.iAmAdmin && !target.isOwner)) {
-      return false;
-    }
-
     if (Array.isArray(config.activeGroupIds)) {
       return config.activeGroupIds.includes(groupId);
+    }
+
+    const target = this.getTargets(userId).find((t) => t.id === groupId);
+    if (target) {
+      return Boolean(target.iAmAdmin || target.isOwner);
     }
 
     return true;

@@ -1237,8 +1237,8 @@ export function createServer() {
         return res.status(400).json({ success: false, error: 'groupId e obrigatorio' });
       }
 
-      const config = storage.getGroupSecurityConfig();
-      const targets = storage.getTargets();
+      const config = storage.getGroupSecurityConfig((req as any).tenantUserId);
+      const targets = storage.getTargets((req as any).tenantUserId);
       const adminGroupIds = targets.filter((t) => t.iAmAdmin || t.isOwner).map((t) => t.id);
 
       let activeIds = Array.isArray(config.activeGroupIds) ? [...config.activeGroupIds] : [...adminGroupIds];
@@ -1252,7 +1252,7 @@ export function createServer() {
       }
 
       config.activeGroupIds = activeIds;
-      storage.saveGroupSecurityConfig(config);
+      storage.saveGroupSecurityConfig(config, (req as any).tenantUserId);
 
       const target = targets.find((t) => t.id === groupId);
       const isNowActive = activeIds.includes(groupId);
@@ -1274,13 +1274,13 @@ export function createServer() {
   app.post(['/api/group-admin/groups/batch-toggle', '/api/group-admin/active-groups/batch'], (req, res) => {
     try {
       const { action } = req.body; // 'enable_all' | 'disable_all'
-      const config = storage.getGroupSecurityConfig();
-      const targets = storage.getTargets();
+      const config = storage.getGroupSecurityConfig((req as any).tenantUserId);
+      const targets = storage.getTargets((req as any).tenantUserId);
       const adminGroupIds = targets.filter((t) => t.iAmAdmin || t.isOwner).map((t) => t.id);
 
       let activeIds: string[] = [];
       if (action === 'enable_all') {
-        activeIds = [...adminGroupIds];
+        activeIds = adminGroupIds.length > 0 ? [...adminGroupIds] : targets.map((t) => t.id);
       } else if (action === 'disable_all') {
         activeIds = [];
       } else {
@@ -1288,7 +1288,7 @@ export function createServer() {
       }
 
       config.activeGroupIds = activeIds;
-      storage.saveGroupSecurityConfig(config);
+      storage.saveGroupSecurityConfig(config, (req as any).tenantUserId);
 
       res.json({
         success: true,

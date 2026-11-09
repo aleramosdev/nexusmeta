@@ -285,20 +285,29 @@ export class WhatsAppService {
         }
       });
 
+      // Sincronização inteligente com debounce para evitar rate-overlimit do WhatsApp
+      let groupSyncTimeout: NodeJS.Timeout | null = null;
+      let lastGroupSyncTime = 0;
+      const debouncedGroupSync = (source: string) => {
+        const now = Date.now();
+        if (now - lastGroupSyncTime < 45000) return;
+        if (groupSyncTimeout) clearTimeout(groupSyncTimeout);
+        groupSyncTimeout = setTimeout(() => {
+          lastGroupSyncTime = Date.now();
+          this.syncAllGroupsToTargets().catch((err) => {
+            console.warn(`[WhatsApp] Aviso na sincronização periódica de grupos (${source}):`, err?.message);
+          });
+        }, 5000);
+      };
+
       // Listener de novos grupos em tempo real (quando entra em nova comunidade pelo celular)
       this.sock.ev.on('groups.upsert', async (newGroups: any[]) => {
-        console.log(`[WhatsApp] Tempo Real: ${newGroups?.length || 1} novo(s) grupo(s) detectado(s) no aparelho.`);
-        await this.syncAllGroupsToTargets().catch((err) => {
-          console.warn('[WhatsApp] Erro na atualizacao em tempo real de novos grupos:', err?.message);
-        });
+        debouncedGroupSync('upsert');
       });
 
       // Listener de alteracao de metadados de grupos em tempo real (nome, descricao, regras)
       this.sock.ev.on('groups.update', async (updates: any[]) => {
-        console.log(`[WhatsApp] Tempo Real: ${updates?.length || 1} grupo(s) com regras/nome atualizados.`);
-        await this.syncAllGroupsToTargets().catch((err) => {
-          console.warn('[WhatsApp] Erro na atualizacao em tempo real de metadados de grupo:', err?.message);
-        });
+        debouncedGroupSync('update');
       });
 
       // Listener de mensagens para moderacao ativa (Anti-Link, Anti-Spam)
@@ -1006,9 +1015,24 @@ export class WhatsAppService {
         if (!groupId.endsWith('@g.us')) continue;
 
         const targets = storage.getTargets();
-        const target = targets.find((t) => t.id === groupId);
-        // MODERACAO E COMANDOS EXCLUSIVAMENTE PARA GRUPOS ONDE SOU ADMIN/DONO E O BOT ESTA ATIVO
-        if (!target || !storage.isGroupBotActive(groupId)) {
+        let target = targets.find((t) => t.id === groupId);
+        if (!target) {
+          // Grupo recém-adicionado ou sem registro prévio sincronizado
+          target = {
+            id: groupId,
+            name: 'Comunidade WhatsApp',
+            description: '',
+            isReadOnly: false,
+            participantsCount: 0,
+            iAmAdmin: true,
+            isOwner: false,
+            source: 'whatsapp_sync',
+            lastPostedAt: null,
+          } as WhatsAppGroupTarget;
+        }
+
+        // Se o bot estiver desativado especificamente nesta comunidade, ignora
+        if (!storage.isGroupBotActive(groupId)) {
           continue;
         }
 
@@ -1630,7 +1654,37 @@ export class WhatsAppService {
         }
 
         // ---------------------------------------------------------
-        // 4. ANTI-LINK INTELIGENTE (VERIFICACAO VS REMOCAO CEGA)
+        // 3.1 DETECCAO DE CONTEUDO ADULTO EM TEXTO / MENSAGEM (+18 / VAZADOS / NUDES)
+        // ---------------------------------------------------------
+        if (!isAdmin && (secConfig.visionDefense?.blockAdultContent !== false || secConfig.badWords?.enabled)) {
+          if (LinkSecurityInspector.containsAdultContent(text)) {
+            console.log(`[Defesa Conteúdo Adulto] Mensagem de +${senderPhone} bloqueada em "${groupName}" por conteúdo adulto/proibido`);
+            try {
+              await this.sock.sendMessage(groupId, { delete: m.key });
+            } catch (e) {}
+
+            let actionTaken = 'Mensagem com conteúdo adulto apagada';
+            try {
+              await this.removeParticipant(groupId, sender);
+              actionTaken = 'Conteúdo adulto apagado e remetente expulso preventivamente';
+            } catch (kErr) {}
+
+            storage.addGroupSecurityEvent({
+              groupId,
+              groupName,
+              participantId: sender,
+              participantPhone: senderPhone,
+              action: 'remove',
+              flag: 'bad_words',
+              details: `Tentativa de envio de conteúdo adulto ou solicitação +18: "${text.slice(0, 100)}"`,
+              automatedActionTaken: actionTaken,
+            });
+            continue;
+          }
+        }
+
+        // ---------------------------------------------------------
+        // 4. ANTI-LINK INTELIGENTE (VERIFICACAO VS REMOCAO CEGA & AUDITORIA DE COMUNIDADES ADULTAS)
         // ---------------------------------------------------------
         if (secConfig.antiLink.enabled) {
           const urls = LinkSecurityInspector.extractUrls(text);
@@ -1639,16 +1693,51 @@ export class WhatsAppService {
             const allowInLinkGroup = secConfig.antiLink.allowLinksInLinkGroups ?? true;
             const checkMaliciousOnly = secConfig.antiLink.checkMaliciousOnly ?? true;
 
-            // Inspeciona os links para detectar ameacas reais (golpes, malware, phishing, IP loggers)
+            // Inspeciona os links para detectar ameacas reais (golpes, malware, phishing, IP loggers e conteudo adulto)
             const inspection = await LinkSecurityInspector.inspectMessageLinks(text, groupName, target.description);
+
+            // Inspecao em tempo real de convites do WhatsApp para verificar se a comunidade de destino e de conteudo adulto
+            for (const u of urls) {
+              const inviteCode = LinkSecurityInspector.extractInviteCode(u);
+              if (inviteCode && this.sock?.groupGetInviteInfo) {
+                try {
+                  const inviteMeta = await this.sock.groupGetInviteInfo(inviteCode);
+                  if (inviteMeta) {
+                    const targetSubj = (inviteMeta.subject || '').toLowerCase();
+                    const targetDesc = (inviteMeta.desc || '').toLowerCase();
+                    const combinedTarget = `${targetSubj} ${targetDesc}`;
+
+                    if (LinkSecurityInspector.containsAdultContent(combinedTarget)) {
+                      inspection.isMalicious = true;
+                      inspection.threatCategory = 'adult_content';
+                      inspection.reason = `Comunidade de destino "${inviteMeta.subject || 'Grupo'}" identificada como Conteúdo Adulto (+18 / Vazados / Pornografia)`;
+                      break;
+                    } else if (LinkSecurityInspector.containsScam(combinedTarget)) {
+                      inspection.isMalicious = true;
+                      inspection.threatCategory = 'fake_pix_scam';
+                      inspection.reason = `Comunidade de destino "${inviteMeta.subject || 'Grupo'}" identificada como Golpe / Fraude`;
+                      break;
+                    }
+                  }
+                } catch (invErr: any) {
+                  // Se o link contiver texto explícito de adulto
+                  if (LinkSecurityInspector.containsAdultContent(text)) {
+                    inspection.isMalicious = true;
+                    inspection.threatCategory = 'adult_content';
+                    inspection.reason = 'Divulgação de comunidade com menção a conteúdo adulto (+18)';
+                    break;
+                  }
+                }
+              }
+            }
 
             let shouldDelete = false;
             let violationReason = '';
 
             if (inspection.isMalicious) {
-              // Ameaca comprovada (golpe, phishing, virus, fake pix) -> sempre deletar
+              // Ameaca comprovada (conteudo adulto, golpe, phishing, virus, fake pix) -> sempre deletar
               shouldDelete = true;
-              violationReason = `Link malicioso identificado (${inspection.threatCategory}): ${inspection.reason}`;
+              violationReason = `Link malicioso / proibido (${inspection.threatCategory}): ${inspection.reason}`;
             } else if (isLinkGroup && allowInLinkGroup) {
               // Grupo de links/divulgacao e link verificado seguro -> NUNCA APAGAR!
               shouldDelete = false;
@@ -1686,7 +1775,7 @@ export class WhatsAppService {
               if (secConfig.antiLink.action === 'delete_and_kick' || inspection.isMalicious) {
                 try {
                   await this.removeParticipant(groupId, sender);
-                  actionTaken = 'Link malicioso apagado e remetente expulso preventivamente';
+                  actionTaken = 'Link proibido/malicioso apagado e remetente expulso preventivamente';
                   eventAction = 'remove';
                 } catch (kErr) {
                   // Silencioso
@@ -1713,7 +1802,7 @@ export class WhatsAppService {
                 participantId: sender,
                 participantPhone: senderPhone,
                 action: eventAction,
-                flag: inspection.isMalicious ? 'malicious_link' : 'anti_link',
+                flag: inspection.isMalicious ? (inspection.threatCategory === 'adult_content' ? 'bad_words' : 'malicious_link') : 'anti_link',
                 details: `${violationReason}. Link: ${urls[0]}`,
                 automatedActionTaken: actionTaken,
               });
@@ -1744,17 +1833,26 @@ export class WhatsAppService {
           const textLower = text.toLowerCase();
           const sensitiveKeywords = chatCfg.deflectionRules?.sensitiveKeywords || [
             'ritual de destruição', 'ritual de destruicao', 'destruir inimigo', 'magia de destruição',
-            'feitiço de destruição', 'fazer o mal', 'matar com magia', 'amarracao forte', 'vingança espiritual'
+            'feitiço de destruição', 'fazer o mal', 'matar com magia', 'amarracao forte', 'vingança espiritual',
+            'separar casal', 'prejudicar alguém', 'fazer alguém se ferrar', 'pacto de destruição'
           ];
           const hasSensitiveKeyword = sensitiveKeywords.some((kw) => textLower.includes(kw.toLowerCase().trim()));
+
+          // Detecta perguntas ou saudações comuns direcionadas ao chat para conversa natural
+          const isQuestionOrGreeting =
+            text.includes('?') ||
+            /\b(algu[eé]m|como\s*(fa[cç]o|funciona|fazer)|onde\s*(posso|acho|encontro)|ajuda|socorro|bom\s*dia|boa\s*tarde|boa\s*noite|ol[aá]|opa|salve|qual|quem)\b/i.test(textLower);
 
           let shouldRespond = false;
           if (hasSensitiveKeyword) {
             shouldRespond = true;
-          } else if (chatCfg.triggerMode === 'mentions_or_replies') {
-            shouldRespond = isBotMentioned || isReplyingToBot;
           } else if (chatCfg.triggerMode === 'all_messages') {
             shouldRespond = true;
+          } else if (chatCfg.triggerMode === 'mentions_or_replies') {
+            shouldRespond = isBotMentioned || isReplyingToBot;
+          } else {
+            // Modo inteligente padrão: responde quando citado, respondido ou em perguntas/saudações abertas
+            shouldRespond = isBotMentioned || isReplyingToBot || isQuestionOrGreeting;
           }
 
           if (shouldRespond) {
