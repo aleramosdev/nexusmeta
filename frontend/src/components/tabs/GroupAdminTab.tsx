@@ -64,6 +64,7 @@ import {
   MessageSquare,
   Bot,
   MessageCircle,
+  Megaphone,
 } from 'lucide-react';
 
 export const GroupAdminTab: React.FC = () => {
@@ -3139,8 +3140,23 @@ export const GroupAdminTab: React.FC = () => {
                       }`}
                     >
                       <td className="p-4 font-medium">
-                        <div className="flex flex-col">
-                          <span className="font-semibold text-sm text-[var(--text-primary)]">{g.name}</span>
+                        <div className="flex flex-col gap-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-semibold text-sm text-[var(--text-primary)]">{g.name}</span>
+                            {g.isCommunityAnnounce ? (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-500 border border-amber-500/20" title="Grupo oficial de avisos e comunicados gerado automaticamente pelo WhatsApp ao criar a comunidade">
+                                <Megaphone className="h-2.5 w-2.5" /> Canal de Avisos
+                              </span>
+                            ) : g.isCommunity ? (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-purple-500/10 px-2 py-0.5 text-[10px] font-medium text-purple-400 border border-purple-500/20" title="Comunidade raiz do WhatsApp">
+                                <Users className="h-2.5 w-2.5" /> Comunidade
+                              </span>
+                            ) : g.linkedParent ? (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-400 border border-blue-500/20" title="Subgrupo vinculado a uma Comunidade">
+                                Subgrupo
+                              </span>
+                            ) : null}
+                          </div>
                           <span className="text-[11px] text-[var(--text-tertiary)] font-mono">{g.id}</span>
                         </div>
                       </td>

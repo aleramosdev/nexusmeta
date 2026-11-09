@@ -28,6 +28,8 @@ import {
 } from 'iconsax-react';
 import {
   Layers,
+  Megaphone,
+  Users,
 } from 'lucide-react';
 
 export const GroupsTab: React.FC = () => {
@@ -259,13 +261,26 @@ export const GroupsTab: React.FC = () => {
 
                       <td className="p-3.5 max-w-sm">
                         <div className="flex flex-col">
-                          <div className="flex items-center gap-2 flex-wrap">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <span
                               onClick={() => setInspectGroup(g)}
                               className="font-semibold text-slate-900 dark:text-slate-100 hover:text-[var(--accent)] cursor-pointer"
                             >
                               {g.name}
                             </span>
+                            {g.isCommunityAnnounce ? (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-500 border border-amber-500/20" title="Canal oficial de avisos da Comunidade">
+                                <Megaphone className="h-2.5 w-2.5" /> Canal de Avisos
+                              </span>
+                            ) : g.isCommunity ? (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-purple-500/10 px-2 py-0.5 text-[10px] font-medium text-purple-400 border border-purple-500/20" title="Comunidade raiz">
+                                <Users className="h-2.5 w-2.5" /> Comunidade
+                              </span>
+                            ) : g.linkedParent ? (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-400 border border-blue-500/20" title="Subgrupo de Comunidade">
+                                Subgrupo
+                              </span>
+                            ) : null}
                           </div>
                           {g.description ? (
                             <span className="text-[11px] text-slate-400 line-clamp-1 mt-0.5">

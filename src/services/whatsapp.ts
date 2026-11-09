@@ -454,6 +454,8 @@ export class WhatsAppService {
         source: 'whatsapp_sync',
         linkedParent: meta.linkedParent || null,
         communityId: meta.linkedParent || null,
+        isCommunity: Boolean(meta.isCommunity),
+        isCommunityAnnounce: Boolean(meta.isCommunityAnnounce),
         lastPostedAt: lastPost ? lastPost.timestamp : (existing?.lastPostedAt || null),
         aiClassification: existing?.aiClassification,
         assignedListIds: existing?.assignedListIds || [],

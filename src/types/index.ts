@@ -109,6 +109,8 @@ export interface WhatsAppGroupTarget {
   assignedListIds?: string[];
   linkedParent?: string | null;
   communityId?: string | null;
+  isCommunity?: boolean;
+  isCommunityAnnounce?: boolean;
   aiClassification?: {
     canPost: boolean;
     reason: string;
