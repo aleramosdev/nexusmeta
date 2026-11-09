@@ -247,8 +247,8 @@ export interface PerformanceMetrics {
 // ========================================================
 // GESTÃO & DEFESA DE GRUPOS (BOT DE ADMINISTRAÇÃO)
 // ========================================================
-export type GroupEventAction = 'join' | 'leave' | 'remove' | 'warn' | 'link_revoked' | 'msg_deleted' | 'group_closed' | 'group_opened' | 'request_approved' | 'request_rejected' | 'presentation_welcome' | 'presentation_done' | 'presentation_kick';
-export type GroupSecurityFlag = 'blacklist' | 'international' | 'bot_detected' | 'anti_link' | 'malicious_link' | 'anti_flood' | 'anti_crash' | 'bad_words' | 'media_blocked' | 'admin_command' | 'presentation_timeout' | 'presentation_completed' | 'normal';
+export type GroupEventAction = 'join' | 'leave' | 'remove' | 'warn' | 'link_revoked' | 'msg_deleted' | 'group_closed' | 'group_opened' | 'request_approved' | 'request_rejected' | 'presentation_welcome' | 'presentation_done' | 'presentation_kick' | 'humanized_chat_reply';
+export type GroupSecurityFlag = 'blacklist' | 'international' | 'bot_detected' | 'anti_link' | 'malicious_link' | 'anti_flood' | 'anti_crash' | 'bad_words' | 'media_blocked' | 'admin_command' | 'presentation_timeout' | 'presentation_completed' | 'sensitive_deflection' | 'ai_conversation' | 'normal';
 
 export interface GroupSecurityEvent {
   id: string;
@@ -307,6 +307,24 @@ export interface MemberPresentationConfig {
   confirmMessage?: string;
 }
 
+export interface HumanizedChatConfig {
+  enabled: boolean;
+  triggerMode: 'mentions_or_replies' | 'all_messages' | 'sensitive_only';
+  respondInGroups: boolean;
+  respondInPrivate: boolean;
+  humanizationLevel: 'high' | 'medium' | 'natural';
+  simulateTypingDelay: boolean;
+  typingDelaySeconds: number;
+  personalityPrompt: string;
+  deflectionRules: {
+    enabled: boolean;
+    sensitiveKeywords: string[];
+    tagAdminsOnDeflection: boolean;
+    customAdminPhones: string[];
+    deflectionInstructions: string;
+  };
+}
+
 export interface PendingMemberPresentation {
   id: string;
   groupId: string;
@@ -330,6 +348,7 @@ export interface GroupSecurityConfig {
   suppressSyncNotifications?: boolean;
   activeGroupIds?: string[]; // IDs dos grupos administrados onde o bot esta autorizado a atuar
   presentation?: MemberPresentationConfig; // Apresentacao obrigatoria de novos membros (com remocao automatica em 24h)
+  humanizedChat?: HumanizedChatConfig; // Atendimento humanizado conversacional por IA com desvio seguro e marcacao de adms
   joinRequests?: {
     enabled: boolean;
     autoReview: boolean; // Analisa e aprova/recusa automaticamente pedidos de entrada

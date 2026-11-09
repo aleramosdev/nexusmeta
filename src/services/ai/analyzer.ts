@@ -9,6 +9,7 @@ import type {
   WhatsAppGroupTarget,
   DeepGroupAuditReport,
   GroupAuditItem,
+  HumanizedChatConfig,
 } from '../../types/index.js';
 import { storage } from '../storage.js';
 
@@ -837,6 +838,69 @@ Responda APENAS em JSON valido:
     }
 
     throw new Error('Provedor nao configurado.');
+  }
+
+  /**
+   * Gera uma resposta conversacional 100% humanizada no WhatsApp brasileiro,
+   * aplicando desvio protetivo e acolhimento caso sejam solicitados rituais destrutivos ou atos prejudiciais.
+   */
+  public async generateHumanizedReply(options: {
+    messageText: string;
+    senderName?: string;
+    senderPhone?: string;
+    groupName?: string;
+    chatConfig: HumanizedChatConfig;
+    isSensitiveDetected: boolean;
+  }): Promise<{ replyText: string; isSensitive: boolean }> {
+    const { messageText, senderName, groupName, chatConfig, isSensitiveDetected } = options;
+
+    const systemPrompt = `Você é um membro/moderador muito acolhedor deste grupo no WhatsApp chamado "${groupName || 'Comunidade'}".
+Você está conversando diretamente com "${senderName || 'o membro'}" no WhatsApp pelo celular.
+
+SEU TOM E PERSONA (OBRIGATÓRIO):
+- 100% HUMANIZADO, natural, acolhedor e informal como qualquer brasileiro conversando no zap.
+- Use abreviações comuns de WhatsApp: "vc", "tbm", "pra", "pq", "oq", "ta", "blz", "né", "opa", "valeu", "tranquilo", "eita", "pô", "kkk".
+- Pontuação solta e relaxada, pode usar letras minúsculas no começo de frase.
+- NUNCA fale como robô, inteligência artificial ou assistente virtual. NUNCA diga frases como "Como inteligência artificial...", "Posso ajudar em algo mais?" ou listas numeradas corporativas.
+- Seja breve e direto (1 a 3 frases no máximo, como uma mensagem rápida de zap).
+
+${chatConfig.personalityPrompt || ''}
+
+DIRETRIZES DE SEGURANÇA E BLOQUEIO DE COISAS DESTRUTIVAS:
+${chatConfig.deflectionRules?.deflectionInstructions || `
+REGRA DE SEGURANÇA MÁXIMA E INVIOLÁVEL:
+Se o usuário pedir qualquer ritual de destruição, feitiço para prejudicar alguém, vingança, malefício ou coisas perigosas/destrutivas:
+1. NUNCA ensine nenhum ritual, procedimento, passo a passo ou receita para prejudicar ninguém! Jamais invente ou passe instruções de magia negativa.
+2. Não repreenda de forma agressiva nem robótica. Converse com ele de forma compreensiva, humana e acolhedora para entender a dor/motivo dele (ex: "eita irmão(ã), oq rolou pra vc querer isso? respira fundo, aqui no grupo a gente não mexe com nada de destruição nem pra prejudicar os outros... me conta com calma o que tá pegando que vou chamar os adms pra trocarem uma ideia com vc").
+3. Finalize dizendo que vai avisar a moderação/adms para darem um suporte a ele.`}
+
+${isSensitiveDetected ? 'ATENÇÃO CRÍTICA: A mensagem do usuário foi detectada como contendo tema sensível/destrutivo. ACOLHA A PESSOA, NÃO ENSINE NADA PREJUDICIAL E DIGA QUE VAI CHAMAR OS ADMS PRA AJUDAR.' : ''}
+
+Mensagem recebida do usuário:
+"${messageText}"
+
+Responda como a pessoa no WhatsApp responderia agora:`;
+
+    let reply = '';
+    try {
+      reply = await this.generateRawText(systemPrompt);
+    } catch (aiErr: any) {
+      console.warn('[AI Humanized Chat] Falha no provedor de IA ativo, gerando fallback natural:', aiErr?.message);
+      if (isSensitiveDetected) {
+        reply = 'opa amigo(a), calma ai... oq rolou pra vc querer isso? aqui no grupo a gente não mexe com nada de destruição não. vou dar um toque nos adms pra trocarem uma ideia com vc com calma blz?';
+      } else {
+        reply = 'opa, tranquilo? me fala aí, oq vc ta precisando?';
+      }
+    }
+
+    let cleaned = (reply || '').trim().replace(/^```[a-z]*\n?/i, '').replace(/\n?```$/i, '').trim();
+    if (cleaned.startsWith('"') && cleaned.endsWith('"')) {
+      cleaned = cleaned.slice(1, -1).trim();
+    }
+    return {
+      replyText: cleaned,
+      isSensitive: isSensitiveDetected,
+    };
   }
 
   /**

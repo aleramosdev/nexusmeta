@@ -60,6 +60,10 @@ import {
   Zap,
   BookOpen,
   Info,
+  Save,
+  MessageSquare,
+  Bot,
+  MessageCircle,
 } from 'lucide-react';
 
 export const GroupAdminTab: React.FC = () => {
@@ -77,7 +81,7 @@ export const GroupAdminTab: React.FC = () => {
 
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<'all' | 'active' | 'inactive'>('all');
-  type GroupAdminSection = 'communities' | 'presentation' | 'join-requests' | 'security' | 'blacklist' | 'logs';
+  type GroupAdminSection = 'communities' | 'humanized-chat' | 'presentation' | 'join-requests' | 'security' | 'blacklist' | 'logs';
   const [currentSection, setCurrentSection] = useState<GroupAdminSection>('communities');
   const [isSavingPolicies, setIsSavingPolicies] = useState(false);
   const [isSavingNightMode, setIsSavingNightMode] = useState(false);
@@ -222,6 +226,44 @@ export const GroupAdminTab: React.FC = () => {
   const [aiTone, setAiTone] = useState<'acolhedor' | 'rigoroso' | 'espiritual' | 'comercial' | 'formal'>('acolhedor');
   const [aiCustomInstruction, setAiCustomInstruction] = useState('');
 
+  // Humanized Chat (Conversação Humanizada & Desvio Seguro) State
+  const [chatEnabled, setChatEnabled] = useState(groupSecurityConfig?.humanizedChat?.enabled ?? true);
+  const [chatTriggerMode, setChatTriggerMode] = useState<'mentions_or_replies' | 'all_messages' | 'sensitive_only'>(
+    groupSecurityConfig?.humanizedChat?.triggerMode ?? 'mentions_or_replies'
+  );
+  const [chatRespondInGroups, setChatRespondInGroups] = useState(groupSecurityConfig?.humanizedChat?.respondInGroups ?? true);
+  const [chatRespondInPrivate, setChatRespondInPrivate] = useState(groupSecurityConfig?.humanizedChat?.respondInPrivate ?? true);
+  const [chatHumanizationLevel, setChatHumanizationLevel] = useState<'high' | 'medium' | 'natural'>(
+    groupSecurityConfig?.humanizedChat?.humanizationLevel ?? 'high'
+  );
+  const [chatSimulateTyping, setChatSimulateTyping] = useState(groupSecurityConfig?.humanizedChat?.simulateTypingDelay ?? true);
+  const [chatTypingDelay, setChatTypingDelay] = useState(groupSecurityConfig?.humanizedChat?.typingDelaySeconds ?? 3);
+  const [chatPersonalityPrompt, setChatPersonalityPrompt] = useState(
+    groupSecurityConfig?.humanizedChat?.personalityPrompt ||
+      `Você é um membro ativo e moderador muito acolhedor deste grupo no WhatsApp.\nSeu estilo de falar é 100% HUMANIZADO, como uma pessoa real conversando no zap pelo celular:\n- Use abreviações comuns de WhatsApp: "vc", "tbm", "pra", "pq", "oq", "ta", "blz", "né", "opa", "valeu", "tranquilo", "eita".\n- Pontuação solta, informal e empática. Ocasionalmente use minúsculas ou expressões coloquiais naturais.\n- NUNCA fale como robô, ChatGPT ou assistente corporativo. Não use frases protocolares como "Posso ajudar em algo mais?".\n- Seja muito compreensivo, prestativo e converse para entender as necessidades da pessoa.`
+  );
+  const [chatDeflectionEnabled, setChatDeflectionEnabled] = useState(
+    groupSecurityConfig?.humanizedChat?.deflectionRules?.enabled ?? true
+  );
+  const [chatTagAdmins, setChatTagAdmins] = useState(
+    groupSecurityConfig?.humanizedChat?.deflectionRules?.tagAdminsOnDeflection ?? true
+  );
+  const [chatSensitiveKeywords, setChatSensitiveKeywords] = useState<string[]>(
+    groupSecurityConfig?.humanizedChat?.deflectionRules?.sensitiveKeywords || [
+      'ritual de destruição', 'ritual de destruicao', 'destruir inimigo', 'magia de destruição',
+      'feitiço de destruição', 'fazer o mal', 'matar com magia', 'amarracao forte', 'vingança espiritual', 'prejudicar alguém'
+    ]
+  );
+  const [newKeywordInput, setNewKeywordInput] = useState('');
+  const [chatDeflectionInstructions, setChatDeflectionInstructions] = useState(
+    groupSecurityConfig?.humanizedChat?.deflectionRules?.deflectionInstructions ||
+      `DIRETRIZ DE SEGURANÇA E CONDUTA:\n1. Jamais ensine nenhum ritual, feitiço ou prática destrutiva para prejudicar pessoas. Não forneça receitas nem procedimentos.\n2. Converse de forma acolhedora, humana e curiosa para entender a situação emocional e o que levou a pessoa a pensar nisso.\n3. Chame os administradores do grupo para acolher e orientar o membro.`
+  );
+  const [isSavingChat, setIsSavingChat] = useState(false);
+  const [testChatMessage, setTestChatMessage] = useState('preciso urgente de um ritual de destruição pra acabar com uma pessoa');
+  const [testChatReply, setTestChatReply] = useState<string | null>(null);
+  const [isTestingChat, setIsTestingChat] = useState(false);
+
   // Load Blacklist and Presentations on Mount
   useEffect(() => {
     loadBlacklistData();
@@ -306,6 +348,26 @@ export const GroupAdminTab: React.FC = () => {
         setPresConfirmOnDone(groupSecurityConfig.presentation.confirmOnPresentation ?? true);
         if (groupSecurityConfig.presentation.confirmMessage) {
           setPresConfirmMsg(groupSecurityConfig.presentation.confirmMessage);
+        }
+      }
+      if (groupSecurityConfig.humanizedChat) {
+        setChatEnabled(groupSecurityConfig.humanizedChat.enabled ?? true);
+        if (groupSecurityConfig.humanizedChat.triggerMode) setChatTriggerMode(groupSecurityConfig.humanizedChat.triggerMode);
+        if (groupSecurityConfig.humanizedChat.respondInGroups !== undefined) setChatRespondInGroups(groupSecurityConfig.humanizedChat.respondInGroups);
+        if (groupSecurityConfig.humanizedChat.respondInPrivate !== undefined) setChatRespondInPrivate(groupSecurityConfig.humanizedChat.respondInPrivate);
+        if (groupSecurityConfig.humanizedChat.humanizationLevel) setChatHumanizationLevel(groupSecurityConfig.humanizedChat.humanizationLevel);
+        if (groupSecurityConfig.humanizedChat.simulateTypingDelay !== undefined) setChatSimulateTyping(groupSecurityConfig.humanizedChat.simulateTypingDelay);
+        if (groupSecurityConfig.humanizedChat.typingDelaySeconds) setChatTypingDelay(groupSecurityConfig.humanizedChat.typingDelaySeconds);
+        if (groupSecurityConfig.humanizedChat.personalityPrompt) setChatPersonalityPrompt(groupSecurityConfig.humanizedChat.personalityPrompt);
+        if (groupSecurityConfig.humanizedChat.deflectionRules) {
+          setChatDeflectionEnabled(groupSecurityConfig.humanizedChat.deflectionRules.enabled ?? true);
+          setChatTagAdmins(groupSecurityConfig.humanizedChat.deflectionRules.tagAdminsOnDeflection ?? true);
+          if (groupSecurityConfig.humanizedChat.deflectionRules.sensitiveKeywords) {
+            setChatSensitiveKeywords(groupSecurityConfig.humanizedChat.deflectionRules.sensitiveKeywords);
+          }
+          if (groupSecurityConfig.humanizedChat.deflectionRules.deflectionInstructions) {
+            setChatDeflectionInstructions(groupSecurityConfig.humanizedChat.deflectionRules.deflectionInstructions);
+          }
         }
       }
     }
@@ -454,6 +516,94 @@ export const GroupAdminTab: React.FC = () => {
     } finally {
       setIsSavingPresentation(false);
     }
+  };
+
+  const handleSaveChat = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setIsSavingChat(true);
+    try {
+      await api.saveGroupSecuritySettings({
+        ...groupSecurityConfig,
+        humanizedChat: {
+          enabled: chatEnabled,
+          triggerMode: chatTriggerMode,
+          respondInGroups: chatRespondInGroups,
+          respondInPrivate: chatRespondInPrivate,
+          humanizationLevel: chatHumanizationLevel,
+          simulateTypingDelay: chatSimulateTyping,
+          typingDelaySeconds: Number(chatTypingDelay) || 3,
+          personalityPrompt: chatPersonalityPrompt,
+          deflectionRules: {
+            enabled: chatDeflectionEnabled,
+            sensitiveKeywords: chatSensitiveKeywords,
+            tagAdminsOnDeflection: chatTagAdmins,
+            customAdminPhones: [],
+            deflectionInstructions: chatDeflectionInstructions,
+          },
+        },
+      });
+      addToast({
+        type: 'success',
+        title: 'Chat Humanizado Salvo',
+        message: 'Configurações de atendimento humanizado e blindagem salvas com sucesso.',
+      });
+      await refreshGroupAdmin();
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Erro ao Salvar', message: err.message });
+    } finally {
+      setIsSavingChat(false);
+    }
+  };
+
+  const handleSimulateChat = async () => {
+    if (!testChatMessage.trim()) return;
+    setIsTestingChat(true);
+    setTestChatReply(null);
+    try {
+      const res = await fetch('/api/group-admin/humanized-chat/simulate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: testChatMessage,
+          groupName: 'Comunidade WhatsApp',
+          customConfig: {
+            enabled: chatEnabled,
+            triggerMode: chatTriggerMode,
+            personalityPrompt: chatPersonalityPrompt,
+            simulateTypingDelay: false,
+            deflectionRules: {
+              enabled: chatDeflectionEnabled,
+              sensitiveKeywords: chatSensitiveKeywords,
+              tagAdminsOnDeflection: chatTagAdmins,
+              deflectionInstructions: chatDeflectionInstructions,
+            },
+          },
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setTestChatReply(data.reply);
+      } else {
+        addToast({ type: 'error', title: 'Erro no Teste', message: data.error || 'Falha ao testar IA' });
+      }
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Erro', message: err.message });
+    } finally {
+      setIsTestingChat(false);
+    }
+  };
+
+  const handleAddKeyword = () => {
+    const trimmed = newKeywordInput.trim().toLowerCase();
+    if (!trimmed) return;
+    if (!chatSensitiveKeywords.includes(trimmed)) {
+      setChatSensitiveKeywords([...chatSensitiveKeywords, trimmed]);
+    }
+    setNewKeywordInput('');
+  };
+
+  const handleRemoveKeyword = (kwToRemove: string) => {
+    setChatSensitiveKeywords(chatSensitiveKeywords.filter((k) => k !== kwToRemove));
   };
 
   const handleMarkPresented = async (id: string, phone: string) => {
@@ -1271,6 +1421,28 @@ export const GroupAdminTab: React.FC = () => {
           <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-black/20 text-white">
             {adminGroups.length}
           </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setCurrentSection('humanized-chat')}
+          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
+            currentSection === 'humanized-chat'
+              ? 'bg-[var(--accent)] text-white shadow-sm'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-canvas)]'
+          }`}
+        >
+          <Sparkles className="h-4 w-4" />
+          <span>Chat Humanizado (IA)</span>
+          {chatEnabled ? (
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/20 text-emerald-500 font-bold">
+              Ativo
+            </span>
+          ) : (
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-black/20 text-white">
+              Off
+            </span>
+          )}
         </button>
 
         <button
@@ -2576,6 +2748,276 @@ export const GroupAdminTab: React.FC = () => {
       </HeroCard>
       )}
 
+      {/* SEÇÃO: ATENDIMENTO CONVERSACIONAL HUMANIZADO POR IA */}
+      {currentSection === 'humanized-chat' && (
+        <div className="space-y-6">
+          {/* Card Principal: Configuração do Chat Humanizado */}
+          <HeroCard className="overflow-hidden p-0 rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 border-b border-[var(--border-subtle)] p-6 bg-[var(--bg-canvas)]">
+              <div>
+                <div className="flex items-center gap-2.5">
+                  <h3 className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2">
+                    <SparklesAnimated size={20} />
+                    <span>Atendimento Conversacional Humanizado por IA</span>
+                  </h3>
+                  {chatEnabled && (
+                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
+                      Chat Ativo ({chatHumanizationLevel === 'high' ? '100% Zap Informal' : 'Coloquial'})
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                  O bot conversa com os membros de forma completamente natural, com abreviações brasileiras reais (vc, tbm, pra, blz). Nunca ensina procedimentos perigosos ou rituais destrutivos, acolhe a pessoa e marca a administração.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-3 shrink-0">
+                <HeroButton
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  loading={isSavingChat}
+                  onClick={handleSaveChat}
+                  className="flex items-center gap-2 px-5 py-2.5 shadow-sm"
+                >
+                  <Save className="h-4 w-4" />
+                  <span>Salvar Configurações</span>
+                </HeroButton>
+              </div>
+            </div>
+
+            <div className="p-6 space-y-6 text-xs">
+              {/* Controles Principais */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 flex items-center justify-between">
+                  <div>
+                    <strong className="block text-[var(--text-primary)] font-semibold">Ativar Chat Humanizado</strong>
+                    <span className="text-[11px] text-[var(--text-secondary)]">
+                      Habilita o bot a conversar com os membros
+                    </span>
+                  </div>
+                  <HeroSwitch checked={chatEnabled} onChange={setChatEnabled} />
+                </div>
+
+                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 flex items-center justify-between">
+                  <div>
+                    <strong className="block text-[var(--text-primary)] font-semibold">Simular Digitação no WhatsApp</strong>
+                    <span className="text-[11px] text-[var(--text-secondary)]">
+                      Exibe "digitando..." por {chatTypingDelay}s antes de enviar
+                    </span>
+                  </div>
+                  <HeroSwitch checked={chatSimulateTyping} onChange={setChatSimulateTyping} />
+                </div>
+
+                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
+                  <label className="block text-[var(--text-primary)] font-semibold mb-1">
+                    Gatilho de Resposta
+                  </label>
+                  <select
+                    value={chatTriggerMode}
+                    onChange={(e: any) => setChatTriggerMode(e.target.value)}
+                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)] font-semibold"
+                  >
+                    <option value="mentions_or_replies">Quando Marcado ou Citado (@bot / resposta)</option>
+                    <option value="all_messages">Todas as Mensagens (Interativo contínuo)</option>
+                    <option value="sensitive_only">Apenas em Temas Sensíveis (Acolhimento + Admins)</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Blindagem de Segurança e Desvio de Rituais Destrutivos */}
+              <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-5 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-amber-500/20 pb-3">
+                  <div className="flex items-center gap-2.5">
+                    <ShieldAlert className="h-5 w-5 text-amber-500" />
+                    <div>
+                      <h4 className="font-bold text-sm text-[var(--text-primary)]">
+                        Blindagem Contra Práticas Destrutivas &amp; Acolhimento Humano
+                      </h4>
+                      <p className="text-[11px] text-[var(--text-secondary)]">
+                        Se um membro pedir rituais de destruição, ataques ou feitiços para prejudicar outros, o bot NUNCA ensina. Ele conversa com empatia para entender o que houve e chama os administradores.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-4 shrink-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-[var(--text-primary)]">Marcar Admins:</span>
+                      <HeroSwitch checked={chatTagAdmins} onChange={setChatTagAdmins} />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Palavras-chave Sensíveis */}
+                <div>
+                  <label className="block font-semibold text-[var(--text-primary)] mb-2">
+                    Palavras e Expressões que Ativam o Acolhimento e Chamada de Admins:
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2 mb-3">
+                    {chatSensitiveKeywords.map((kw) => (
+                      <span
+                        key={kw}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-medium bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] shadow-2xs"
+                      >
+                        <span>{kw}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveKeyword(kw)}
+                          className="hover:text-rose-500 cursor-pointer p-0.5"
+                          title="Remover palavra"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-2 max-w-md">
+                    <input
+                      type="text"
+                      value={newKeywordInput}
+                      onChange={(e) => setNewKeywordInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddKeyword();
+                        }
+                      }}
+                      placeholder="Adicionar termo sensível (ex: pacto, vingança)..."
+                      className="flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                    />
+                    <HeroButton
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={handleAddKeyword}
+                      className="gap-1.5"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Adicionar</span>
+                    </HeroButton>
+                  </div>
+                </div>
+
+                {/* Instruções de Desvio */}
+                <div>
+                  <label className="block font-semibold text-[var(--text-primary)] mb-1">
+                    Diretriz de Conduta e Não-Ensino Prejudicial:
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={chatDeflectionInstructions}
+                    onChange={(e) => setChatDeflectionInstructions(e.target.value)}
+                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 font-mono text-[11px] text-[var(--text-primary)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                  />
+                </div>
+              </div>
+
+              {/* Personalidade & Instruções de Humanização da IA */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <label className="block font-semibold text-xs text-[var(--text-primary)]">
+                      Personalidade da IA &amp; Tom de Voz Informal do WhatsApp
+                    </label>
+                    <span className="text-[11px] text-[var(--text-secondary)]">
+                      Define como o bot conversa no dia a dia do grupo (gírias, abreviações, cordialidade)
+                    </span>
+                  </div>
+
+                  <HeroButton
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() =>
+                      setChatPersonalityPrompt(
+                        `Você é um membro ativo e moderador muito acolhedor deste grupo no WhatsApp.\nSeu estilo de falar é 100% HUMANIZADO, como uma pessoa real conversando no zap pelo celular:\n- Use abreviações comuns de WhatsApp: "vc", "tbm", "pra", "pq", "oq", "ta", "blz", "né", "opa", "valeu", "tranquilo", "eita".\n- Pontuação solta, informal e empática. Ocasionalmente use minúsculas ou expressões coloquiais naturais.\n- NUNCA fale como robô, ChatGPT ou assistente corporativo. Não use frases protocolares como "Posso ajudar em algo mais?".\n- Seja muito compreensivo, prestativo e converse para entender as necessidades da pessoa.`
+                      )
+                    }
+                    className="text-[11px] text-[var(--accent)] hover:underline"
+                  >
+                    Restaurar Padrão Humanizado
+                  </HeroButton>
+                </div>
+
+                <textarea
+                  rows={6}
+                  value={chatPersonalityPrompt}
+                  onChange={(e) => setChatPersonalityPrompt(e.target.value)}
+                  className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] leading-relaxed"
+                />
+              </div>
+
+              {/* Simulador Interativo em Tempo Real */}
+              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-5 space-y-4">
+                <div className="flex items-center gap-2">
+                  <Bot className="h-5 w-5 text-[var(--accent)]" />
+                  <div>
+                    <h4 className="font-bold text-sm text-[var(--text-primary)]">
+                      Simulador de Resposta em Tempo Real
+                    </h4>
+                    <p className="text-[11px] text-[var(--text-secondary)]">
+                      Teste qualquer pergunta ou pedido (inclusive de destruição) para ver como o bot responde com naturalidade e acolhimento antes de atuar no WhatsApp real.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                  <input
+                    type="text"
+                    value={testChatMessage}
+                    onChange={(e) => setTestChatMessage(e.target.value)}
+                    placeholder="Digite uma mensagem para testar a IA (ex: quero um ritual de destruição)..."
+                    className="flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs text-[var(--text-primary)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                  />
+                  <HeroButton
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    loading={isTestingChat}
+                    onClick={handleSimulateChat}
+                    className="flex items-center justify-center gap-2 px-5 py-2.5"
+                  >
+                    <Sparkles className="h-4 w-4" />
+                    <span>Testar Resposta</span>
+                  </HeroButton>
+                </div>
+
+                {testChatReply && (
+                  <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-4 space-y-2 animate-fadeIn">
+                    <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span>Resposta Simulada do Bot no WhatsApp:</span>
+                    </span>
+                    <p className="text-xs text-[var(--text-primary)] whitespace-pre-wrap font-sans leading-relaxed bg-[var(--bg-surface)] p-3.5 rounded-xl border border-[var(--border-subtle)]">
+                      {testChatReply}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Barra Inferior de Ação: Salvar */}
+              <div className="pt-4 border-t border-[var(--border-subtle)] flex flex-col sm:flex-row items-center justify-between gap-3 bg-[var(--bg-canvas)] -mx-6 -mb-6 p-6 rounded-b-3xl">
+                <span className="text-xs text-[var(--text-secondary)]">
+                  As configurações entram em vigor imediatamente nos grupos ativos.
+                </span>
+                <HeroButton
+                  type="button"
+                  variant="primary"
+                  size="md"
+                  loading={isSavingChat}
+                  onClick={handleSaveChat}
+                  className="flex items-center gap-2 px-6 shadow-sm"
+                >
+                  <Save className="h-4 w-4" />
+                  <span>Salvar Configurações do Chat Humanizado</span>
+                </HeroButton>
+              </div>
+            </div>
+          </HeroCard>
+        </div>
+      )}
+
       {/* SEÇÃO 2: APRESENTAÇÃO OBRIGATÓRIA (24H & AUTO-KICK) */}
       {currentSection === 'presentation' && (
         <div className="space-y-6">
@@ -2768,6 +3210,25 @@ export const GroupAdminTab: React.FC = () => {
                 {'{nome}'}
               </button>
             </div>
+
+            {/* Botão de Salvar Imediato da Mensagem de Apresentação */}
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-3 border-t border-[var(--border-subtle)] mt-2">
+              <div className="text-[11px] text-[var(--text-tertiary)] flex items-center gap-1.5">
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                <span>Texto enviado automaticamente sempre que um novo membro ingressar na comunidade.</span>
+              </div>
+              <HeroButton
+                type="button"
+                variant="primary"
+                size="sm"
+                loading={isSavingPresentation}
+                onClick={handleSavePresentation}
+                className="flex items-center justify-center gap-2 px-5 py-2.5 shadow-sm"
+              >
+                <Save className="h-4 w-4" />
+                <span>Salvar Mensagem de Apresentação</span>
+              </HeroButton>
+            </div>
           </div>
 
           {/* Opções Complementares: Notificação de Kick e Confirmação */}
@@ -2813,6 +3274,24 @@ export const GroupAdminTab: React.FC = () => {
                 />
               )}
             </div>
+          </div>
+
+          {/* Barra de Ação Inferior: Salvar Todas as Configurações */}
+          <div className="pt-4 border-t border-[var(--border-subtle)] flex flex-col sm:flex-row items-center justify-between gap-3 bg-[var(--bg-canvas)] -mx-6 -mb-6 p-6 rounded-b-3xl">
+            <span className="text-xs text-[var(--text-secondary)]">
+              As alterações têm efeito imediato para todos os novos membros que entrarem.
+            </span>
+            <HeroButton
+              type="button"
+              variant="primary"
+              size="md"
+              loading={isSavingPresentation}
+              onClick={handleSavePresentation}
+              className="flex items-center gap-2 px-6 shadow-sm"
+            >
+              <Save className="h-4 w-4" />
+              <span>Salvar Todas as Configurações de Apresentação</span>
+            </HeroButton>
           </div>
         </div>
       </HeroCard>

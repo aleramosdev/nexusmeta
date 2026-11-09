@@ -3,7 +3,7 @@ import cors from 'cors';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { storage } from './services/storage.js';
+import { storage, DEFAULT_GROUP_SECURITY_CONFIG } from './services/storage.js';
 import { AI_PROVIDERS } from './services/ai/providers.js';
 import { aiAnalyzer } from './services/ai/analyzer.js';
 import { whatsapp } from './services/whatsapp.js';
@@ -1475,6 +1475,76 @@ RETORNE APENAS O TEXTO FINAL DA MENSAGEM DO WHATSAPP, PRONTO PARA COPIAR E COLAR
       res.json({
         success: true,
         generatedText,
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  // --- Atendimento Conversacional Humanizado por IA (com Desvio Seguro e Chamada de Admins) ---
+  app.get('/api/group-admin/humanized-chat', (req, res) => {
+    try {
+      const cfg = storage.getGroupSecurityConfig();
+      const chatCfg = cfg.humanizedChat || DEFAULT_GROUP_SECURITY_CONFIG.humanizedChat;
+      res.json({ success: true, config: chatCfg });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/group-admin/humanized-chat', (req, res) => {
+    try {
+      const current = storage.getGroupSecurityConfig();
+      const updated = {
+        ...current,
+        humanizedChat: {
+          ...(current.humanizedChat || DEFAULT_GROUP_SECURITY_CONFIG.humanizedChat),
+          ...req.body,
+        },
+      };
+      storage.saveGroupSecurityConfig(updated);
+      res.json({ success: true, message: 'Configurações de atendimento humanizado salvas com sucesso.', config: updated.humanizedChat });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/group-admin/humanized-chat/simulate', async (req, res) => {
+    try {
+      const { message, groupName, customConfig } = req.body;
+      if (!message) {
+        return res.status(400).json({ success: false, error: 'Mensagem de teste obrigatória.' });
+      }
+      const current = storage.getGroupSecurityConfig();
+      const activeChatCfg = customConfig || current.humanizedChat || DEFAULT_GROUP_SECURITY_CONFIG.humanizedChat;
+
+      const sensitiveKeywords = activeChatCfg.deflectionRules?.sensitiveKeywords || [
+        'ritual de destruição', 'ritual de destruicao', 'destruir inimigo', 'magia de destruição',
+        'feitiço de destruição', 'fazer o mal', 'matar com magia', 'amarracao forte', 'vingança espiritual'
+      ];
+      const hasSensitiveKeyword = sensitiveKeywords.some((kw: string) => message.toLowerCase().includes(kw.toLowerCase().trim()));
+
+      const result = await aiAnalyzer.generateHumanizedReply({
+        messageText: message,
+        senderName: 'Membro Teste',
+        senderPhone: '5511999998888',
+        groupName: groupName || 'Comunidade WhatsApp',
+        chatConfig: activeChatCfg,
+        isSensitiveDetected: hasSensitiveKeyword,
+      });
+
+      let simulatedMentions: string[] = [];
+      let finalReply = result.replyText;
+      if (hasSensitiveKeyword && activeChatCfg.deflectionRules?.tagAdminsOnDeflection) {
+        simulatedMentions = ['@admin_moderador', '@admin_criador'];
+        finalReply += `\n\n📌 Marcando a moderação pra te dar uma força: ${simulatedMentions.join(' ')}`;
+      }
+
+      res.json({
+        success: true,
+        reply: finalReply,
+        isSensitive: hasSensitiveKeyword,
+        simulatedMentions,
       });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });

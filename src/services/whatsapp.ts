@@ -11,13 +11,14 @@ import makeWASocket, {
   Browsers,
   downloadMediaMessage,
 } from '@whiskeysockets/baileys';
-import type { WhatsAppGroupInfo, WhatsAppGroupTarget } from '../types/index.js';
+import type { WhatsAppGroupInfo, WhatsAppGroupTarget, HumanizedChatConfig } from '../types/index.js';
 import { storage } from './storage.js';
 import { ProxyManagerService } from './proxyManager.js';
 import { AlertNotificationService } from './alertNotification.js';
 import { VisionInspectorService } from './ai/visionInspector.js';
 import { LinkSecurityInspector } from './ai/linkInspector.js';
 import { BlacklistManager } from './blacklistManager.js';
+import { aiAnalyzer } from './ai/analyzer.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -969,7 +970,40 @@ export class WhatsAppService {
       for (const m of upsert.messages || []) {
         if (!m.message) continue;
         const groupId = m.key.remoteJid;
-        if (!groupId || !groupId.endsWith('@g.us')) continue;
+        if (!groupId) continue;
+
+        // Se for mensagem privada direta com o bot (DM)
+        if (groupId.endsWith('@s.whatsapp.net')) {
+          const chatCfg = secConfig.humanizedChat;
+          if (chatCfg?.enabled && chatCfg?.respondInPrivate && !m.key.fromMe) {
+            const rawText = m.message.conversation || m.message.extendedTextMessage?.text || '';
+            const text = rawText.trim();
+            if (text) {
+              const sender = groupId;
+              const senderPhone = sender.split('@')[0].replace(/\D/g, '');
+              const now = Date.now();
+              const lastReply = this.lastAiChatReplyTime.get(sender) || 0;
+              if (now - lastReply > 3000) {
+                this.lastAiChatReplyTime.set(sender, now);
+                this.processHumanizedChatReply(
+                  groupId,
+                  'Mensagem Privada',
+                  sender,
+                  senderPhone,
+                  text,
+                  { id: groupId, name: 'Conversa Privada', isOwner: false, isAdmin: false } as any,
+                  chatCfg,
+                  false
+                ).catch((dmErr) => {
+                  console.warn('[Humanized Chat DM] Falha ao responder conversa privada:', dmErr?.message);
+                });
+              }
+            }
+          }
+          continue;
+        }
+
+        if (!groupId.endsWith('@g.us')) continue;
 
         const targets = storage.getTargets();
         const target = targets.find((t) => t.id === groupId);
@@ -1687,9 +1721,148 @@ export class WhatsAppService {
             }
           }
         }
+
+        // ---------------------------------------------------------
+        // 5. ATENDIMENTO CONVERSACIONAL HUMANIZADO POR IA (COM DESVIO SEGURO E CHAMADA DE ADMS)
+        // ---------------------------------------------------------
+        const chatCfg = secConfig.humanizedChat;
+        if (chatCfg?.enabled && !isFromMe) {
+          const contextInfo = m.message.extendedTextMessage?.contextInfo;
+          const mentionedJids: string[] = contextInfo?.mentionedJid || [];
+          const quotedParticipant: string = contextInfo?.participant || '';
+
+          const isBotMentioned =
+            (myJid && mentionedJids.includes(myJid)) ||
+            (myLidJid && mentionedJids.includes(myLidJid)) ||
+            (myPhone && (text.includes(myPhone) || text.includes(`@${myPhone}`)));
+
+          const isReplyingToBot =
+            (myJid && quotedParticipant === myJid) ||
+            (myLidJid && quotedParticipant === myLidJid) ||
+            (myPhone && quotedParticipant.includes(myPhone));
+
+          const textLower = text.toLowerCase();
+          const sensitiveKeywords = chatCfg.deflectionRules?.sensitiveKeywords || [
+            'ritual de destruição', 'ritual de destruicao', 'destruir inimigo', 'magia de destruição',
+            'feitiço de destruição', 'fazer o mal', 'matar com magia', 'amarracao forte', 'vingança espiritual'
+          ];
+          const hasSensitiveKeyword = sensitiveKeywords.some((kw) => textLower.includes(kw.toLowerCase().trim()));
+
+          let shouldRespond = false;
+          if (hasSensitiveKeyword) {
+            shouldRespond = true;
+          } else if (chatCfg.triggerMode === 'mentions_or_replies') {
+            shouldRespond = isBotMentioned || isReplyingToBot;
+          } else if (chatCfg.triggerMode === 'all_messages') {
+            shouldRespond = true;
+          }
+
+          if (shouldRespond) {
+            const now = Date.now();
+            const lastReply = this.lastAiChatReplyTime.get(groupId) || 0;
+            // Limite de segurança de no máximo 1 resposta a cada 4 segundos por grupo
+            if (now - lastReply > 4000) {
+              this.lastAiChatReplyTime.set(groupId, now);
+              this.processHumanizedChatReply(
+                groupId,
+                groupName,
+                sender,
+                senderPhone,
+                text,
+                target,
+                chatCfg,
+                hasSensitiveKeyword
+              ).catch((chatErr) => {
+                console.warn('[Humanized Chat] Falha ao processar resposta humanizada:', chatErr?.message);
+              });
+            }
+          }
+        }
       }
     } catch (err: any) {
       console.error('[WhatsApp] Erro no listener handleMessagesUpsert:', err);
+    }
+  }
+
+  // --- Atendimento Conversacional Humanizado por IA (com Desvio Seguro e Chamada de Admins) ---
+  private lastAiChatReplyTime = new Map<string, number>();
+
+  public async processHumanizedChatReply(
+    groupId: string,
+    groupName: string,
+    senderJid: string,
+    senderPhone: string,
+    incomingText: string,
+    target: WhatsAppGroupTarget,
+    chatCfg: HumanizedChatConfig,
+    hasSensitiveKeyword: boolean
+  ): Promise<void> {
+    if (!this.sock) return;
+
+    try {
+      // 1. Simulação de digitação humana no WhatsApp ("digitando..." por alguns segundos)
+      if (chatCfg.simulateTypingDelay) {
+        const delaySeconds = Math.max(1, Math.min(8, chatCfg.typingDelaySeconds || 3));
+        try {
+          await this.sock.sendPresenceUpdate('composing', groupId);
+          await new Promise((resolve) => setTimeout(resolve, delaySeconds * 1000));
+          await this.sock.sendPresenceUpdate('paused', groupId);
+        } catch (presenceErr) {
+          // Não impede o envio
+        }
+      }
+
+      // 2. Geração da resposta humanizada via IA
+      const res = await aiAnalyzer.generateHumanizedReply({
+        messageText: incomingText,
+        senderName: senderPhone ? `+${senderPhone}` : 'Membro',
+        senderPhone,
+        groupName,
+        chatConfig: chatCfg,
+        isSensitiveDetected: hasSensitiveKeyword,
+      });
+
+      let finalReply = res.replyText;
+      let mentions: string[] = [];
+
+      // 3. Se for tema sensível (ex: ritual de destruição, pedido prejudicial) e a opção de marcar adms estiver ligada:
+      if (hasSensitiveKeyword && chatCfg.deflectionRules?.tagAdminsOnDeflection) {
+        const groupAdmins = (target.admins || []).map((a) => a.id).filter(Boolean);
+        const customAdmins = (chatCfg.deflectionRules.customAdminPhones || [])
+          .filter(Boolean)
+          .map((p) => (p.includes('@') ? p : `${p.replace(/\D/g, '')}@s.whatsapp.net`));
+
+        const targetAdminJids = customAdmins.length > 0 ? customAdmins : groupAdmins;
+        if (targetAdminJids.length > 0) {
+          mentions = targetAdminJids.slice(0, 3);
+          const adminMentionsStr = mentions.map((jid) => `@${jid.split('@')[0]}`).join(' ');
+          finalReply += `\n\n📌 Chamando a moderação pra te dar uma força: ${adminMentionsStr}`;
+        }
+      }
+
+      // 4. Envia mensagem de resposta no WhatsApp
+      await this.sock.sendMessage(groupId, {
+        text: finalReply,
+        mentions: mentions.length > 0 ? mentions : undefined,
+      });
+
+      // 5. Registra o evento de moderação nos logs
+      storage.addGroupSecurityEvent({
+        groupId,
+        groupName,
+        participantId: senderJid,
+        participantPhone: senderPhone,
+        action: 'humanized_chat_reply',
+        flag: hasSensitiveKeyword ? 'sensitive_deflection' : 'ai_conversation',
+        details: `Mensagem: "${incomingText.slice(0, 100)}" | Resposta: "${finalReply.slice(0, 100)}"`,
+        automatedActionTaken: hasSensitiveKeyword
+          ? 'Desvio seguro com acolhimento e chamada de admins'
+          : 'Resposta conversacional humanizada',
+      });
+
+      console.log(`[Humanized Chat] Resposta enviada com sucesso no grupo "${groupName}" para +${senderPhone}`);
+    } catch (err: any) {
+      console.error('[Humanized Chat] Erro ao processar resposta humanizada:', err?.message || err);
     }
   }
 

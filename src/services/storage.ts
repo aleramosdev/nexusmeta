@@ -22,7 +22,20 @@ import type {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const DATA_DIR = path.resolve(__dirname, '../../data');
+// Garante que no Railway os dados fiquem no volume persistente montado (/app/auth_info_baileys/data)
+// para que NUNCA sejam resetados em novos deploys e reinicializações de contêiner.
+function resolveDataDir(): string {
+  if (process.env.DATA_DIR) {
+    return path.resolve(process.env.DATA_DIR);
+  }
+  const railwayVolume = '/app/auth_info_baileys';
+  if (fs.existsSync(railwayVolume)) {
+    return path.join(railwayVolume, 'data');
+  }
+  return path.resolve(__dirname, '../../data');
+}
+
+const DATA_DIR = resolveDataDir();
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 const PROMOTIONS_FILE = path.join(DATA_DIR, 'promotions.json');
 const TARGETS_FILE = path.join(DATA_DIR, 'targets.json');
@@ -50,6 +63,45 @@ export const DEFAULT_GROUP_SECURITY_CONFIG: GroupSecurityConfig = {
     timeoutKickMessage: `⚠️ @{membro} o prazo de {prazo} horas para apresentação no grupo *{grupo}* expirou sem resposta. Conforme as regras da comunidade, você foi removido automaticamente pela administração.`,
     confirmOnPresentation: true,
     confirmMessage: `✅ Olá @{membro}, sua apresentação foi registrada com sucesso! Seja muito bem-vindo(a) ao grupo *{grupo}*! 🎉`,
+  },
+  humanizedChat: {
+    enabled: true,
+    triggerMode: 'mentions_or_replies',
+    respondInGroups: true,
+    respondInPrivate: true,
+    humanizationLevel: 'high',
+    simulateTypingDelay: true,
+    typingDelaySeconds: 3,
+    personalityPrompt: `Você é um membro ativo e moderador muito acolhedor deste grupo no WhatsApp.
+Seu estilo de falar é 100% HUMANIZADO, como uma pessoa real conversando no zap pelo celular:
+- Use abreviações comuns de WhatsApp: "vc", "tbm", "pra", "pq", "oq", "ta", "blz", "né", "opa", "valeu", "tranquilo", "eita".
+- Pontuação solta, informal e empática. Ocasionalmente use minúsculas ou expressões coloquiais naturais.
+- NUNCA fale como robô, ChatGPT ou assistente corporativo. Não use frases protocolares como "Posso ajudar em algo mais?".
+- Seja muito compreensivo, prestativo e converse para entender as necessidades da pessoa.`,
+    deflectionRules: {
+      enabled: true,
+      sensitiveKeywords: [
+        'ritual de destruição',
+        'ritual de destruicao',
+        'destruir inimigo',
+        'magia de destruição',
+        'feitiço de destruição',
+        'fazer o mal',
+        'matar com magia',
+        'magia negra para matar',
+        'amarracao forte',
+        'vingança espiritual',
+        'prejudicar alguém',
+        'fazer alguém se ferrar',
+        'pacto de destruição'
+      ],
+      tagAdminsOnDeflection: true,
+      customAdminPhones: [],
+      deflectionInstructions: `DIRETRIZ DE SEGURANÇA E CONDUTA:
+1. Jamais ensine nenhum ritual, feitiço ou prática destrutiva para prejudicar pessoas. Não forneça receitas nem procedimentos.
+2. Converse de forma acolhedora, humana e curiosa para entender a situação emocional e o que levou a pessoa a pensar nisso.
+3. Chame os administradores do grupo para acolher e orientar o membro.`
+    }
   },
   joinRequests: {
     enabled: true,
@@ -229,6 +281,22 @@ export class StorageService {
   private ensureDataDir(): void {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const seedDir = path.resolve(__dirname, '../../data');
+    if (path.resolve(DATA_DIR) !== path.resolve(seedDir) && fs.existsSync(seedDir)) {
+      try {
+        const files = fs.readdirSync(seedDir);
+        for (const file of files) {
+          const srcFile = path.join(seedDir, file);
+          const dstFile = path.join(DATA_DIR, file);
+          if (fs.statSync(srcFile).isFile() && !fs.existsSync(dstFile)) {
+            fs.copyFileSync(srcFile, dstFile);
+            console.log(`[Storage] Arquivo semente ${file} copiado para volume persistente.`);
+          }
+        }
+      } catch (copyErr) {
+        console.warn('[Storage] Aviso ao migrar sementes para volume persistente:', copyErr);
+      }
     }
   }
 

@@ -183,12 +183,31 @@ export interface PendingMemberPresentation {
   notes?: string;
 }
 
+export interface HumanizedChatConfig {
+  enabled: boolean;
+  triggerMode: 'mentions_or_replies' | 'all_messages' | 'sensitive_only';
+  respondInGroups: boolean;
+  respondInPrivate: boolean;
+  humanizationLevel: 'high' | 'medium' | 'natural';
+  simulateTypingDelay: boolean;
+  typingDelaySeconds: number;
+  personalityPrompt: string;
+  deflectionRules: {
+    enabled: boolean;
+    sensitiveKeywords: string[];
+    tagAdminsOnDeflection: boolean;
+    customAdminPhones: string[];
+    deflectionInstructions: string;
+  };
+}
+
 export interface GroupSecurityConfig {
   enabled?: boolean;
   mode?: 'recommended' | 'strict' | 'custom';
   suppressSyncNotifications?: boolean;
   activeGroupIds?: string[];
   presentation?: MemberPresentationConfig;
+  humanizedChat?: HumanizedChatConfig;
   joinRequests?: {
     enabled: boolean;
     autoReview: boolean;
