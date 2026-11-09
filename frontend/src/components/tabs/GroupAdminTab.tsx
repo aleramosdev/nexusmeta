@@ -264,11 +264,37 @@ export const GroupAdminTab: React.FC = () => {
   const [testChatReply, setTestChatReply] = useState<string | null>(null);
   const [isTestingChat, setIsTestingChat] = useState(false);
 
-  // Load Blacklist and Presentations on Mount
+  // Security Events Logs State
+  const [localEvents, setLocalEvents] = useState<GroupSecurityEvent[]>([]);
+  const [isLoadingEvents, setIsLoadingEvents] = useState(false);
+
+  const loadSecurityEvents = async () => {
+    setIsLoadingEvents(true);
+    try {
+      const res = await api.getGroupSecurityEvents();
+      if (res && res.success && Array.isArray(res.events)) {
+        setLocalEvents(res.events);
+      }
+    } catch (err: any) {
+      console.warn('Erro ao carregar logs:', err?.message);
+    } finally {
+      setIsLoadingEvents(false);
+    }
+  };
+
+  // Load Initial Data on Mount
   useEffect(() => {
     loadBlacklistData();
     loadPresentations();
+    loadSecurityEvents();
+    refreshGroupAdmin();
   }, []);
+
+  useEffect(() => {
+    if (currentSection === 'logs') {
+      loadSecurityEvents();
+    }
+  }, [currentSection]);
 
   const loadBlacklistData = async () => {
     setIsLoadingBlacklist(true);
@@ -380,7 +406,9 @@ export const GroupAdminTab: React.FC = () => {
 
   // Security Events Logs Filter
   const [eventSearch, setEventSearch] = useState('');
-  const [eventActionFilter, setEventActionFilter] = useState<'all' | 'join' | 'leave' | 'remove' | 'msg_deleted'>('all');
+  const [eventActionFilter, setEventActionFilter] = useState<
+    'all' | 'join' | 'leave' | 'remove' | 'msg_deleted' | 'chat' | 'presentation' | 'admin_commands'
+  >('all');
 
   const loadJoinRequests = async () => {
     setIsLoadingRequests(true);
@@ -560,34 +588,29 @@ export const GroupAdminTab: React.FC = () => {
     setIsTestingChat(true);
     setTestChatReply(null);
     try {
-      const res = await fetch('/api/group-admin/humanized-chat/simulate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: testChatMessage,
-          groupName: 'Comunidade WhatsApp',
-          customConfig: {
-            enabled: chatEnabled,
-            triggerMode: chatTriggerMode,
-            personalityPrompt: chatPersonalityPrompt,
-            simulateTypingDelay: false,
-            deflectionRules: {
-              enabled: chatDeflectionEnabled,
-              sensitiveKeywords: chatSensitiveKeywords,
-              tagAdminsOnDeflection: chatTagAdmins,
-              deflectionInstructions: chatDeflectionInstructions,
-            },
+      const data = await api.simulateHumanizedChat({
+        message: testChatMessage,
+        groupName: 'Comunidade WhatsApp',
+        customConfig: {
+          enabled: chatEnabled,
+          triggerMode: chatTriggerMode,
+          personalityPrompt: chatPersonalityPrompt,
+          simulateTypingDelay: false,
+          deflectionRules: {
+            enabled: chatDeflectionEnabled,
+            sensitiveKeywords: chatSensitiveKeywords,
+            tagAdminsOnDeflection: chatTagAdmins,
+            deflectionInstructions: chatDeflectionInstructions,
           },
-        }),
+        },
       });
-      const data = await res.json();
       if (data.success) {
         setTestChatReply(data.reply);
       } else {
-        addToast({ type: 'error', title: 'Erro no Teste', message: data.error || 'Falha ao testar IA' });
+        addToast({ type: 'error', title: 'Erro no Teste', message: (data as any).error || 'Falha ao testar IA' });
       }
     } catch (err: any) {
-      addToast({ type: 'error', title: 'Erro', message: err.message });
+      addToast({ type: 'error', title: 'Erro no Teste', message: err.message });
     } finally {
       setIsTestingChat(false);
     }
@@ -707,21 +730,49 @@ export const GroupAdminTab: React.FC = () => {
     });
   }, [presentations, presentationSearch, presentationFilter]);
 
+  const allEventsList = useMemo(() => {
+    return localEvents.length > 0
+      ? localEvents
+      : Array.isArray(securityEvents)
+      ? securityEvents
+      : [];
+  }, [localEvents, securityEvents]);
+
   const filteredEvents = useMemo(() => {
-    const list = Array.isArray(securityEvents) ? securityEvents : [];
-    return list.filter((evt) => {
+    return allEventsList.filter((evt) => {
+      if (!evt) return false;
+      const gName = (evt.groupName || '').toLowerCase();
+      const phone = (evt.participantPhone || evt.participantId || '').toLowerCase();
+      const details = (evt.details || '').toLowerCase();
+      const actionTaken = (evt.automatedActionTaken || '').toLowerCase();
+      const s = (eventSearch || '').toLowerCase().trim();
+
       const matchSearch =
-        !eventSearch ||
-        evt.groupName.toLowerCase().includes(eventSearch.toLowerCase()) ||
-        evt.participantPhone.includes(eventSearch) ||
-        evt.details.toLowerCase().includes(eventSearch.toLowerCase());
+        !s ||
+        gName.includes(s) ||
+        phone.includes(s) ||
+        details.includes(s) ||
+        actionTaken.includes(s);
+
       if (!matchSearch) return false;
 
-      if (eventActionFilter !== 'all' && evt.action !== eventActionFilter) return false;
+      if (eventActionFilter !== 'all') {
+        if (eventActionFilter === 'chat') {
+          if (evt.action !== 'humanized_chat_reply') return false;
+        } else if (eventActionFilter === 'presentation') {
+          if (!['presentation_welcome', 'presentation_done', 'presentation_kick'].includes(evt.action)) return false;
+        } else if (eventActionFilter === 'remove') {
+          if (!['remove', 'presentation_kick', 'request_rejected'].includes(evt.action)) return false;
+        } else if (eventActionFilter === 'admin_commands') {
+          if (!['group_closed', 'group_opened', 'link_revoked', 'warn'].includes(evt.action)) return false;
+        } else if (evt.action !== eventActionFilter) {
+          return false;
+        }
+      }
 
       return true;
     });
-  }, [securityEvents, eventSearch, eventActionFilter]);
+  }, [allEventsList, eventSearch, eventActionFilter]);
 
   // Filtered Admin Groups
   const filteredAdminGroups = useMemo(() => {
@@ -3677,7 +3728,7 @@ export const GroupAdminTab: React.FC = () => {
           <div>
             <h3 className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2">
               <ShieldAlert className="h-5 w-5 text-cyan-500" />
-              <span>Logs de Moderação &amp; Auditoria dos Grupos ({securityEvents.length})</span>
+              <span>Logs de Moderação &amp; Auditoria dos Grupos ({filteredEvents.length}{allEventsList.length !== filteredEvents.length ? ` / ${allEventsList.length}` : ''})</span>
             </h3>
             <p className="text-xs text-[var(--text-secondary)] mt-0.5">
               Registro contínuo e em tempo real de todas as ações de segurança tomadas pelo bot nos grupos
@@ -3702,21 +3753,27 @@ export const GroupAdminTab: React.FC = () => {
               className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)] focus:outline-none"
             >
               <option value="all">Todas as Ações</option>
-              <option value="join">Entradas / Ingressos</option>
-              <option value="leave">Saídas</option>
-              <option value="remove">Expulsões / Bloqueios</option>
-              <option value="msg_deleted">Mensagens Apagadas</option>
+              <option value="chat">💬 Chat Humanizado &amp; Acolhimento</option>
+              <option value="presentation">⏱️ Apresentação Obrigatória 24h</option>
+              <option value="remove">🚫 Expulsões &amp; Bloqueios</option>
+              <option value="join">📥 Entradas / Ingressos</option>
+              <option value="leave">🚪 Saídas do Grupo</option>
+              <option value="msg_deleted">🗑️ Mensagens Apagadas</option>
+              <option value="admin_commands">⚡ Comandos de Admin</option>
             </select>
 
             <HeroButton
               type="button"
               variant="secondary"
               size="sm"
-              onClick={refreshGroupAdmin}
+              onClick={async () => {
+                await Promise.all([loadSecurityEvents(), refreshGroupAdmin()]);
+              }}
+              disabled={isLoadingEvents}
               className="flex items-center gap-1.5 cursor-pointer"
             >
-              <RefreshCw className="h-3.5 w-3.5" />
-              <span>Atualizar</span>
+              <RefreshCw className={`h-3.5 w-3.5 ${isLoadingEvents ? 'animate-spin' : ''}`} />
+              <span>{isLoadingEvents ? 'Atualizando...' : 'Atualizar'}</span>
             </HeroButton>
 
             <HeroButton
@@ -3748,23 +3805,36 @@ export const GroupAdminTab: React.FC = () => {
               {filteredEvents.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="p-8 text-center text-[var(--text-secondary)]">
-                    Nenhum registro de evento encontrado com os filtros atuais.
+                    <p className="mb-3 text-sm">Nenhum registro de evento encontrado com os filtros atuais.</p>
+                    <HeroButton
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        loadSecurityEvents();
+                        refreshGroupAdmin();
+                      }}
+                      className="inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>Atualizar Logs Agora</span>
+                    </HeroButton>
                   </td>
                 </tr>
               ) : (
                 filteredEvents.slice(0, 100).map((evt) => {
                   let badgeVariant: 'primary' | 'success' | 'warning' | 'danger' | 'neutral' = 'neutral';
-                  let label = evt.action;
+                  let label: string = evt.action;
 
-                  if (evt.action === 'join') {
+                  if (evt.action === 'join' || evt.action === 'request_approved') {
                     badgeVariant = 'success';
-                    label = 'Novo Membro';
+                    label = evt.action === 'request_approved' ? 'Pedido Aprovado' : 'Novo Membro';
                   } else if (evt.action === 'leave') {
                     badgeVariant = 'neutral';
                     label = 'Saída';
-                  } else if (evt.action === 'remove') {
+                  } else if (evt.action === 'remove' || evt.action === 'request_rejected') {
                     badgeVariant = 'danger';
-                    label = 'Expulso / Recusado';
+                    label = evt.action === 'request_rejected' ? 'Pedido Recusado' : 'Expulso / Bloqueado';
                   } else if (evt.action === 'msg_deleted') {
                     badgeVariant = 'warning';
                     label = 'Mensagem Apagada';
@@ -3774,6 +3844,12 @@ export const GroupAdminTab: React.FC = () => {
                   } else if (evt.action === 'link_revoked') {
                     badgeVariant = 'danger';
                     label = 'Link Revogado';
+                  } else if (evt.action === 'group_closed') {
+                    badgeVariant = 'neutral';
+                    label = 'Grupo Fechado';
+                  } else if (evt.action === 'group_opened') {
+                    badgeVariant = 'success';
+                    label = 'Grupo Aberto';
                   } else if (evt.action === 'presentation_welcome') {
                     badgeVariant = 'primary';
                     label = 'Apresentação Cobrada';
@@ -3783,16 +3859,24 @@ export const GroupAdminTab: React.FC = () => {
                   } else if (evt.action === 'presentation_kick') {
                     badgeVariant = 'danger';
                     label = 'Expulso (Prazo 24h)';
+                  } else if (evt.action === 'humanized_chat_reply') {
+                    if (evt.flag === 'sensitive_deflection') {
+                      badgeVariant = 'warning';
+                      label = '🛡️ Desvio Sensível (Admins)';
+                    } else {
+                      badgeVariant = 'primary';
+                      label = '💬 Chat Humanizado';
+                    }
                   }
 
                   return (
                     <tr key={evt.id} className="hover:bg-[var(--bg-canvas)] transition-colors">
                       <td className="p-4 text-[var(--text-tertiary)] font-mono whitespace-nowrap">
-                        {new Date(evt.timestamp).toLocaleString('pt-BR')}
+                        {evt.timestamp ? new Date(evt.timestamp).toLocaleString('pt-BR') : '-'}
                       </td>
 
                       <td className="p-4 font-medium">
-                        <span className="font-semibold text-sm text-[var(--text-primary)]">{evt.groupName}</span>
+                        <span className="font-semibold text-sm text-[var(--text-primary)]">{evt.groupName || 'Grupo Geral'}</span>
                       </td>
 
                       <td className="p-4">
@@ -3802,11 +3886,11 @@ export const GroupAdminTab: React.FC = () => {
                       </td>
 
                       <td className="p-4 font-mono text-[var(--accent)] font-semibold whitespace-nowrap">
-                        {evt.participantPhone ? `+${evt.participantPhone}` : evt.participantId}
+                        {evt.participantPhone ? `+${evt.participantPhone}` : (evt.participantId || 'Sistema / Bot')}
                       </td>
 
                       <td className="p-4 text-[var(--text-secondary)] max-w-md">
-                        {evt.details}
+                        {evt.details || '-'}
                       </td>
 
                       <td className="p-4 font-medium text-emerald-600 dark:text-emerald-400 whitespace-nowrap">

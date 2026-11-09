@@ -300,6 +300,70 @@ export class StorageService {
     }
   }
 
+  public async restoreFromDatabase(): Promise<void> {
+    try {
+      const rows: any[] = await query(
+        `SELECT tenant_id, storage_key, payload FROM tenant_storage`
+      );
+      if (!Array.isArray(rows) || rows.length === 0) return;
+
+      console.log(`[Storage] Sincronizando ${rows.length} configurações persistentes do MySQL...`);
+      for (const row of rows) {
+        try {
+          const tenantId = row.tenant_id;
+          const key = row.storage_key;
+          const parsed = typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload;
+
+          let filename = '';
+          let defaultFile = '';
+
+          switch (key) {
+            case 'config':
+              filename = 'config.json';
+              defaultFile = CONFIG_FILE;
+              break;
+            case 'group_security_config':
+              filename = 'group_security_config.json';
+              defaultFile = GROUP_SECURITY_CONFIG_FILE;
+              break;
+            case 'promotions':
+              filename = 'promotions.json';
+              defaultFile = PROMOTIONS_FILE;
+              break;
+            case 'targets':
+              filename = 'targets.json';
+              defaultFile = TARGETS_FILE;
+              break;
+            case 'lists':
+              filename = 'lists.json';
+              defaultFile = LISTS_FILE;
+              break;
+            case 'pending_presentations':
+              filename = 'pending_presentations.json';
+              defaultFile = PENDING_PRESENTATIONS_FILE;
+              break;
+            case 'history':
+              filename = 'history.json';
+              defaultFile = HISTORY_FILE;
+              break;
+          }
+
+          if (filename && defaultFile) {
+            const targetFile = this.getFilePath(defaultFile, filename, tenantId);
+            fs.writeFileSync(targetFile, JSON.stringify(parsed, null, 2), 'utf-8');
+            if (tenantId === '00000000-0000-4000-8000-000000000001' || !fs.existsSync(defaultFile)) {
+              fs.writeFileSync(defaultFile, JSON.stringify(parsed, null, 2), 'utf-8');
+            }
+          }
+        } catch (itemErr: any) {
+          console.warn('[Storage] Erro ao restaurar item do MySQL:', itemErr?.message);
+        }
+      }
+    } catch (err: any) {
+      console.warn('[Storage] Falha ao recuperar configurações do MySQL:', err?.message);
+    }
+  }
+
   public getFilePath(defaultFile: string, filename: string, userId?: string): string {
     if (!userId || userId === '00000000-0000-4000-8000-000000000001') {
       return defaultFile;
@@ -575,18 +639,32 @@ export class StorageService {
   public getTargets(userId?: string): WhatsAppGroupTarget[] {
     const targetFile = this.getFilePath(TARGETS_FILE, 'targets.json', userId);
     try {
+      let targets: WhatsAppGroupTarget[] = [];
       if (fs.existsSync(targetFile)) {
-        return JSON.parse(fs.readFileSync(targetFile, 'utf-8'));
+        const parsed = JSON.parse(fs.readFileSync(targetFile, 'utf-8'));
+        if (Array.isArray(parsed) && parsed.length > 0) targets = parsed;
       }
+      if (targets.length === 0 && targetFile !== TARGETS_FILE && fs.existsSync(TARGETS_FILE)) {
+        try {
+          const rootData = JSON.parse(fs.readFileSync(TARGETS_FILE, 'utf-8'));
+          if (Array.isArray(rootData)) targets = rootData;
+        } catch {}
+      }
+      return targets;
     } catch (e) {
       console.error('Erro ao ler targets.json:', e);
+      return [];
     }
-    return [];
   }
 
   public saveTargets(targets: WhatsAppGroupTarget[], userId?: string): void {
     const targetFile = this.getFilePath(TARGETS_FILE, 'targets.json', userId);
     fs.writeFileSync(targetFile, JSON.stringify(targets, null, 2), 'utf-8');
+    if (userId && targetFile !== TARGETS_FILE) {
+      try {
+        fs.writeFileSync(TARGETS_FILE, JSON.stringify(targets, null, 2), 'utf-8');
+      } catch {}
+    }
     this.mirrorToMySQL('targets', targets, userId);
   }
 
@@ -768,31 +846,61 @@ export class StorageService {
   public getHistory(userId?: string): PostingHistoryEntry[] {
     const targetFile = this.getFilePath(HISTORY_FILE, 'history.json', userId);
     try {
+      let history: PostingHistoryEntry[] = [];
       if (fs.existsSync(targetFile)) {
-        return JSON.parse(fs.readFileSync(targetFile, 'utf-8'));
+        const parsed = JSON.parse(fs.readFileSync(targetFile, 'utf-8'));
+        if (Array.isArray(parsed) && parsed.length > 0) history = parsed;
       }
+      if (history.length === 0 && targetFile !== HISTORY_FILE && fs.existsSync(HISTORY_FILE)) {
+        try {
+          const rootData = JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf-8'));
+          if (Array.isArray(rootData)) history = rootData;
+        } catch {}
+      }
+      return history;
     } catch (e) {
       console.error('Erro ao ler history.json:', e);
+      return [];
     }
-    return [];
   }
 
   public saveHistory(history: PostingHistoryEntry[], userId?: string): void {
     const targetFile = this.getFilePath(HISTORY_FILE, 'history.json', userId);
     fs.writeFileSync(targetFile, JSON.stringify(history, null, 2), 'utf-8');
+    if (userId && targetFile !== HISTORY_FILE) {
+      try {
+        fs.writeFileSync(HISTORY_FILE, JSON.stringify(history, null, 2), 'utf-8');
+      } catch {}
+    }
+    this.mirrorToMySQL('history', history, userId);
   }
 
   public addHistoryEntry(entry: Omit<PostingHistoryEntry, 'id'>, userId?: string): PostingHistoryEntry {
-    const history = this.getHistory(userId);
     const newEntry: PostingHistoryEntry = {
       ...entry,
       id: `hist_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
     };
-    history.unshift(newEntry);
-    if (history.length > 1000) {
-      history.length = 1000;
+
+    try {
+      const rootList = this.getHistory();
+      rootList.unshift(newEntry);
+      if (rootList.length > 1000) rootList.length = 1000;
+      fs.writeFileSync(HISTORY_FILE, JSON.stringify(rootList, null, 2), 'utf-8');
+    } catch {}
+
+    if (userId) {
+      const targetFile = this.getFilePath(HISTORY_FILE, 'history.json', userId);
+      if (targetFile !== HISTORY_FILE) {
+        try {
+          const tenantList = this.getHistory(userId);
+          tenantList.unshift(newEntry);
+          if (tenantList.length > 1000) tenantList.length = 1000;
+          fs.writeFileSync(targetFile, JSON.stringify(tenantList, null, 2), 'utf-8');
+        } catch {}
+      }
     }
-    this.saveHistory(history, userId);
+
+    this.mirrorToMySQL('history', this.getHistory(userId), userId);
     return newEntry;
   }
 
@@ -886,11 +994,17 @@ export class StorageService {
   public getGroupSecurityConfig(userId?: string): GroupSecurityConfig {
     const targetFile = this.getFilePath(GROUP_SECURITY_CONFIG_FILE, 'group_security_config.json', userId);
     try {
-      if (!fs.existsSync(targetFile)) {
+      let dataStr: string | null = null;
+      if (fs.existsSync(targetFile)) {
+        dataStr = fs.readFileSync(targetFile, 'utf8');
+      } else if (userId && fs.existsSync(GROUP_SECURITY_CONFIG_FILE)) {
+        dataStr = fs.readFileSync(GROUP_SECURITY_CONFIG_FILE, 'utf8');
+      }
+
+      if (!dataStr) {
         return DEFAULT_GROUP_SECURITY_CONFIG;
       }
-      const data = fs.readFileSync(targetFile, 'utf8');
-      const parsed = JSON.parse(data);
+      const parsed = JSON.parse(dataStr);
       return {
         ...DEFAULT_GROUP_SECURITY_CONFIG,
         ...parsed,
@@ -900,6 +1014,14 @@ export class StorageService {
         presentation: {
           ...DEFAULT_GROUP_SECURITY_CONFIG.presentation,
           ...parsed.presentation,
+        },
+        humanizedChat: {
+          ...(DEFAULT_GROUP_SECURITY_CONFIG.humanizedChat || {}),
+          ...(parsed.humanizedChat || {}),
+          deflectionRules: {
+            ...(DEFAULT_GROUP_SECURITY_CONFIG.humanizedChat?.deflectionRules || {}),
+            ...((parsed.humanizedChat && parsed.humanizedChat.deflectionRules) || {}),
+          },
         },
         joinRequests: {
           ...DEFAULT_GROUP_SECURITY_CONFIG.joinRequests,
@@ -991,14 +1113,35 @@ export class StorageService {
   public saveGroupSecurityConfig(config: GroupSecurityConfig, userId?: string): void {
     const targetFile = this.getFilePath(GROUP_SECURITY_CONFIG_FILE, 'group_security_config.json', userId);
     fs.writeFileSync(targetFile, JSON.stringify(config, null, 2), 'utf8');
+    if (userId && targetFile !== GROUP_SECURITY_CONFIG_FILE) {
+      try {
+        fs.writeFileSync(GROUP_SECURITY_CONFIG_FILE, JSON.stringify(config, null, 2), 'utf8');
+      } catch {}
+    }
+    this.mirrorToMySQL('group_security_config', config, userId);
   }
 
   public getGroupSecurityEvents(userId?: string): GroupSecurityEvent[] {
     const targetFile = this.getFilePath(GROUP_SECURITY_EVENTS_FILE, 'group_security_events.json', userId);
     try {
-      if (!fs.existsSync(targetFile)) return [];
-      const data = fs.readFileSync(targetFile, 'utf8');
-      return JSON.parse(data);
+      let events: GroupSecurityEvent[] = [];
+      if (fs.existsSync(targetFile)) {
+        const data = fs.readFileSync(targetFile, 'utf8');
+        const parsed = JSON.parse(data);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          events = parsed;
+        }
+      }
+      // Se arquivo tenant estiver vazio ou inexistente, busca do arquivo mestre global
+      if (events.length === 0 && targetFile !== GROUP_SECURITY_EVENTS_FILE && fs.existsSync(GROUP_SECURITY_EVENTS_FILE)) {
+        try {
+          const rootData = JSON.parse(fs.readFileSync(GROUP_SECURITY_EVENTS_FILE, 'utf8'));
+          if (Array.isArray(rootData)) {
+            events = rootData;
+          }
+        } catch {}
+      }
+      return events;
     } catch {
       return [];
     }
@@ -1007,20 +1150,41 @@ export class StorageService {
   public saveGroupSecurityEvents(events: GroupSecurityEvent[], userId?: string): void {
     const targetFile = this.getFilePath(GROUP_SECURITY_EVENTS_FILE, 'group_security_events.json', userId);
     fs.writeFileSync(targetFile, JSON.stringify(events, null, 2), 'utf8');
+    if (userId && targetFile !== GROUP_SECURITY_EVENTS_FILE) {
+      try {
+        fs.writeFileSync(GROUP_SECURITY_EVENTS_FILE, JSON.stringify(events, null, 2), 'utf8');
+      } catch {}
+    }
   }
 
   public addGroupSecurityEvent(event: Omit<GroupSecurityEvent, 'id' | 'timestamp'>, userId?: string): GroupSecurityEvent {
-    const list = this.getGroupSecurityEvents(userId);
     const newEntry: GroupSecurityEvent = {
       ...event,
       id: `sec_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
       timestamp: new Date().toISOString(),
     };
-    list.unshift(newEntry);
-    if (list.length > 500) {
-      list.length = 500;
+
+    // Sempre salva no arquivo mestre central para que todos os admins e processos vejam
+    try {
+      const rootList = this.getGroupSecurityEvents();
+      rootList.unshift(newEntry);
+      if (rootList.length > 500) rootList.length = 500;
+      fs.writeFileSync(GROUP_SECURITY_EVENTS_FILE, JSON.stringify(rootList, null, 2), 'utf8');
+    } catch {}
+
+    // Se houver userId e for arquivo separado, atualiza também a gaveta do inquilino
+    if (userId) {
+      const targetFile = this.getFilePath(GROUP_SECURITY_EVENTS_FILE, 'group_security_events.json', userId);
+      if (targetFile !== GROUP_SECURITY_EVENTS_FILE) {
+        try {
+          const tenantList = this.getGroupSecurityEvents(userId);
+          tenantList.unshift(newEntry);
+          if (tenantList.length > 500) tenantList.length = 500;
+          fs.writeFileSync(targetFile, JSON.stringify(tenantList, null, 2), 'utf8');
+        } catch {}
+      }
     }
-    this.saveGroupSecurityEvents(list, userId);
+
     return newEntry;
   }
 
@@ -1125,19 +1289,31 @@ export class StorageService {
   public getPendingPresentations(userId?: string): PendingMemberPresentation[] {
     const file = this.getFilePath(PENDING_PRESENTATIONS_FILE, 'pending_presentations.json', userId);
     try {
+      let list: PendingMemberPresentation[] = [];
       if (fs.existsSync(file)) {
-        return JSON.parse(fs.readFileSync(file, 'utf-8'));
+        const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
+        if (Array.isArray(parsed) && parsed.length > 0) list = parsed;
       }
+      if (list.length === 0 && file !== PENDING_PRESENTATIONS_FILE && fs.existsSync(PENDING_PRESENTATIONS_FILE)) {
+        try {
+          const rootData = JSON.parse(fs.readFileSync(PENDING_PRESENTATIONS_FILE, 'utf-8'));
+          if (Array.isArray(rootData)) list = rootData;
+        } catch {}
+      }
+      return list;
     } catch {
-      // ignore
+      return [];
     }
-    return [];
   }
 
   public savePendingPresentations(list: PendingMemberPresentation[], userId?: string): void {
     const file = this.getFilePath(PENDING_PRESENTATIONS_FILE, 'pending_presentations.json', userId);
     try {
       fs.writeFileSync(file, JSON.stringify(list, null, 2), 'utf-8');
+      if (userId && file !== PENDING_PRESENTATIONS_FILE) {
+        fs.writeFileSync(PENDING_PRESENTATIONS_FILE, JSON.stringify(list, null, 2), 'utf-8');
+      }
+      this.mirrorToMySQL('pending_presentations', list, userId);
     } catch (e: any) {
       console.error('[Storage] Erro ao salvar apresentações pendentes:', e?.message || e);
     }

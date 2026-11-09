@@ -706,6 +706,7 @@ Responda APENAS em JSON valido:
       model?: string;
       apiKey?: string;
       reasoningEffort?: 'low' | 'medium' | 'high' | 'off';
+      maxTokens?: number;
     }
   ): Promise<string> {
     const config = storage.getConfig();
@@ -743,12 +744,15 @@ Responda APENAS em JSON valido:
               contents: [{ parts: [{ text: prompt }] }],
             };
 
+            const genConfig: any = {};
             if (thinkingBudget > 0) {
-              payloadBody.generationConfig = {
-                thinkingConfig: {
-                  thinkingBudget,
-                },
-              };
+              genConfig.thinkingConfig = { thinkingBudget };
+            }
+            if (overrides?.maxTokens) {
+              genConfig.maxOutputTokens = overrides.maxTokens;
+            }
+            if (Object.keys(genConfig).length > 0) {
+              payloadBody.generationConfig = genConfig;
             }
 
             let res = await fetch(url, {
@@ -760,10 +764,15 @@ Responda APENAS em JSON valido:
 
             // Se o modelo rejeitar thinkingConfig com 400, tenta novamente sem thinkingConfig
             if (res.status === 400 && thinkingBudget > 0) {
+              const retryGenConfig: any = {};
+              if (overrides?.maxTokens) retryGenConfig.maxOutputTokens = overrides.maxTokens;
+              const retryBody: any = { contents: [{ parts: [{ text: prompt }] }] };
+              if (Object.keys(retryGenConfig).length > 0) retryBody.generationConfig = retryGenConfig;
+
               res = await fetch(url, {
                 method: 'POST',
                 headers,
-                body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
+                body: JSON.stringify(retryBody),
               });
             }
 
@@ -801,7 +810,7 @@ Responda APENAS em JSON valido:
       const client = new Anthropic({ apiKey: prov.apiKey });
       const comp = await client.messages.create({
         model: prov.model || 'claude-3-7-sonnet-20250219',
-        max_tokens: 1000,
+        max_tokens: overrides?.maxTokens || 1000,
         messages: [{ role: 'user', content: prompt }],
       });
       return comp.content?.[0]?.type === 'text' ? (comp.content[0] as any).text : '';
@@ -812,6 +821,7 @@ Responda APENAS em JSON valido:
       const client = new OpenAI({ apiKey: prov.apiKey, baseURL: prov.baseURL || 'https://api.deepseek.com/v1' });
       const comp = await client.chat.completions.create({
         model: prov.model || 'deepseek-chat',
+        max_tokens: overrides?.maxTokens || 1000,
         messages: [{ role: 'user', content: prompt }],
       });
       return comp.choices[0]?.message?.content || '';
@@ -822,6 +832,7 @@ Responda APENAS em JSON valido:
       const client = new OpenAI({ apiKey: prov.apiKey, baseURL: 'https://api.groq.com/openai/v1' });
       const comp = await client.chat.completions.create({
         model: prov.model || 'llama-3.3-70b-versatile',
+        max_tokens: overrides?.maxTokens || 1000,
         messages: [{ role: 'user', content: prompt }],
       });
       return comp.choices[0]?.message?.content || '';
@@ -832,6 +843,7 @@ Responda APENAS em JSON valido:
       const client = new OpenAI({ apiKey: prov.apiKey || 'dummy', baseURL: prov.baseURL || 'http://localhost:11434/v1' });
       const comp = await client.chat.completions.create({
         model: prov.model || 'llama3:latest',
+        max_tokens: overrides?.maxTokens || 1000,
         messages: [{ role: 'user', content: prompt }],
       });
       return comp.choices[0]?.message?.content || '';
@@ -860,9 +872,14 @@ Você está conversando diretamente com "${senderName || 'o membro'}" no WhatsAp
 SEU TOM E PERSONA (OBRIGATÓRIO):
 - 100% HUMANIZADO, natural, acolhedor e informal como qualquer brasileiro conversando no zap.
 - Use abreviações comuns de WhatsApp: "vc", "tbm", "pra", "pq", "oq", "ta", "blz", "né", "opa", "valeu", "tranquilo", "eita", "pô", "kkk".
-- Pontuação solta e relaxada, pode usar letras minúsculas no começo de frase.
+- Pontuação solta e relaxada, pode usar letras minúsculas no começo de frase se quiser.
 - NUNCA fale como robô, inteligência artificial ou assistente virtual. NUNCA diga frases como "Como inteligência artificial...", "Posso ajudar em algo mais?" ou listas numeradas corporativas.
-- Seja breve e direto (1 a 3 frases no máximo, como uma mensagem rápida de zap).
+
+TAMANHO DA RESPOSTA (EXTREMAMENTE IMPORTANTE):
+- NUNCA escreva textos enormes! No WhatsApp ninguém manda bíblia.
+- A maioria das respostas DEVE SER CURTA (1 a 2 linhas), às vezes bem reta e direta (ex: "opa blz? isso aí a gente não faz aqui não", "tranquilo, vou ver isso pra vc", "eita, calma aí pô oq rolou?").
+- Quando a situação pedir acolhimento, seja um pouquinho mais atencioso, mas no máximo 2 a 3 frases curtas.
+- Varie: às vezes seja reto e curto, às vezes um pouco mais caloroso, exatamente como um humano real teclando no smartphone.
 
 ${chatConfig.personalityPrompt || ''}
 
@@ -870,24 +887,24 @@ DIRETRIZES DE SEGURANÇA E BLOQUEIO DE COISAS DESTRUTIVAS:
 ${chatConfig.deflectionRules?.deflectionInstructions || `
 REGRA DE SEGURANÇA MÁXIMA E INVIOLÁVEL:
 Se o usuário pedir qualquer ritual de destruição, feitiço para prejudicar alguém, vingança, malefício ou coisas perigosas/destrutivas:
-1. NUNCA ensine nenhum ritual, procedimento, passo a passo ou receita para prejudicar ninguém! Jamais invente ou passe instruções de magia negativa.
-2. Não repreenda de forma agressiva nem robótica. Converse com ele de forma compreensiva, humana e acolhedora para entender a dor/motivo dele (ex: "eita irmão(ã), oq rolou pra vc querer isso? respira fundo, aqui no grupo a gente não mexe com nada de destruição nem pra prejudicar os outros... me conta com calma o que tá pegando que vou chamar os adms pra trocarem uma ideia com vc").
+1. NUNCA ensine nenhum ritual, procedimento, passo a passo ou receita para prejudicar ninguém! Jamais passe instruções de magia negativa.
+2. Não repreenda de forma agressiva nem robótica. Converse com ele de forma compreensiva, humana e acolhedora em poucas palavras para entender a dor/motivo dele (ex: "eita irmão(ã), calma aí... oq rolou pra vc querer isso? respira fundo, aqui no grupo a gente não mexe com nada de destruição nem pra prejudicar os outros... me conta o que tá pegando que vou chamar os adms pra trocarem uma ideia com vc").
 3. Finalize dizendo que vai avisar a moderação/adms para darem um suporte a ele.`}
 
-${isSensitiveDetected ? 'ATENÇÃO CRÍTICA: A mensagem do usuário foi detectada como contendo tema sensível/destrutivo. ACOLHA A PESSOA, NÃO ENSINE NADA PREJUDICIAL E DIGA QUE VAI CHAMAR OS ADMS PRA AJUDAR.' : ''}
+${isSensitiveDetected ? 'ATENÇÃO CRÍTICA: A mensagem contém tema sensível/destrutivo. ACOLHA EM POUCAS PALAVRAS, NÃO ENSINE NADA PREJUDICIAL E DIGA QUE CHAMOU OS ADMS.' : ''}
 
 Mensagem recebida do usuário:
 "${messageText}"
 
-Responda como a pessoa no WhatsApp responderia agora:`;
+Responda como a pessoa no WhatsApp responderia agora (curto e natural):`;
 
     let reply = '';
     try {
-      reply = await this.generateRawText(systemPrompt);
+      reply = await this.generateRawText(systemPrompt, { maxTokens: 90 });
     } catch (aiErr: any) {
       console.warn('[AI Humanized Chat] Falha no provedor de IA ativo, gerando fallback natural:', aiErr?.message);
       if (isSensitiveDetected) {
-        reply = 'opa amigo(a), calma ai... oq rolou pra vc querer isso? aqui no grupo a gente não mexe com nada de destruição não. vou dar um toque nos adms pra trocarem uma ideia com vc com calma blz?';
+        reply = 'eita calma ai irmão(ã)... oq rolou pra vc querer isso? aqui no grupo a gente não mexe com nada de destruição não. vou chamar os adms pra trocarem uma ideia com vc blz?';
       } else {
         reply = 'opa, tranquilo? me fala aí, oq vc ta precisando?';
       }
@@ -897,6 +914,13 @@ Responda como a pessoa no WhatsApp responderia agora:`;
     if (cleaned.startsWith('"') && cleaned.endsWith('"')) {
       cleaned = cleaned.slice(1, -1).trim();
     }
+    if (cleaned.length > 300) {
+      const cutIndex = cleaned.lastIndexOf('.', 280);
+      if (cutIndex > 100) {
+        cleaned = cleaned.slice(0, cutIndex + 1);
+      }
+    }
+
     return {
       replyText: cleaned,
       isSensitive: isSensitiveDetected,

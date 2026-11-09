@@ -20,6 +20,7 @@ async function main() {
     const dbOk = await testConnection();
     if (dbOk) {
       await runMigrations();
+      await storage.restoreFromDatabase();
     } else {
       console.warn('[DATABASE] Aviso: Nao foi possivel conectar ao MySQL. Verifique as credenciais no .env.');
     }

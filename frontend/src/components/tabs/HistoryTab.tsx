@@ -31,11 +31,17 @@ export const HistoryTab: React.FC = () => {
 
   const filtered = useMemo(() => {
     return history.filter((h) => {
+      if (!h) return false;
+      const groupName = (h.groupName || '').toLowerCase();
+      const promotionTitle = (h.promotionTitle || '').toLowerCase();
+      const reason = (h.reason || '').toLowerCase();
+      const s = (search || '').toLowerCase().trim();
+
       const matchSearch =
-        !search ||
-        h.groupName.toLowerCase().includes(search.toLowerCase()) ||
-        (h.promotionTitle || '').toLowerCase().includes(search.toLowerCase()) ||
-        h.reason.toLowerCase().includes(search.toLowerCase());
+        !s ||
+        groupName.includes(s) ||
+        promotionTitle.includes(s) ||
+        reason.includes(s);
       if (!matchSearch) return false;
 
       if (statusFilter !== 'all' && h.status !== statusFilter) return false;

@@ -1168,7 +1168,7 @@ export function createServer() {
 
   app.get('/api/group-admin/events', (req, res) => {
     try {
-      const events = storage.getGroupSecurityEvents();
+      const events = storage.getGroupSecurityEvents((req as any).tenantUserId);
       res.json({ success: true, events });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
@@ -1177,7 +1177,7 @@ export function createServer() {
 
   app.delete('/api/group-admin/events', (req, res) => {
     try {
-      storage.clearGroupSecurityEvents();
+      storage.clearGroupSecurityEvents((req as any).tenantUserId);
       res.json({ success: true });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });

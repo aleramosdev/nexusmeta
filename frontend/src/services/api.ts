@@ -477,6 +477,16 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
+  // Atendimento Conversacional Humanizado & Simulador
+  simulateHumanizedChat: (data: { message: string; groupName?: string; customConfig?: any }) =>
+    request<{ success: boolean; reply: string; isSensitive: boolean; simulatedMentions?: string[] }>(
+      '/group-admin/humanized-chat/simulate',
+      {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }
+    ),
+
   // Blacklist & Threat Intelligence
   getBlacklist: () =>
     request<{
