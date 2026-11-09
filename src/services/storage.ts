@@ -1465,26 +1465,32 @@ export class StorageService {
 
   public hasMemberPresentedInCommunity(phoneOrJid: string, communityId: string, userId?: string): boolean {
     if (!communityId) return false;
+    const cleanPhone = (phoneOrJid || '').replace(/\D/g, '');
+    if (!cleanPhone || cleanPhone.length < 8) return false;
     const list = this.getPendingPresentations(userId);
-    const cleanPhone = phoneOrJid.replace(/\D/g, '');
     return list.some(
       (p) =>
         p.communityId === communityId &&
         p.presented === true &&
-        (p.phone === cleanPhone || (cleanPhone.length >= 8 && p.phone.includes(cleanPhone)) || p.participantJid.includes(cleanPhone))
+        (p.phone === cleanPhone || (p.phone && p.phone.includes(cleanPhone)) || (p.participantJid && p.participantJid.includes(cleanPhone)))
     );
   }
 
   public markMemberPresented(groupId: string, phoneOrJid: string, userId?: string): PendingMemberPresentation | null {
     const list = this.getPendingPresentations(userId);
-    const cleanPhone = phoneOrJid.replace(/\D/g, '');
+    const cleanPhone = (phoneOrJid || '').replace(/\D/g, '');
+
+    // Proteção estrita: nunca aceitar string vazia ou número com menos de 8 dígitos
+    if (!cleanPhone || cleanPhone.length < 8) {
+      return null;
+    }
 
     const item = list.find(
       (p) =>
         p.groupId === groupId &&
         !p.presented &&
         !p.removed &&
-        (p.phone === cleanPhone || (cleanPhone.length >= 8 && p.phone.includes(cleanPhone)) || p.participantJid.includes(cleanPhone))
+        (p.phone === cleanPhone || (p.phone && p.phone.includes(cleanPhone)) || (p.participantJid && p.participantJid.includes(cleanPhone)))
     );
 
     if (item) {

@@ -1108,40 +1108,6 @@ export class WhatsAppService {
         );
 
         // ---------------------------------------------------------
-        // VERIFICACAO DE APRESENTACAO OBRIGATORIA DE NOVO MEMBRO
-        // ---------------------------------------------------------
-        if (!isAdmin && secConfig.presentation?.enabled) {
-          const presentedItem = storage.markMemberPresented(groupId, senderPhone);
-          if (presentedItem) {
-            console.log(`[Apresentação] Membro +${senderPhone} realizou apresentação no grupo "${groupName}".`);
-            storage.addGroupSecurityEvent({
-              groupId,
-              groupName,
-              participantId: sender,
-              participantPhone: senderPhone,
-              action: 'presentation_done',
-              flag: 'presentation_completed',
-              details: `Membro realizou a apresentação/mensagem dentro do prazo de ${presentedItem.deadlineHours || 24}h. Participação regularizada.`,
-              automatedActionTaken: secConfig.presentation.confirmOnPresentation ? 'Confirmação enviada' : 'Apresentação concluída',
-            });
-
-            if (secConfig.presentation.confirmOnPresentation && secConfig.presentation.confirmMessage) {
-              const confirmMsg = secConfig.presentation.confirmMessage
-                .replace(/@{?membro}?/g, `@${senderPhone}`)
-                .replace(/{nome}/g, `@${senderPhone}`)
-                .replace(/{telefone}/g, `+${senderPhone}`)
-                .replace(/{grupo}/g, groupName);
-
-              try {
-                await this.sock.sendMessage(groupId, { text: confirmMsg, mentions: [sender] });
-              } catch (cErr) {
-                // Silencioso
-              }
-            }
-          }
-        }
-
-        // ---------------------------------------------------------
         // 0. VERIFICACAO DE LISTA NEGRA E THREAT INTEL PARA REMETENTE
         // ---------------------------------------------------------
         if (!isAdmin && secConfig.blacklist.enabled) {
@@ -1915,6 +1881,59 @@ export class WhatsAppService {
         }
 
         // ---------------------------------------------------------
+        // 4.9 VERIFICAÇÃO E VALIDAÇÃO DE APRESENTAÇÃO OBRIGATÓRIA DE NOVO MEMBRO
+        // ---------------------------------------------------------
+        if (!isAdmin && secConfig.presentation?.enabled && senderPhone && senderPhone.length >= 8) {
+          const pendingList = storage.getPendingPresentations();
+          const pendingItem = pendingList.find(
+            (p) =>
+              p.groupId === groupId &&
+              !p.presented &&
+              !p.removed &&
+              (p.phone === senderPhone || (senderPhone.length >= 8 && (p.phone.includes(senderPhone) || p.participantJid.includes(senderPhone))))
+          );
+
+          if (pendingItem) {
+            // Verifica se a mensagem de texto realmente qualifica como apresentação formal
+            if (this.isValidPresentationText(text)) {
+              const presentedItem = storage.markMemberPresented(groupId, senderPhone);
+              if (presentedItem) {
+                console.log(`[Apresentação] Membro +${senderPhone} realizou apresentação válida no grupo "${groupName}".`);
+                storage.addGroupSecurityEvent({
+                  groupId,
+                  groupName,
+                  participantId: sender,
+                  participantPhone: senderPhone,
+                  action: 'presentation_done',
+                  flag: 'presentation_completed',
+                  details: `Membro realizou a apresentação obrigatória dentro do prazo de ${presentedItem.deadlineHours || 24}h. Texto validado com sucesso.`,
+                  automatedActionTaken: secConfig.presentation.confirmOnPresentation ? 'Confirmação enviada' : 'Apresentação concluída',
+                });
+
+                if (secConfig.presentation.confirmOnPresentation && secConfig.presentation.confirmMessage) {
+                  const confirmMsg = secConfig.presentation.confirmMessage
+                    .replace(/@{?membro}?/g, `@${senderPhone}`)
+                    .replace(/{nome}/g, `@${senderPhone}`)
+                    .replace(/{telefone}/g, `+${senderPhone}`)
+                    .replace(/{grupo}/g, groupName);
+
+                  try {
+                    await this.sock.sendMessage(groupId, { text: confirmMsg, mentions: [sender] });
+                  } catch (cErr) {
+                    // Silencioso
+                  }
+                }
+
+                // Apresentação processada e confirmada: interrompe para não disparar chat IA
+                continue;
+              }
+            } else {
+              console.log(`[Apresentação] Mensagem de +${senderPhone} no grupo "${groupName}" não qualifica como apresentação formal. Mantendo pendente (${text.length} chars).`);
+            }
+          }
+        }
+
+        // ---------------------------------------------------------
         // 5. ATENDIMENTO CONVERSACIONAL HUMANIZADO POR IA (COM DESVIO SEGURO E CHAMADA DE ADMS)
         // ---------------------------------------------------------
         const chatCfg = secConfig.humanizedChat;
@@ -1984,6 +2003,38 @@ export class WhatsAppService {
     } catch (err: any) {
       console.error('[WhatsApp] Erro no listener handleMessagesUpsert:', err);
     }
+  }
+
+  /**
+   * Valida se a mensagem enviada pelo participante qualifica como uma apresentação real.
+   * Evita que mensagens vazias, cumprimentos simples ("oi") ou reações concluam a apresentação.
+   */
+  private isValidPresentationText(rawText: string): boolean {
+    if (!rawText) return false;
+    const text = rawText.trim();
+    if (text.length < 12) return false;
+
+    const lower = text.toLowerCase();
+    const keywords = [
+      'nome', 'idade', 'anos', 'cidade', 'estado', 'moro', 'sou de',
+      'vertente', 'estudo', 'pratico', 'prática', 'sigo', 'regras',
+      'apresenta', 'apresentação', 'apresentacao',
+      'ola', 'olá', 'boa tarde', 'bom dia', 'boa noite', 'prazer',
+      'me chamo', 'sou o', 'sou a'
+    ];
+
+    const matchedCount = keywords.filter((k) => lower.includes(k)).length;
+    const lines = text.split('\n').filter((l) => l.trim().length > 0);
+
+    // Válido se:
+    // 1) Tem 2 ou mais termos-chave de apresentação (ex: "Nome: Carlos, Idade: 28")
+    // 2) Ou possui formato de formulário com 2+ linhas, pelo menos 20 caracteres e pelo menos 1 termo-chave
+    // 3) Ou possui pelo menos 1 termo-chave com texto explicativo de pelo menos 35 caracteres
+    if (matchedCount >= 2) return true;
+    if (lines.length >= 2 && text.length >= 20 && matchedCount >= 1) return true;
+    if (matchedCount >= 1 && text.length >= 35) return true;
+
+    return false;
   }
 
   // --- Atendimento Conversacional Humanizado por IA (com Desvio Seguro e Chamada de Admins) ---
