@@ -15,18 +15,23 @@ import auditRouter from './modules/audit/audit.routes.js';
 import { apiGatewayRouter } from './modules/apiGateway/router.js';
 import { ProxyManagerService } from './services/proxyManager.js';
 import { InstancePoolService } from './services/instancePool.js';
+import { whatsappSessionManager } from './services/whatsappSessionManager.js';
 import { AlertNotificationService } from './services/alertNotification.js';
 import { ApiKeyService } from './services/apiKeyService.js';
 import { BlacklistManager } from './services/blacklistManager.js';
 import { securityHeaders, intrusionDetection, blockSensitiveFiles } from './middlewares/security.js';
 import { apiLimiter } from './middlewares/rateLimiter.js';
-import { requireAuth } from './middlewares/auth.js';
+import { requireAuth, requireAuthWithBillingAccess } from './middlewares/auth.js';
 import { whatsappCloudService } from './services/whatsappCloud.service.js';
 import { emailProvidersService } from './services/emailProviders.service.js';
 import { twilioService } from './services/twilio.service.js';
 import { notificationService } from './services/notification.service.js';
 import { metaSocialService } from './services/metaSocial.service.js';
 import { mercadopagoService } from './services/mercadopago.service.js';
+import { unifiedPaymentService } from './services/unifiedPayment.service.js';
+import { abandonedCheckoutService } from './services/abandonedCheckout.service.js';
+import { chipWarmupEngine } from './services/chipWarmupEngine.service.js';
+import { mediaHashService } from './services/mediaHash.service.js';
 import { mirofishSwarmService } from './services/mirofishSwarm.service.js';
 import { isDbConnected, query as dbQuery } from './database/connection.js';
 import crypto from 'node:crypto';
@@ -34,14 +39,27 @@ import crypto from 'node:crypto';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
 export function createServer() {
   const app = express();
 
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use(blockSensitiveFiles);
+  const allowedOrigins = (process.env.CORS_ORIGIN || '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
   app.use(cors({
-    origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',') : true,
+    origin: allowedOrigins.length > 0 ? allowedOrigins : false,
     credentials: true,
   }));
   app.use(express.json({
@@ -50,6 +68,7 @@ export function createServer() {
       req.rawBody = buf;
     },
   }));
+  app.use(express.urlencoded({ extended: false }));
   app.use(securityHeaders);
   app.use(intrusionDetection);
   app.use('/api', apiLimiter);
@@ -68,12 +87,12 @@ export function createServer() {
       success: true,
       status: 'ok',
       service: 'botwhatsapp-meta-saas',
-      environment: process.env.NODE_ENV || 'production',
-      mysqlConnected: mysqlHealthy,
-      graphApiVersion: process.env.META_GRAPH_API_VERSION || 'v27.0',
-      whatsappStatus: waStatus.status,
       uptimeSeconds: Math.floor(process.uptime()),
       timestamp: new Date().toISOString(),
+      dependencies: {
+        mysql: mysqlHealthy ? 'ok' : 'degraded',
+        whatsapp: waStatus.status,
+      },
     });
   });
 
@@ -152,7 +171,7 @@ export function createServer() {
         <body style="font-family:-apple-system,sans-serif;background:#090c12;color:#fff;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
           <div style="background:#111827;padding:32px;border-radius:20px;border:1px solid #374151;max-width:420px;text-align:center;">
             <h2 style="margin-top:0;color:#f87171;">Autorização Cancelada</h2>
-            <p style="font-size:14px;color:#9ca3af;">${errorMsg || 'Código de autorização OAuth não recebido.'}</p>
+            <p style="font-size:14px;color:#9ca3af;">${escapeHtml(errorMsg || 'Código de autorização OAuth não recebido.')}</p>
             <button onclick="window.close()" style="margin-top:16px;background:#2563eb;color:#fff;border:none;padding:10px 20px;border-radius:10px;cursor:pointer;font-weight:600;">Fechar Janela</button>
           </div>
         </body></html>`);
@@ -178,7 +197,7 @@ export function createServer() {
         <body style="font-family:-apple-system,sans-serif;background:#090c12;color:#fff;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
           <div style="background:#111827;padding:32px;border-radius:20px;border:1px solid #ef4444;max-width:420px;text-align:center;">
             <h2 style="margin-top:0;color:#f87171;">Falha na Troca de Token</h2>
-            <p style="font-size:13px;color:#9ca3af;">${err?.message || 'Erro desconhecido'}</p>
+            <p style="font-size:13px;color:#9ca3af;">${escapeHtml(err?.message || 'Erro desconhecido')}</p>
             <button onclick="window.close()" style="margin-top:16px;background:#2563eb;color:#fff;border:none;padding:10px 20px;border-radius:10px;cursor:pointer;font-weight:600;">Fechar Janela</button>
           </div>
         </body></html>`);
@@ -186,6 +205,11 @@ export function createServer() {
   });
 
   app.post('/api/twilio/webhook', (req: Request, res: Response) => {
+    const signature = req.headers['x-twilio-signature'] as string | undefined;
+    const webhookUrl = process.env.TWILIO_WEBHOOK_URL || `${req.protocol}://${req.get('host')}${req.originalUrl}`;
+    if (!twilioService.verifyWebhookSignature(webhookUrl, req.body || {}, signature)) {
+      return res.status(401).json({ error: 'Assinatura do webhook Twilio invalida.' });
+    }
     const { MessageSid, MessageStatus, To } = req.body || {};
     console.log(`[Twilio Webhook Callback] SMS SID: ${MessageSid} para ${To}, status: ${MessageStatus}`);
     res.type('text/xml').send('<Response></Response>');
@@ -214,6 +238,8 @@ export function createServer() {
   app.use('/api/backup', requireAuth);
   app.use('/api/meta-social', requireAuth);
   app.use('/api/whatsapp-cloud/compliance', requireAuth);
+  app.use('/api/swarm', requireAuth);
+  app.use('/api/media-hashes', requireAuth);
 
 
   // --- Rotas do Assistente de Primeiro Acesso (Setup Wizard) ---
@@ -1003,7 +1029,7 @@ export function createServer() {
   });
 
   // --- Rotas de Pagamento e Assinaturas (Mercado Pago PIX) ---
-  app.post('/api/payments/pix', requireAuth, async (req: Request, res: Response) => {
+  app.post('/api/payments/pix', requireAuthWithBillingAccess, async (req: Request, res: Response) => {
     try {
       const user = req.user as any;
       if (!user) {
@@ -1031,11 +1057,105 @@ export function createServer() {
     }
   });
 
-  app.get('/api/payments/status/:paymentId', requireAuth, async (req: Request, res: Response) => {
+  // --- Sessão Universal de Pagamentos (PIX, Débito, Crédito 1x ou Assinatura Recorrente) ---
+  app.post('/api/payments/checkout-session', requireAuthWithBillingAccess, async (req: Request, res: Response) => {
+    try {
+      const user = req.user as any;
+      if (!user) {
+        return res.status(401).json({ error: 'Autenticação necessária.' });
+      }
+
+      const { planName, planValue, method, billingMode, provider } = req.body || {};
+      const originUrl = (req.headers.origin as string) || `${req.protocol}://${req.get('host')}`;
+
+      const session = await unifiedPaymentService.createPaymentSession({
+        userId: user.id,
+        userName: user.name || user.username,
+        userEmail: user.email,
+        userPhone: user.phone,
+        planName: planName || 'Licença Oficial NexusMeta AI Admin',
+        planValue: planValue ? Number(planValue) : 97.00,
+        method: method || 'pix',
+        billingMode: billingMode || 'single_month',
+        provider: provider || 'mercadopago',
+        originUrl,
+      });
+
+      res.status(201).json({ success: true, session });
+    } catch (err: any) {
+      console.error('[Payments Checkout Session Error]', err);
+      res.status(400).json({ success: false, error: err.message || 'Falha ao criar sessão de pagamento.' });
+    }
+  });
+
+  // Webhook PayPal
+  app.post('/api/payments/paypal/webhook', async (req: Request, res: Response) => {
+    try {
+      const eventType = req.body?.event_type;
+      const resource = req.body?.resource;
+      const resourceId = resource?.id;
+
+      if (resourceId && (eventType === 'CHECKOUT.ORDER.APPROVED' || eventType === 'PAYMENT.CAPTURE.COMPLETED' || eventType === 'BILLING.SUBSCRIPTION.ACTIVATED')) {
+        await unifiedPaymentService.confirmPaymentSuccess(resourceId, 'paypal');
+      }
+      res.status(200).json({ received: true });
+    } catch (err: any) {
+      console.error('[PayPal Webhook Error]', err);
+      res.status(200).json({ received: true });
+    }
+  });
+
+  // Webhook Stripe
+  app.post('/api/payments/stripe/webhook', async (req: Request, res: Response) => {
+    try {
+      const eventType = req.body?.type;
+      const session = req.body?.data?.object;
+      const sessionId = session?.id;
+
+      if (sessionId && (eventType === 'checkout.session.completed' || eventType === 'invoice.payment_succeeded')) {
+        await unifiedPaymentService.confirmPaymentSuccess(sessionId, 'stripe');
+      }
+      res.status(200).json({ received: true });
+    } catch (err: any) {
+      console.error('[Stripe Webhook Error]', err);
+      res.status(200).json({ received: true });
+    }
+  });
+
+  // --- Funil de Recuperação de PIX e Checkouts Abandonados ---
+  app.get('/api/payments/abandoned/stats', requireAuth, async (_req: Request, res: Response) => {
+    try {
+      const stats = await abandonedCheckoutService.getFunnelStats();
+      res.json({ success: true, stats });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/payments/abandoned/check', requireAuth, async (_req: Request, res: Response) => {
+    try {
+      const result = await abandonedCheckoutService.processAbandonedCheckouts();
+      res.json({ success: true, ...result });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.get('/api/payments/status/:paymentId', requireAuthWithBillingAccess, async (req: Request, res: Response) => {
     try {
       const paymentId = req.params.paymentId;
       if (!paymentId) {
         return res.status(400).json({ error: 'ID do pagamento obrigatório.' });
+      }
+      const requester = req.user as any;
+      if (requester?.role !== 'superadmin' && requester?.role !== 'superhiperadmin') {
+        const ownerRows: any[] = await dbQuery(
+          `SELECT user_id FROM payments WHERE external_payment_id = ? LIMIT 1`,
+          [paymentId]
+        );
+        if (!ownerRows[0] || ownerRows[0].user_id !== requester?.id) {
+          return res.status(403).json({ error: 'Pagamento não pertence à conta autenticada.' });
+        }
       }
       const status = await mercadopagoService.getPaymentStatus(paymentId);
       res.json({ success: true, ...status });
@@ -1045,14 +1165,77 @@ export function createServer() {
     }
   });
 
+  app.get('/api/payments/my-status', requireAuthWithBillingAccess, async (req: Request, res: Response) => {
+    try {
+      const user = req.user as any;
+      if (!user) {
+        return res.status(401).json({ error: 'Autenticação necessária.' });
+      }
+
+      const rows: any[] = await dbQuery(
+        `SELECT id, username, email, phone, name, role, is_active, billing_status, payment_due_day,
+                plan_name, plan_value, is_trial, trial_ends_at
+         FROM users WHERE id = ? LIMIT 1`,
+        [user.id]
+      );
+      const dbUser = rows[0] || user;
+
+      // Busca último pagamento PIX pendente
+      const paymentRows: any[] = await dbQuery(
+        `SELECT external_payment_id AS paymentId, status, qr_code AS qrCode,
+                qr_code_base64 AS qrCodeBase64, amount, created_at
+         FROM payments
+         WHERE user_id = ?
+         ORDER BY created_at DESC LIMIT 1`,
+        [user.id]
+      );
+      const latestPayment = paymentRows[0] || null;
+
+      const today = new Date();
+      const currentDay = today.getDate();
+      const dueDay = Number(dbUser.payment_due_day) || 10;
+      const dueDate = new Date(today.getFullYear(), today.getMonth(), dueDay, 23, 59, 59);
+      const diffTime = dueDate.getTime() - today.getTime();
+      const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+      const overdueDays = Math.max(0, Math.floor((today.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24)));
+
+      res.json({
+        success: true,
+        user: {
+          id: dbUser.id,
+          name: dbUser.name,
+          username: dbUser.username,
+          phone: dbUser.phone,
+          role: dbUser.role,
+          isActive: Boolean(dbUser.is_active),
+          billingStatus: dbUser.billing_status || 'active',
+          paymentDueDay: dueDay,
+          planName: dbUser.plan_name || 'Plano Profissional',
+          planValue: Number(dbUser.plan_value) || 97.00,
+          isTrial: Boolean(dbUser.is_trial),
+          trialEndsAt: dbUser.trial_ends_at,
+          diffDays,
+          overdueDays: diffDays < 0 ? overdueDays : 0,
+          isOverdue: diffDays < 0,
+        },
+        latestPayment,
+      });
+    } catch (err: any) {
+      console.error('[Payments API] Erro ao obter status:', err);
+      res.status(500).json({ success: false, error: err.message || 'Falha ao buscar status de faturamento.' });
+    }
+  });
+
   app.post('/api/payments/webhook', async (req: Request, res: Response) => {
     try {
+      if (!mercadopagoService.verifyWebhookSignature(req.body, req.query, req.headers)) {
+        return res.status(401).json({ received: false, error: 'Assinatura do webhook Mercado Pago invalida.' });
+      }
       const result = await mercadopagoService.processWebhook(req.body, req.query);
       res.status(200).json({ received: true, ...result });
     } catch (err: any) {
       console.error('[Payments Webhook] Erro:', err);
-      // Sempre responder 200 para o Mercado Pago não reenviar infinitamente se for erro interno temporário
-      res.status(200).json({ received: true, error: err.message });
+      res.status(500).json({ received: false, error: 'Falha ao processar notificacao de pagamento.' });
     }
   });
 
@@ -1958,13 +2141,22 @@ RETORNE APENAS O TEXTO FINAL DA MENSAGEM DO WHATSAPP, PRONTO PARA COPIAR E COLAR
     }
   });
 
-  // --- Trancamento / Abertura em Lote (Batch Mute/Unmute) ---
-  app.post('/api/group-admin/action/batch-mute', async (req, res) => {
+  // --- Trancamento / Abertura em Lote (Batch Mute/Unmute / Toggle All Announce) ---
+  app.post(['/api/group-admin/action/batch-mute', '/api/group-admin/action/toggle-all-announce'], async (req, res) => {
     try {
-      const { mute, groupIds } = req.body;
-      if (typeof mute !== 'boolean') {
-        return res.status(400).json({ success: false, error: 'Campo mute (boolean) e obrigatorio' });
+      const isMute = typeof req.body.mute === 'boolean'
+        ? req.body.mute
+        : typeof req.body.announce === 'boolean'
+        ? req.body.announce
+        : typeof req.body.lock === 'boolean'
+        ? req.body.lock
+        : null;
+
+      if (isMute === null) {
+        return res.status(400).json({ success: false, error: 'Campo mute/announce (boolean) e obrigatorio' });
       }
+      const mute = isMute;
+      const { groupIds } = req.body;
 
       const targets = storage.getTargets();
       const adminTargets = targets.filter(t => t.iAmAdmin || t.isOwner);
@@ -2405,6 +2597,67 @@ RETORNE APENAS O TEXTO FINAL DA MENSAGEM DO WHATSAPP, PRONTO PARA COPIAR E COLAR
   });
 
   // ==========================================================================
+  // ROTAS: BANCO DE HASHES DE MÍDIAS (ZERO TOKEN AI SAVER) & MODERAÇÃO
+  // ==========================================================================
+  app.get('/api/media-hashes/stats', async (_req, res) => {
+    try {
+      const stats = await mediaHashService.getStats();
+      res.json({ success: true, stats });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.get('/api/media-hashes', async (req, res) => {
+    try {
+      const { verdict, mediaType, limit, search } = req.query;
+      const hashes = await mediaHashService.listHashes({
+        verdict: verdict as string,
+        mediaType: mediaType as string,
+        limit: limit ? Number(limit) : 50,
+        search: search as string,
+      });
+      res.json({ success: true, hashes });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/media-hashes', async (req, res) => {
+    try {
+      const { hash, mediaType, verdict, category, reason, groupId, senderPhone } = req.body;
+      if (!hash || !mediaType || !verdict) {
+        return res.status(400).json({ success: false, error: 'hash, mediaType e verdict são obrigatórios.' });
+      }
+      const record = await mediaHashService.registerHash({
+        hash,
+        mediaType,
+        verdict,
+        category,
+        reason,
+        groupId,
+        senderPhone,
+      });
+      res.json({ success: true, record });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.put('/api/media-hashes/:hash/verdict', async (req, res) => {
+    try {
+      const { verdict, reason } = req.body;
+      if (!verdict) {
+        return res.status(400).json({ success: false, error: 'O novo verdict é obrigatório.' });
+      }
+      const ok = await mediaHashService.updateVerdict(req.params.hash, verdict, reason);
+      res.json({ success: ok });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  // ==========================================================================
   // ROTAS: GESTOR DE PROXIES RESIDENCIAIS / MOVEIS
   // ==========================================================================
   app.get('/api/proxies', async (req, res) => {
@@ -2477,6 +2730,32 @@ RETORNE APENAS O TEXTO FINAL DA MENSAGEM DO WHATSAPP, PRONTO PARA COPIAR E COLAR
     }
   });
 
+  app.get('/api/instances/:id/session', async (req, res) => {
+    try {
+      res.json({ success: true, session: whatsappSessionManager.getStatus(req.params.id) });
+    } catch (err: any) {
+      res.status(400).json({ success: false, error: err.message || 'Falha ao consultar sessão.' });
+    }
+  });
+
+  app.post('/api/instances/:id/session/connect', async (req, res) => {
+    try {
+      const session = await whatsappSessionManager.connect(req.params.id);
+      res.status(202).json({ success: true, session });
+    } catch (err: any) {
+      res.status(400).json({ success: false, error: err.message || 'Falha ao conectar sessão.' });
+    }
+  });
+
+  app.post('/api/instances/:id/session/disconnect', async (req, res) => {
+    try {
+      await whatsappSessionManager.disconnect(req.params.id);
+      res.json({ success: true, session: whatsappSessionManager.getStatus(req.params.id) });
+    } catch (err: any) {
+      res.status(400).json({ success: false, error: err.message || 'Falha ao desconectar sessão.' });
+    }
+  });
+
   app.put('/api/instances/:id', async (req, res) => {
     try {
       const instance = await InstancePoolService.updateInstance(req.params.id, req.body);
@@ -2532,6 +2811,42 @@ RETORNE APENAS O TEXTO FINAL DA MENSAGEM DO WHATSAPP, PRONTO PARA COPIAR E COLAR
       res.json({ success: ok });
     } catch (err: any) {
       res.status(500).json({ error: err.message || 'Falha ao excluir aquecimento.' });
+    }
+  });
+
+  // --- Rotas Operacionais do Motor de Aquecimento Orgânico P2P ---
+  app.get('/api/instances/warming/status', async (_req, res) => {
+    try {
+      const stats = await chipWarmupEngine.getWarmupEngineStats();
+      res.json({ success: true, stats });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/instances/warming/trigger', async (_req, res) => {
+    try {
+      const result = await chipWarmupEngine.runNextScheduledWarmup();
+      res.json({ success: true, ...result });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/instances/warming/test-exchange', async (req, res) => {
+    try {
+      const { sourceInstanceId, targetInstanceId, message } = req.body || {};
+      if (!sourceInstanceId || !targetInstanceId) {
+        return res.status(400).json({ success: false, error: 'sourceInstanceId e targetInstanceId são obrigatórios.' });
+      }
+      const result = await chipWarmupEngine.sendWarmupMessage({
+        sourceInstanceId,
+        targetInstanceId,
+        message: message || 'Fala meu amigo! Teste de aquecimento orgânico P2P do sistema.',
+      });
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
     }
   });
 

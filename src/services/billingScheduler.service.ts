@@ -2,6 +2,9 @@ import { query } from '../database/connection.js';
 import { whatsapp } from './whatsapp.js';
 import { storage } from './storage.js';
 import { emailProvidersService } from './emailProviders.service.js';
+import { mercadopagoService, PixPaymentResponse } from './mercadopago.service.js';
+import { InstancePoolService } from './instancePool.js';
+import { whatsappSessionManager } from './whatsappSessionManager.js';
 
 export interface BillingNotificationResult {
   userId: string;
@@ -10,7 +13,7 @@ export interface BillingNotificationResult {
   daysRemaining: number;
   notifiedUser: boolean;
   notifiedAdmin: boolean;
-  type: '5_days_before' | '1_day_before' | 'due_today' | 'overdue';
+  type: '5_days_before' | '1_day_before' | 'due_today' | 'overdue' | 'blocked';
 }
 
 export class BillingSchedulerService {
@@ -128,39 +131,97 @@ export class BillingSchedulerService {
         const planValue = Number(u.plan_value) || 0;
         const formattedValue = planValue.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
-        // Calcula a data de vencimento neste mês
+        // Mantém a data vencida no mês atual para contar o atraso corretamente.
         let dueDate = new Date(currentYear, currentMonth, dueDay, 23, 59, 59);
-        // Se o dia do vencimento já passou há mais de 10 dias neste mês, o próximo é no mês seguinte
-        if (currentDay > dueDay + 10) {
-          dueDate = new Date(currentYear, currentMonth + 1, dueDay, 23, 59, 59);
-        }
 
         const diffTime = dueDate.getTime() - today.getTime();
         const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+        const overdueDays = Math.max(0, Math.floor((today.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24)));
 
         let notificationType: BillingNotificationResult['type'] | null = null;
-        let userMessage = '';
-        let adminMessage = '';
+        let baseSubject = '';
+        let baseReason = '';
 
         if (diffDays === 5) {
           notificationType = '5_days_before';
-          userMessage = `Lembrete de Vencimento: Olá ${u.name}, sua fatura do ${planName} (${formattedValue}) vence em 5 dias (dia ${dueDay}).`;
-          adminMessage = `Aviso Financeiro: O plano ${planName} do cliente ${u.name} (${u.phone}) vence em 5 dias (dia ${dueDay} - ${formattedValue}).`;
+          baseSubject = 'Lembrete de Vencimento em 5 Dias';
+          baseReason = `Sua fatura de ${planName} (${formattedValue}) vencerá em 5 dias (dia ${dueDay}).`;
         } else if (diffDays === 1) {
           notificationType = '1_day_before';
-          userMessage = `Atenção: Olá ${u.name}, sua fatura do ${planName} (${formattedValue}) vence amanhã (dia ${dueDay}).`;
-          adminMessage = `Aviso Financeiro: O plano ${planName} de ${u.name} vence amanhã (dia ${dueDay} - ${formattedValue}).`;
+          baseSubject = 'Atenção: Vencimento Amanhã';
+          baseReason = `Sua fatura de ${planName} (${formattedValue}) vence amanhã (dia ${dueDay}).`;
         } else if (diffDays === 0) {
           notificationType = 'due_today';
-          userMessage = `Vencimento Hoje: Olá ${u.name}, sua fatura do ${planName} (${formattedValue}) vence hoje (dia ${dueDay}).`;
-          adminMessage = `Aviso Financeiro: A fatura do cliente ${u.name} (${u.phone}) vence hoje (dia ${dueDay} - ${formattedValue}).`;
-        } else if (diffDays < 0 && Math.abs(diffDays) <= 3) {
+          baseSubject = 'Vencimento Hoje';
+          baseReason = `Sua fatura de ${planName} (${formattedValue}) vence HOJE (dia ${dueDay}).`;
+        } else if (diffDays < 0 && overdueDays >= 3) {
+          notificationType = 'blocked';
+          baseSubject = 'Acesso Bloqueado por Inadimplência (Tolerância de 3 Dias Expirada)';
+          baseReason = `Sua fatura de ${planName} (${formattedValue}) está vencida há ${overdueDays} dia(s). A tolerância de 3 dias expirou e o sistema foi suspenso e bloqueado.`;
+          await query(
+            `UPDATE users SET billing_status = 'blocked', is_active = 0 WHERE id = ?`,
+            [u.id]
+          );
+
+          // Efetua a desconexão imediata das instâncias Baileys do usuário inadimplente
+          try {
+            const allInst = await InstancePoolService.listInstances();
+            for (const inst of allInst) {
+              if (inst.userId === u.id) {
+                await whatsappSessionManager.disconnect(inst.id).catch(() => {});
+              }
+            }
+          } catch {}
+        } else if (diffDays < 0) {
           notificationType = 'overdue';
-          userMessage = `Fatura Vencida: Olá ${u.name}, sua fatura do ${planName} venceu no dia ${dueDay}. Regularize seu acesso para evitar pausas.`;
-          adminMessage = `Alerta de Inadimplência: O cliente ${u.name} (${u.phone}) está com o plano ${planName} vencido há ${Math.abs(diffDays)} dia(s).`;
+          baseSubject = 'Fatura Vencida';
+          baseReason = `Sua fatura de ${planName} (${formattedValue}) venceu no dia ${dueDay}. Regularize agora para evitar a suspensão imediata do sistema.`;
         }
 
         if (notificationType) {
+          // 1. Gera ou recupera a cobrança PIX do Mercado Pago para o cliente pagar na hora
+          let pixInfo: PixPaymentResponse | null = null;
+          try {
+            pixInfo = await mercadopagoService.createPixPayment(
+              { id: u.id, name: u.name, email: u.email, phone: u.phone },
+              { name: planName, value: planValue }
+            );
+          } catch (pixErr: any) {
+            console.warn(`[BILLING SCHEDULER] Não foi possível gerar PIX automático para ${u.name}:`, pixErr?.message);
+          }
+
+          let userMessage = '';
+          if (notificationType === 'blocked') {
+            userMessage =
+              `🚫 *ACESSO BLOQUEADO POR FALTA DE PAGAMENTO*\n\n` +
+              `Olá *${u.name}*,\n` +
+              `Identificamos que a fatura do seu plano *${planName}* no valor de *${formattedValue}* está vencida há ${overdueDays} dia(s).\n\n` +
+              `⚠️ *Todas as automações, envios e instâncias foram suspensas.* O acesso só será liberado automaticamente após a confirmação do pagamento.\n\n` +
+              (pixInfo?.qrCode
+                ? `📋 *PAGUE VIA PIX COPIA E COLA:*\n\`\`\`${pixInfo.qrCode}\`\`\`\n\n` +
+                  `💡 *Como pagar:* Copie o código acima, abra o aplicativo do seu banco, escolha *PIX > Pix Copia e Cola* e confirme. A liberação do sistema é instantânea!`
+                : `📱 Entre em contato imediatamente com o suporte para reativar seu acesso: +55 21 99166-1881`);
+          } else {
+            userMessage =
+              `💳 *FATURA DO SISTEMA - MERCADO PAGO*\n\n` +
+              `Olá *${u.name}*,\n` +
+              `${baseReason}\n\n` +
+              `📦 *Plano:* ${planName}\n` +
+              `💰 *Valor:* ${formattedValue}\n` +
+              `📅 *Vencimento:* Dia ${dueDay}\n\n` +
+              (pixInfo?.qrCode
+                ? `📋 *CÓDIGO PIX COPIA E COLA:*\n\`\`\`${pixInfo.qrCode}\`\`\`\n\n` +
+                  `💡 *Instruções:* Copie o código acima e pague em qualquer banco. O sistema identifica a baixa automaticamente pelo Mercado Pago e mantém suas ferramentas ativas!`
+                : `📱 Chame o suporte para obter sua chave PIX: +55 21 99166-1881`);
+          }
+
+          const adminMessage =
+            `💰 *ALERTA FINANCEIRO (${notificationType.toUpperCase()})*\n\n` +
+            `Cliente: *${u.name}* (@${u.username})\n` +
+            `Telefone: +${u.phone}\n` +
+            `Plano: ${planName} (${formattedValue})\n` +
+            `Status: ${notificationType === 'blocked' ? '🚫 BLOQUEADO POR INADIMPLÊNCIA' : '⏳ Cobrança enviada com PIX'}`;
+
           // Verifica se já notificou hoje para evitar duplicidade
           const lastNotif = u.last_billing_notified_at ? new Date(u.last_billing_notified_at) : null;
           const alreadyNotifiedToday = lastNotif && lastNotif.toDateString() === today.toDateString();
@@ -169,55 +230,56 @@ export class BillingSchedulerService {
             let notifiedUser = false;
             let notifiedAdmin = false;
 
-            // 1. Notifica o Cliente via WhatsApp (se conectado)
+            // Notifica o Cliente via WhatsApp
             const cleanUserPhone = String(u.phone || '').replace(/\D/g, '');
             if (cleanUserPhone && whatsapp.isReady()) {
               try {
                 await whatsapp.sendMessage(`${cleanUserPhone}@s.whatsapp.net`, userMessage);
                 notifiedUser = true;
-              } catch {
-                // fallback silencioso
-              }
+              } catch {}
             }
 
-            // 2. Notifica o Administrador via WhatsApp
+            // Notifica o Administrador via WhatsApp
             if (whatsapp.isReady()) {
               try {
                 await whatsapp.sendMessage(`${this.adminPhone}@s.whatsapp.net`, adminMessage);
                 notifiedAdmin = true;
-              } catch {
-                // fallback silencioso
-              }
+              } catch {}
             }
 
-            // 3. Notifica o Administrador e Cliente via E-mail
+            // Notifica via E-mail
             try {
               if (u.email) {
                 await emailProvidersService.dispatchEmail(
                   [u.email],
-                  `Lembrete de Mensalidade - ${planName}`,
+                  `Fatura ${planName} - ${baseSubject}`,
                   userMessage,
-                  `<p style="font-family: sans-serif; line-height: 1.5;">${userMessage.replace(/\n/g, '<br/>')}</p>`
+                  `<div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1e293b;">
+                    <h2>${baseSubject}</h2>
+                    <p>Olá <strong>${u.name}</strong>,</p>
+                    <p>${baseReason}</p>
+                    <p><strong>Valor:</strong> ${formattedValue}<br/><strong>Plano:</strong> ${planName}</p>
+                    ${pixInfo?.qrCode ? `<div style="background: #f1f5f9; padding: 12px; border-radius: 8px; font-family: monospace; word-break: break-all; margin: 15px 0;"><strong>Código PIX Copia e Cola:</strong><br/>${pixInfo.qrCode}</div>` : ''}
+                    <p>Após pagar pelo PIX, o sistema do Mercado Pago identifica em instantes e libera seu acesso.</p>
+                  </div>`
                 );
               }
               await emailProvidersService.dispatchEmail(
                 [this.adminEmail],
-                `Notificação de Vencimento: ${u.name} (${planName})`,
+                `Financeiro: ${u.name} (${notificationType})`,
                 adminMessage,
                 `<p style="font-family: sans-serif; line-height: 1.5;">${adminMessage.replace(/\n/g, '<br/>')}</p>`
               );
-            } catch {
-              // fallback silencioso
-            }
+            } catch {}
 
-            // 4. Registra no Centro de Notificações Interno
+            // Registra no Centro de Notificações Interno
             storage.addNotification(
               'system',
-              `Fatura: ${u.name}`,
+              `Fatura: ${u.name} (${notificationType})`,
               adminMessage
             );
 
-            // 5. Atualiza last_billing_notified_at no banco
+            // Atualiza last_billing_notified_at no banco
             await query('UPDATE users SET last_billing_notified_at = NOW() WHERE id = ?', [u.id]);
 
             results.push({

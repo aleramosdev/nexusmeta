@@ -40,7 +40,7 @@ function buildBaseConnectionOptions(): PoolOptions {
 
     const base: PoolOptions = {
         user: process.env.MYSQL_USER || process.env.MYSQLUSER || 'root',
-        password: process.env.MYSQL_PASSWORD || process.env.MYSQLPASSWORD || 'root',
+        password: process.env.MYSQL_PASSWORD || process.env.MYSQLPASSWORD || '',
         waitForConnections: true,
         connectionLimit: parseInt(process.env.MYSQL_CONNECTION_LIMIT || '15', 10),
         maxIdle: 5,

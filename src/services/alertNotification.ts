@@ -216,6 +216,72 @@ export class AlertNotificationService {
         ]);
     }
 
+    public static async notifyHumanReviewRequired(data: {
+        groupName: string;
+        senderPhone: string;
+        messageSnippet: string;
+        reason: string;
+        confidence: number;
+        suggestedAction?: string;
+    }): Promise<void> {
+        const time = new Date().toLocaleTimeString('pt-BR');
+        const telegramMsg =
+            `<b>[MODERAÇÃO IA - REVISÃO HUMANA] Dúvida em Conteúdo</b>\n\n` +
+            `Grupo: <b>${data.groupName}</b>\n` +
+            `Remetente: <code>+${data.senderPhone}</code>\n` +
+            `Motivo da Dúvida: ${data.reason} (Confiança: ${(data.confidence * 100).toFixed(0)}%)\n` +
+            `Trecho: <i>${data.messageSnippet.slice(0, 200)}</i>\n` +
+            `Ação Sugerida: <b>${data.suggestedAction || 'Avaliar no grupo'}</b>\n` +
+            `Horário: ${time}`;
+
+        const discordTitle = '[MODERAÇÃO IA] Revisão Humana Solicitada';
+        const discordDesc =
+            `A IA identificou um conteúdo com grau de incerteza e aguarda decisão dos administradores.\n\n` +
+            `**Grupo:** ${data.groupName}\n` +
+            `**Membro:** +${data.senderPhone}\n` +
+            `**Dúvida:** ${data.reason} (Grau de certeza: ${(data.confidence * 100).toFixed(0)}%)\n` +
+            `**Conteúdo:** \`\`\`${data.messageSnippet.slice(0, 200)}\`\`\`\n` +
+            `**Sugestão:** ${data.suggestedAction || 'Verificar no grupo'}`;
+
+        await Promise.allSettled([
+            this.sendTelegram(telegramMsg),
+            this.sendDiscord(discordTitle, discordDesc, 0xf59e0b), // Âmbar / Alerta
+        ]);
+    }
+
+    public static async notifyViolationAction(data: {
+        groupName: string;
+        senderPhone: string;
+        violationType: string;
+        actionTaken: string;
+        contentSnippet: string;
+        hash?: string;
+    }): Promise<void> {
+        const time = new Date().toLocaleTimeString('pt-BR');
+        const telegramMsg =
+            `<b>[MODERAÇÃO EXECUTADA] Infração Detectada</b>\n\n` +
+            `Grupo: <b>${data.groupName}</b>\n` +
+            `Membro: <code>+${data.senderPhone}</code>\n` +
+            `Tipo: <b>${data.violationType}</b>\n` +
+            `Ação Aplicada: <b>${data.actionTaken}</b>\n` +
+            (data.hash ? `Hash Registrado: <code>${data.hash.slice(0, 16)}...</code>\n` : '') +
+            `Horário: ${time}`;
+
+        const discordTitle = '[MODERAÇÃO EXECUTADA] Publicação Removida';
+        const discordDesc =
+            `Uma publicação foi neutralizada automaticamente pelas diretrizes da comunidade.\n\n` +
+            `**Grupo:** ${data.groupName}\n` +
+            `**Membro:** +${data.senderPhone}\n` +
+            `**Infração:** ${data.violationType}\n` +
+            `**Ação:** ${data.actionTaken}\n` +
+            (data.hash ? `**Hash de Mídia:** \`${data.hash}\` (Salvo no banco de cache)\n` : '');
+
+        await Promise.allSettled([
+            this.sendTelegram(telegramMsg),
+            this.sendDiscord(discordTitle, discordDesc, 0xef4444), // Vermelho
+        ]);
+    }
+
     public static async sendTest(channel: 'all' | 'telegram' | 'discord'): Promise<{ telegram: boolean; discord: boolean }> {
         const time = new Date().toLocaleTimeString('pt-BR');
         const results = { telegram: false, discord: false };

@@ -19,6 +19,7 @@ import { VisionInspectorService } from './ai/visionInspector.js';
 import { LinkSecurityInspector } from './ai/linkInspector.js';
 import { BlacklistManager } from './blacklistManager.js';
 import { aiAnalyzer } from './ai/analyzer.js';
+import { mediaHashService } from './mediaHash.service.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -564,6 +565,14 @@ export class WhatsAppService {
       console.error(`Erro ao enviar mensagem para ${targetJid}:`, error);
       throw error;
     }
+  }
+
+  public async sendPresenceUpdate(presence: 'composing' | 'paused' | 'available' | 'unavailable', to: string): Promise<void> {
+    if (!this.sock) return;
+    const targetJid = to.includes('@') ? to : `${to.replace(/\D/g, '')}@s.whatsapp.net`;
+    try {
+      await this.sock.sendPresenceUpdate(presence, targetJid);
+    } catch {}
   }
 
   /**
@@ -1271,13 +1280,77 @@ export class WhatsAppService {
         }
 
         // ---------------------------------------------------------
-        // 0.2 INSPECAO VISUAL POR IA (VISION DEFENSE ANTI-GOLPES / PIX)
+        // 0.2 VERIFICACAO POR HASH DE MIDIAS (ZERO TOKEN AI SAVER - IMAGENS & FIGURINHAS)
+        // ---------------------------------------------------------
+        const mediaShaBuffer = m.message.stickerMessage?.fileSha256 || m.message.imageMessage?.fileSha256;
+        const mediaHash = mediaShaBuffer ? Buffer.from(mediaShaBuffer).toString('hex') : null;
+
+        if (mediaHash && !isAdmin) {
+          const knownMedia = await mediaHashService.checkHash(mediaHash);
+          if (knownMedia) {
+            if (knownMedia.verdict === 'blocked') {
+              console.log(`[MediaHash] Mídia bloqueada por hash no banco (${knownMedia.reason}) de +${senderPhone} no grupo "${groupName}". Zero tokens gastos.`);
+              try {
+                await this.sock.sendMessage(groupId, { delete: m.key });
+              } catch (e) {}
+
+              storage.addGroupSecurityEvent({
+                groupId,
+                groupName,
+                participantId: sender,
+                participantPhone: senderPhone,
+                action: 'msg_deleted',
+                flag: 'media_blocked',
+                details: `Conteúdo neutralizado via Hash ID: ${knownMedia.reason} (Economia de 100% de tokens de IA).`,
+                automatedActionTaken: 'Mídia apagada instantaneamente pelo banco de hashes',
+              });
+
+              AlertNotificationService.notifyViolationAction({
+                groupName,
+                senderPhone,
+                violationType: `Mídia Proibida (${knownMedia.media_type})`,
+                actionTaken: 'Mídia apagada instantaneamente',
+                contentSnippet: knownMedia.reason || 'Figurinha/Imagem vedada pelas regras da comunidade',
+                hash: mediaHash,
+              }).catch(() => {});
+              continue;
+            } else if (knownMedia.verdict === 'allowed') {
+              // Já conhecida como segura/permitida, não gasta tokens nem processamento extra
+              continue;
+            } else if (knownMedia.verdict === 'needs_review') {
+              AlertNotificationService.notifyHumanReviewRequired({
+                groupName,
+                senderPhone,
+                messageSnippet: `[Mídia ${knownMedia.media_type} marcada para revisão humana]`,
+                reason: knownMedia.reason || 'Mídia com suspeita aguardando decisão dos administradores',
+                confidence: 0.55,
+                suggestedAction: 'Verificar no grupo se a figurinha/imagem é autorizada',
+              }).catch(() => {});
+            }
+          }
+        }
+
+        // ---------------------------------------------------------
+        // 0.3 INSPECAO VISUAL POR IA (VISION DEFENSE ANTI-GOLPES / PIX)
         // ---------------------------------------------------------
         if (m.message.imageMessage && !isAdmin && secConfig.visionDefense?.enabled) {
           try {
             const buffer = await downloadMediaMessage(m, 'buffer', {});
             const mime = m.message.imageMessage.mimetype || 'image/jpeg';
             const visionResult = await VisionInspectorService.inspectImageBuffer(buffer, mime);
+
+            // Registra no banco de hashes para que qualquer envio futuro desta mesma imagem seja instantâneo e com custo zero
+            if (mediaHash) {
+              await mediaHashService.registerHash({
+                hash: mediaHash,
+                mediaType: 'image',
+                verdict: visionResult.isMalicious ? 'blocked' : 'allowed',
+                category: visionResult.detectedType || (visionResult.isMalicious ? 'prohibited' : 'safe'),
+                reason: visionResult.reason,
+                groupId,
+                senderPhone,
+              }).catch(() => {});
+            }
 
             if (visionResult.isMalicious) {
               console.log(`[Vision Defense] Imagem maliciosa detectada de +${senderPhone} em "${groupName}": ${visionResult.reason}`);
@@ -1294,11 +1367,14 @@ export class WhatsAppService {
                 automatedActionTaken: 'Mensagem apagada instantaneamente pelo motor de IA Vision',
               });
 
-              AlertNotificationService.notifyRaidAttack(
+              AlertNotificationService.notifyViolationAction({
                 groupName,
-                1,
-                `Imagem maliciosa apagada de +${senderPhone}: ${visionResult.reason}`
-              ).catch(() => {});
+                senderPhone,
+                violationType: 'Imagem Maliciosa / Golpe Detectado',
+                actionTaken: 'Imagem apagada',
+                contentSnippet: visionResult.reason,
+                hash: mediaHash || undefined,
+              }).catch(() => {});
 
               if (secConfig.visionDefense.action === 'delete_and_kick') {
                 await this.sock.groupParticipantsUpdate(groupId, [sender], 'remove');
@@ -1308,6 +1384,16 @@ export class WhatsAppService {
                 await this.sock.sendMessage(groupId, { text: warnMsg, mentions: [sender] });
               }
               continue;
+            } else if (visionResult.confidence > 0.35 && visionResult.confidence < 0.75) {
+              // Dúvida da IA: Notifica os administradores nos 3 canais (WhatsApp, Telegram e Discord)
+              AlertNotificationService.notifyHumanReviewRequired({
+                groupName,
+                senderPhone,
+                messageSnippet: `[Imagem com incerteza na IA: ${visionResult.reason}]`,
+                reason: visionResult.reason,
+                confidence: visionResult.confidence,
+                suggestedAction: 'Avaliar no grupo se a imagem de divulgação é permitida',
+              }).catch(() => {});
             }
           } catch (visionErr) {
             console.error('[Vision Defense] Erro ao inspecionar imagem:', visionErr);
@@ -1319,30 +1405,157 @@ export class WhatsAppService {
         if (!text) continue;
 
         // ---------------------------------------------------------
-        // 1. COMANDOS DE ADMINISTRACAO VIA CHAT DO WHATSAPP
+        // 1. COMANDOS MARCANDO O BOT COM MENÇÃO (@fulano / @bot) OU PREFIXO
         // ---------------------------------------------------------
         const cmdPrefix = secConfig.adminCommands?.prefix || '!';
-        if (secConfig.adminCommands?.enabled && text.startsWith(cmdPrefix) && isAdmin) {
-          const parts = text.slice(cmdPrefix.length).trim().split(/\s+/);
-          const cmd = parts[0]?.toLowerCase();
-          const args = parts.slice(1);
+        const hasPrefix = text.startsWith(cmdPrefix);
+        const textWithoutPrefix = hasPrefix ? text.slice(cmdPrefix.length).trim() : text.trim();
+        const parts = textWithoutPrefix.split(/\s+/);
+        const cmd = parts[0]?.toLowerCase() || '';
+        const args = parts.slice(1);
 
-          console.log(`[Admin Command] Comando "${cmd}" recebido de +${senderPhone} no grupo "${groupName}"`);
+        const cleanTextNorm = text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
-          const contextInfo = m.message.extendedTextMessage?.contextInfo;
-          const quotedParticipant = contextInfo?.participant;
-          const mentionedJids = contextInfo?.mentionedJid || [];
-          const targetParticipant = quotedParticipant || mentionedJids[0] || (args[0] && args[0].replace(/\D/g, '') ? `${args[0].replace(/\D/g, '')}@s.whatsapp.net` : '');
-          const targetPhone = targetParticipant ? targetParticipant.split('@')[0].replace(/\D/g, '') : '';
+        const contextInfo = m.message.extendedTextMessage?.contextInfo;
+        const quotedParticipant = contextInfo?.participant;
+        const mentionedJids: string[] = contextInfo?.mentionedJid || [];
+        const isBotMentioned =
+          Boolean(myJid && mentionedJids.includes(myJid)) ||
+          Boolean(myLidJid && mentionedJids.includes(myLidJid)) ||
+          Boolean(myPhone && text.includes(myPhone)) ||
+          /@(bot|fulano|nexus|admin|ia)\b/i.test(text);
 
-          if (cmd === 'fechar') {
+        // Participante alvo citado (diferente do bot)
+        const targetMentioned = mentionedJids.filter((j) => j !== myJid && j !== myLidJid)[0];
+        const targetParticipant = quotedParticipant || targetMentioned || (args[0] && args[0].replace(/\D/g, '') ? `${args[0].replace(/\D/g, '')}@s.whatsapp.net` : '');
+        const targetPhone = targetParticipant ? targetParticipant.split('@')[0].replace(/\D/g, '') : '';
+
+        // Se usuário comum marcou o bot tentando executar ordens administrativas
+        if (isBotMentioned && !isAdmin) {
+          const isTryingAdminAction = /\b(adicion(a|e|ar)|ban(e|ir|a)|expuls(a|ar|e)|fech(a|e|ar)|tranc(a|e|ar)|destranc(a|e|ar)|abr(a|e|ir)|silenci(a|ar))\b/i.test(cleanTextNorm);
+          if (isTryingAdminAction) {
+            await this.sock.sendMessage(groupId, {
+              text: `⚠️ Olá @${senderPhone}! Você me marcou para uma ação de moderação, mas comandos como banir membros, fechar o grupo ou alterar cargos são exclusivos dos administradores oficiais.`,
+              mentions: [sender],
+            });
+            continue;
+          }
+        }
+
+        // =========================================================
+        // REQUISITO: COMANDOS MARCANDO O BOT (@fulano quero que vc...)
+        // =========================================================
+        if (isBotMentioned && isAdmin) {
+          // A) Adicionar participante aos outros grupos e dar admin a ele
+          const isAddOtherGroupsAdmin =
+            /\b(adicion(a|e|ar)|coloc(a|e|ar))\b/i.test(cleanTextNorm) &&
+            /\b(outro|outros|demais)\s+grupo/i.test(cleanTextNorm) &&
+            /\b(admin|administrador|adm)\b/i.test(cleanTextNorm);
+
+          if (isAddOtherGroupsAdmin) {
+            if (!targetParticipant) {
+              await this.sock.sendMessage(groupId, {
+                text: `⚠️ @${senderPhone}, marque o participante (@usuario) ou responda à mensagem dele para que eu possa adicioná-lo aos outros grupos e promover a administrador.`,
+                mentions: [sender],
+              });
+              continue;
+            }
+
+            const allTargets = storage.getTargets();
+            const otherAdminGroups = allTargets.filter((t) => t.id !== groupId && t.iAmAdmin);
+
+            if (otherAdminGroups.length === 0) {
+              await this.sock.sendMessage(groupId, {
+                text: `ℹ️ @${senderPhone}, não foram localizados outros grupos cadastrados em que possuo permissão de administrador.`,
+                mentions: [sender],
+              });
+              continue;
+            }
+
+            let addedCount = 0;
+            let promotedCount = 0;
+            const groupsProcessed: string[] = [];
+
+            for (const og of otherAdminGroups) {
+              try {
+                await this.sock.groupParticipantsUpdate(og.id, [targetParticipant], 'add');
+                addedCount++;
+                groupsProcessed.push(og.name);
+              } catch {}
+
+              try {
+                await this.sock.groupParticipantsUpdate(og.id, [targetParticipant], 'promote');
+                promotedCount++;
+              } catch {}
+            }
+
+            const confirmMsg =
+              `✅ *AÇÃO CONCLUÍDA COM SUCESSO!*\n\n` +
+              `Por solicitação do administrador @${senderPhone}:\n` +
+              `👤 Participante: @${targetPhone}\n` +
+              `➕ Adicionado em: *${addedCount} grupo(s)*\n` +
+              `⭐ Promovido a Administrador em: *${promotedCount} grupo(s)*\n\n` +
+              (groupsProcessed.length > 0 ? `Comunidades: ${groupsProcessed.join(', ')}` : '');
+
+            await this.sock.sendMessage(groupId, {
+              text: confirmMsg,
+              mentions: [sender, targetParticipant],
+            });
+
+            storage.addGroupSecurityEvent({
+              groupId,
+              groupName,
+              participantId: targetParticipant,
+              participantPhone: targetPhone,
+              action: 'promote',
+              flag: 'admin_command',
+              details: `Adicionado em outros grupos e promovido a admin pelo comando do admin +${senderPhone}.`,
+              automatedActionTaken: `Adicionado em ${addedCount} e promovido em ${promotedCount} grupos`,
+            });
+            continue;
+          }
+
+          // B) Banir participante marcado
+          const isBanMentionCmd =
+            /\b(ban+([eira]|ar)?|expuls(a|ar|e)?|remov(a|er|e)?|dar\s+ban|de\s+ban)\b/i.test(cleanTextNorm);
+
+          if (isBanMentionCmd && targetParticipant) {
             try {
-              if (secConfig.nightMode?.sendAnnouncements !== false) {
-                const msg = (secConfig.nightMode?.closeMessage || 'Aviso aos membros: O grupo {grupo} esta temporariamente fechado para mensagens. Desejamos uma excelente noite e descanso a todos! Amanha retornaremos com nossas atividades normalmente.')
-                  .replace(/\{grupo\}/g, groupName);
-                await this.sock.sendMessage(groupId, { text: msg });
-              }
+              await this.sock.groupParticipantsUpdate(groupId, [targetParticipant], 'remove');
+              await this.sock.sendMessage(groupId, {
+                text: `🚨 @${senderPhone}, determinação cumprida! O participante @${targetPhone} foi banido e expulso da comunidade.`,
+                mentions: [sender, targetParticipant],
+              });
+
+              storage.addGroupSecurityEvent({
+                groupId,
+                groupName,
+                participantId: targetParticipant,
+                participantPhone: targetPhone,
+                action: 'remove',
+                flag: 'admin_command',
+                details: `Banido via comando com menção pelo administrador +${senderPhone}.`,
+                automatedActionTaken: 'Expulso pelo Administrador',
+              });
+            } catch (err: any) {
+              await this.sock.sendMessage(groupId, { text: `❌ Erro ao banir participante: ${err.message}` });
+            }
+            continue;
+          }
+
+          // C) Fechar o grupo hoje e só permitir admin escrever
+          const isCloseGroupMentionCmd =
+            /\b(fech(a|e|ar)|tranc(a|e|ar)|silenci(a|e|ar)|bloquei(a|e|ar))\s+(o\s+)?grupo/i.test(cleanTextNorm);
+
+          if (isCloseGroupMentionCmd) {
+            try {
               await this.setGroupAnnounce(groupId, true);
+              target.isReadOnly = true;
+              await this.sock.sendMessage(groupId, {
+                text: `🔒 @${senderPhone}, grupo trancado com sucesso! Apenas administradores podem enviar mensagens.`,
+                mentions: [sender],
+              });
+
               storage.addGroupSecurityEvent({
                 groupId,
                 groupName,
@@ -1350,23 +1563,28 @@ export class WhatsAppService {
                 participantPhone: senderPhone,
                 action: 'group_closed',
                 flag: 'admin_command',
-                details: `Comando ${cmdPrefix}fechar executado pelo administrador +${senderPhone}.`,
-                automatedActionTaken: 'Grupo silenciado para membros com aviso',
+                details: `Grupo fechado via comando com menção pelo administrador +${senderPhone}.`,
+                automatedActionTaken: 'Grupo silenciado para membros',
               });
             } catch (err: any) {
-              await this.sock.sendMessage(groupId, { text: `[Erro] Falha ao fechar grupo: ${err.message}` });
+              await this.sock.sendMessage(groupId, { text: `❌ Falha ao fechar grupo: ${err.message}` });
             }
             continue;
           }
 
-          if (cmd === 'abrir') {
+          // D) Destrancar / Abrir o grupo
+          const isOpenGroupMentionCmd =
+            /\b(abr(a|e|ir)|destranc(a|e|ar)|liber(a|e|ar))\s+(o\s+)?grupo/i.test(cleanTextNorm);
+
+          if (isOpenGroupMentionCmd) {
             try {
               await this.setGroupAnnounce(groupId, false);
-              if (secConfig.nightMode?.sendAnnouncements !== false) {
-                const msg = (secConfig.nightMode?.openMessage || 'Bom dia a todos! O grupo {grupo} esta aberto. O envio de mensagens esta liberado para conversas e interacoes. Respeitem as regras e tenham um excelente dia!')
-                  .replace(/\{grupo\}/g, groupName);
-                await this.sock.sendMessage(groupId, { text: msg });
-              }
+              target.isReadOnly = false;
+              await this.sock.sendMessage(groupId, {
+                text: `🔓 @${senderPhone}, grupo reaberto com sucesso! O chat está liberado para todos os membros.`,
+                mentions: [sender],
+              });
+
               storage.addGroupSecurityEvent({
                 groupId,
                 groupName,
@@ -1374,11 +1592,80 @@ export class WhatsAppService {
                 participantPhone: senderPhone,
                 action: 'group_opened',
                 flag: 'admin_command',
-                details: `Comando ${cmdPrefix}abrir executado pelo administrador +${senderPhone}.`,
+                details: `Grupo destrancado via comando com menção pelo administrador +${senderPhone}.`,
+                automatedActionTaken: 'Grupo reaberto para membros',
+              });
+            } catch (err: any) {
+              await this.sock.sendMessage(groupId, { text: `❌ Falha ao abrir grupo: ${err.message}` });
+            }
+            continue;
+          }
+        }
+
+        const isLockIntent =
+          cmd === 'fechar' || cmd === 'trancar' || cmd === 'bloquear' || cmd === 'lock' || cmd === 'silenciar' ||
+          /\b(fech(a|ar|e)|tranc(a|ar|e)|silenci(a|ar|e)|trav(a|ar|e)|bloquei(a|ar|e))\s+(o\s+)?(grupo|comunidade|chat|mensagens|tudo)\b/i.test(cleanTextNorm) ||
+          /\b(tranca\s+tudo|fecha\s+tudo|trancar\s+grupo|fechar\s+grupo)\b/i.test(cleanTextNorm);
+
+        const isUnlockIntent =
+          cmd === 'abrir' || cmd === 'destrancar' || cmd === 'desbloquear' || cmd === 'unlock' || cmd === 'liberar' ||
+          /\b(abr(e|ir|a)|destranc(a|ar|e)|desbloquei(a|ar|e)|liber(a|ar|e)|destrav(a|ar|e))\s+(o\s+)?(grupo|comunidade|chat|mensagens|tudo)\b/i.test(cleanTextNorm) ||
+          /\b(destranca\s+tudo|abre\s+tudo|destrancar\s+grupo|abrir\s+grupo)\b/i.test(cleanTextNorm);
+
+        // Se for comando explícito com prefixo mas remetente NÃO for admin, informa educadamente
+        if (hasPrefix && (cmd === 'fechar' || cmd === 'trancar' || cmd === 'abrir' || cmd === 'destrancar' || cmd === 'ban') && !isAdmin) {
+          await this.sock.sendMessage(groupId, {
+            text: `⚠️ Olá @${senderPhone}, comandos de administração e trancamento de grupo são restritos aos administradores oficiais da comunidade.`,
+            mentions: [sender],
+          });
+          continue;
+        }
+
+        if (secConfig.adminCommands?.enabled && isAdmin && (hasPrefix || isLockIntent || isUnlockIntent)) {
+          console.log(`[Admin Command] Ação detectada de +${senderPhone} no grupo "${groupName}": "${text}"`);
+
+          if (isLockIntent) {
+            try {
+              await this.setGroupAnnounce(groupId, true);
+              target.isReadOnly = true;
+              const msg = (secConfig.nightMode?.closeMessage || '🔒 *Aviso da Administração:* O grupo {grupo} está temporariamente fechado para mensagens. O chat foi silenciado para moderação e descanso. Amanhã retornaremos com as atividades normais!')
+                .replace(/\{grupo\}/g, groupName);
+              await this.sock.sendMessage(groupId, { text: msg });
+              storage.addGroupSecurityEvent({
+                groupId,
+                groupName,
+                participantId: sender,
+                participantPhone: senderPhone,
+                action: 'group_closed',
+                flag: 'admin_command',
+                details: `Comando de trancamento de grupo executado pelo administrador +${senderPhone}.`,
+                automatedActionTaken: 'Grupo silenciado para membros com aviso',
+              });
+            } catch (err: any) {
+              await this.sock.sendMessage(groupId, { text: `[Erro] Falha ao fechar/trancar grupo: ${err.message}` });
+            }
+            continue;
+          }
+
+          if (isUnlockIntent) {
+            try {
+              await this.setGroupAnnounce(groupId, false);
+              target.isReadOnly = false;
+              const msg = (secConfig.nightMode?.openMessage || '🔓 *Aviso da Administração:* O grupo {grupo} está aberto! O envio de mensagens está liberado para todos os membros. Participem com cordialidade e respeitem as regras!')
+                .replace(/\{grupo\}/g, groupName);
+              await this.sock.sendMessage(groupId, { text: msg });
+              storage.addGroupSecurityEvent({
+                groupId,
+                groupName,
+                participantId: sender,
+                participantPhone: senderPhone,
+                action: 'group_opened',
+                flag: 'admin_command',
+                details: `Comando de abertura/destrancamento de grupo executado pelo administrador +${senderPhone}.`,
                 automatedActionTaken: 'Grupo aberto para todos com saudacao',
               });
             } catch (err: any) {
-              await this.sock.sendMessage(groupId, { text: `[Erro] Falha ao abrir grupo: ${err.message}` });
+              await this.sock.sendMessage(groupId, { text: `[Erro] Falha ao abrir/destrancar grupo: ${err.message}` });
             }
             continue;
           }
@@ -1934,6 +2221,59 @@ export class WhatsAppService {
         }
 
         // ---------------------------------------------------------
+        // 4.5 INSPEÇÃO MINUCIOSA DE REGRAS ESPECÍFICAS DE CADA GRUPO
+        // ---------------------------------------------------------
+        const groupRules = target?.description?.trim();
+        if (groupRules && groupRules.length > 20 && !isAdmin) {
+          try {
+            const ruleCheck = await aiAnalyzer.checkCustomGroupRules({
+              messageText: text,
+              groupName,
+              groupRules,
+            });
+
+            if (ruleCheck.violated) {
+              console.log(`[Regras do Grupo] Publicação de +${senderPhone} viola regras em "${groupName}": ${ruleCheck.reason}`);
+              try {
+                await this.sock.sendMessage(groupId, { delete: m.key });
+              } catch (e) {}
+
+              storage.addGroupSecurityEvent({
+                groupId,
+                groupName,
+                participantId: sender,
+                participantPhone: senderPhone,
+                action: 'msg_deleted',
+                flag: 'bad_words',
+                details: `Publicação não permitida pelas regras locais: ${ruleCheck.reason}`,
+                automatedActionTaken: 'Mensagem apagada automaticamente pela IA de Regras',
+              });
+
+              AlertNotificationService.notifyViolationAction({
+                groupName,
+                senderPhone,
+                violationType: 'Desacordo com Regras do Grupo',
+                actionTaken: 'Mensagem apagada',
+                contentSnippet: ruleCheck.reason,
+              }).catch(() => {});
+              continue;
+            } else if (ruleCheck.requiresReview) {
+              // Dúvida da IA: Notifica os administradores nos 3 canais (WhatsApp, Telegram e Discord)
+              AlertNotificationService.notifyHumanReviewRequired({
+                groupName,
+                senderPhone,
+                messageSnippet: text.slice(0, 160),
+                reason: ruleCheck.reason,
+                confidence: ruleCheck.confidence,
+                suggestedAction: 'Avaliar no grupo se a publicação deve ser mantida ou removida',
+              }).catch(() => {});
+            }
+          } catch (ruleErr) {
+            console.warn('[Regras do Grupo] Erro ao checar regras do grupo:', ruleErr);
+          }
+        }
+
+        // ---------------------------------------------------------
         // 5. ATENDIMENTO CONVERSACIONAL HUMANIZADO POR IA (COM DESVIO SEGURO E CHAMADA DE ADMS)
         // ---------------------------------------------------------
         const chatCfg = secConfig.humanizedChat;
@@ -1992,7 +2332,8 @@ export class WhatsAppService {
                 target,
                 chatCfg,
                 hasSensitiveKeyword,
-                m
+                m,
+                isAdmin
               ).catch((chatErr) => {
                 console.warn('[Humanized Chat] Falha ao processar resposta humanizada:', chatErr?.message);
               });
@@ -2049,17 +2390,18 @@ export class WhatsAppService {
     target: WhatsAppGroupTarget,
     chatCfg: HumanizedChatConfig,
     hasSensitiveKeyword: boolean,
-    rawMsg?: any
+    rawMsg?: any,
+    isAdmin?: boolean
   ): Promise<void> {
     if (!this.sock) return;
 
     try {
-      // 1. Simulação visual de digitação ("digitando...") disparada em background (não bloqueia a chamada da IA)
+      // 1. Simulação visual de digitação ("digitando...") disparada em background
       if (chatCfg.simulateTypingDelay) {
         this.sock.sendPresenceUpdate('composing', groupId).catch(() => {});
       }
 
-      // 2. Geração rápida da resposta humanizada via IA
+      // 2. Geração rápida da resposta humanizada via IA com detecção de intenção
       const res = await aiAnalyzer.generateHumanizedReply({
         messageText: incomingText,
         senderName: senderPhone ? `+${senderPhone}` : 'Membro',
@@ -2067,7 +2409,39 @@ export class WhatsAppService {
         groupName,
         chatConfig: chatCfg,
         isSensitiveDetected: hasSensitiveKeyword,
+        isAdmin,
       });
+
+      // 3. Execução de Ações Operacionais de Grupo solicitadas por Administradores
+      if (isAdmin && groupId.endsWith('@g.us')) {
+        if (res.actionIntent === 'lock_group') {
+          await this.setGroupAnnounce(groupId, true).catch(() => {});
+          target.isReadOnly = true;
+          storage.addGroupSecurityEvent({
+            groupId,
+            groupName,
+            participantId: senderJid,
+            participantPhone: senderPhone,
+            action: 'group_closed',
+            flag: 'admin_command',
+            details: `Grupo trancado via comando em linguagem natural do admin +${senderPhone}.`,
+            automatedActionTaken: 'Grupo silenciado para membros',
+          });
+        } else if (res.actionIntent === 'unlock_group') {
+          await this.setGroupAnnounce(groupId, false).catch(() => {});
+          target.isReadOnly = false;
+          storage.addGroupSecurityEvent({
+            groupId,
+            groupName,
+            participantId: senderJid,
+            participantPhone: senderPhone,
+            action: 'group_opened',
+            flag: 'admin_command',
+            details: `Grupo destrancado via comando em linguagem natural do admin +${senderPhone}.`,
+            automatedActionTaken: 'Grupo reaberto para mensagens de todos',
+          });
+        }
+      }
 
       let finalReply = res.replyText;
       let mentions: string[] = [senderJid];
@@ -2266,14 +2640,30 @@ export class WhatsAppService {
     if (!secConfig.enabled || !secConfig.nightMode?.enabled) return;
 
     const now = new Date();
-    const currentHour = now.getHours();
-    const currentMinute = now.getMinutes();
+    // Obtém hora e minuto no fuso horário do Brasil (America/Sao_Paulo) de forma determinística
+    let currentHour = now.getHours();
+    let currentMinute = now.getMinutes();
+    try {
+      const parts = new Intl.DateTimeFormat('pt-BR', {
+        timeZone: 'America/Sao_Paulo',
+        hour: 'numeric',
+        minute: 'numeric',
+        hour12: false,
+      }).formatToParts(now);
+      const h = parts.find((p) => p.type === 'hour')?.value;
+      const m = parts.find((p) => p.type === 'minute')?.value;
+      if (h !== undefined && m !== undefined) {
+        currentHour = parseInt(h, 10);
+        currentMinute = parseInt(m, 10);
+      }
+    } catch {}
+
     const currentTimeKey = `${now.toISOString().slice(0, 10)}_${currentHour}:${currentMinute}`;
     if (this.lastNightModeActionDate === currentTimeKey) return;
 
     const closeHour = secConfig.nightMode.closeHour ?? 22;
     const closeMinute = secConfig.nightMode.closeMinute ?? 0;
-    const openHour = secConfig.nightMode.openHour ?? 8;
+    const openHour = secConfig.nightMode.openHour ?? 7;
     const openMinute = secConfig.nightMode.openMinute ?? 0;
 
     const isCloseTime = currentHour === closeHour && currentMinute === closeMinute;

@@ -10,11 +10,15 @@ async function seed() {
 
     const args = process.argv.slice(2);
     const username = args[0] || 'admin';
-    const password = args[1] || 'Ale&Lili1001';
-    const phone = args[2] || '5521991661881';
-    const name = args[3] || 'Ale Ramos Oliveira';
-    const role = args[4] || 'superhiperadmin';
-    const email = args[5] || 'ale.ramos.oliveira@hotmail.com';
+    const password = args[1] || process.env.ADMIN_INITIAL_PASSWORD;
+    const phone = args[2] || process.env.ADMIN_INITIAL_PHONE;
+    const name = args[3] || process.env.ADMIN_INITIAL_NAME;
+    const role = args[4] || process.env.ADMIN_INITIAL_ROLE || 'superhiperadmin';
+    const email = args[5] || process.env.ADMIN_INITIAL_EMAIL;
+    if (!password || !phone || !name || !email) {
+        console.error('[SEED] Informe senha, telefone, nome e email do administrador por argumentos ou variaveis ADMIN_INITIAL_*.');
+        process.exit(1);
+    }
     const id = '00000000-0000-4000-8000-000000000001';
 
     try {

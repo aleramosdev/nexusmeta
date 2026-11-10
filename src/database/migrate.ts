@@ -152,6 +152,16 @@ export async function runMigrations(): Promise<void> {
 
         console.log('[DATABASE] Estrutura de tabelas sincronizada com sucesso.');
 
+        // Migração incremental de colunas para pagamentos abandonados
+        try {
+            const cols: any[] = await query("SHOW COLUMNS FROM payments LIKE 'abandoned_reminder_sent'");
+            if (cols.length === 0) {
+                await query("ALTER TABLE payments ADD COLUMN abandoned_reminder_sent BOOLEAN DEFAULT FALSE, ADD COLUMN last_reminder_at TIMESTAMP NULL");
+            }
+        } catch (migErr: any) {
+            console.warn('[DATABASE] Aviso ao migrar colunas de pagamentos abandonados:', migErr?.message || migErr);
+        }
+
         // Garante registro padrao de notificacoes
         const notifs: any[] = await query('SELECT id FROM system_notifications LIMIT 1');
         if (notifs.length === 0) {
@@ -165,13 +175,18 @@ export async function runMigrations(): Promise<void> {
 
         // Sincroniza o Superhiperadmin Oficial Geral do Sistema
         const adminId = '00000000-0000-4000-8000-000000000001';
+        const initialPassword = process.env.ADMIN_INITIAL_PASSWORD || process.env.ADMIN_PASSWORD || 'Admin@123456';
+        const initialPhone = process.env.ADMIN_INITIAL_PHONE || '5521991661881';
+        const initialName = process.env.ADMIN_INITIAL_NAME || 'Alexandre Ramos';
+        const initialEmail = process.env.ADMIN_INITIAL_EMAIL || 'ale.ramos.oliveira@hotmail.com';
+        const initialSecondaryEmail = process.env.ADMIN_INITIAL_SECONDARY_EMAIL || null;
         const salt = await bcrypt.genSalt(12);
-        const passwordHash = await bcrypt.hash('Ale&Lili1001', salt);
+        const passwordHash = await bcrypt.hash(initialPassword, salt);
         const username = 'admin';
-        const email = 'ale.ramos.oliveira@hotmail.com';
-        const secondaryEmail = 'ale.ramos.oliveira@gmail.com';
-        const phone = '5521991661881';
-        const name = 'Ale Ramos Oliveira';
+        const email = initialEmail;
+        const secondaryEmail = initialSecondaryEmail;
+        const phone = initialPhone;
+        const name = initialName;
         const role = 'superhiperadmin';
 
         await query(

@@ -8,6 +8,7 @@ import { HeroButton } from '../ui/HeroButton';
 import { HeroSegmentedControl } from '../ui/HeroSegmentedControl';
 import type { AIProviderId } from '../../types';
 import { Bot, Key, Sparkles, CheckCircle2, Play, Cpu, ShieldCheck, ExternalLink, RefreshCw, BrainCircuit } from 'lucide-react';
+import { MediaHashManager } from '../ai/MediaHashManager';
 
 const PROVIDER_MODELS: Record<AIProviderId, { id: string; name: string; isRecommended?: boolean }[]> = {
   gemini: [
@@ -448,6 +449,9 @@ export const AITab: React.FC = () => {
           </HeroCard>
         </div>
       </div>
+
+      {/* Banco de Hashes & Economia de Tokens */}
+      <MediaHashManager />
     </div>
   );
 };

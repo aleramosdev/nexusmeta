@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { query } from '../database/connection.js';
 import { whatsapp } from './whatsapp.js';
@@ -26,6 +27,30 @@ class MercadoPagoService {
     return process.env.MERCADO_PAGO_WEBHOOK_URL || 'https://academia-oracular.web.app/api/payments/webhook';
   }
 
+  public verifyWebhookSignature(body: any, queryParams: any, headers: Record<string, unknown>): boolean {
+    if (!this.webhookSecret) return false;
+    const signature = String(headers['x-signature'] || headers['X-Signature'] || '');
+    const requestId = String(headers['x-request-id'] || headers['X-Request-Id'] || '');
+    const paymentId = String(body?.data?.id || queryParams?.id || queryParams?.['data.id'] || '');
+    if (!signature || !requestId || !paymentId) return false;
+
+    const values = Object.fromEntries(
+      signature.split(',').map((part) => {
+        const [key, value] = part.trim().split('=');
+        return [key, value];
+      })
+    );
+    const timestamp = values.ts;
+    const receivedHash = values.v1;
+    if (!timestamp || !receivedHash) return false;
+
+    const manifest = `id:${paymentId};request-id:${requestId};ts:${timestamp};`;
+    const expectedHash = crypto.createHmac('sha256', this.webhookSecret).update(manifest).digest('hex');
+    const received = Buffer.from(receivedHash, 'utf8');
+    const expected = Buffer.from(expectedHash, 'utf8');
+    return received.length === expected.length && crypto.timingSafeEqual(received, expected);
+  }
+
   /**
    * Cria uma cobrança PIX dinâmica no Mercado Pago
    */
@@ -44,12 +69,35 @@ class MercadoPagoService {
 
     const amount = Number(plan?.value) > 0 ? Number(plan?.value) : 97.00;
     const planName = plan?.name || 'Licença Admin Vitalício / Mensal';
+    const competence = new Date().toISOString().slice(0, 7);
+    try {
+      const existing: any[] = await query(
+        `SELECT external_payment_id AS paymentId, status, qr_code AS qrCode,
+                qr_code_base64 AS qrCodeBase64, amount, created_at
+         FROM payments
+         WHERE user_id = ? AND plan_name = ? AND amount = ? AND status IN ('pending', 'in_process')
+         ORDER BY created_at DESC LIMIT 1`,
+        [user.id, planName, amount]
+      );
+      const pending = existing[0];
+      if (pending?.paymentId && pending.qrCode) {
+        return {
+          paymentId: String(pending.paymentId),
+          status: String(pending.status),
+          qrCode: String(pending.qrCode),
+          qrCodeBase64: String(pending.qrCodeBase64 || ''),
+          amount: Number(pending.amount),
+        };
+      }
+    } catch (dbErr) {
+      console.warn('[MercadoPago] Não foi possível consultar PIX pendente:', dbErr);
+    }
     const email = (user.email && user.email.includes('@')) ? user.email.trim() : 'cliente@botwhatsapp.local';
     const nameParts = user.name.trim().split(' ');
     const firstName = nameParts[0] || 'Cliente';
     const lastName = nameParts.slice(1).join(' ') || 'Assinante';
 
-    const idempotencyKey = `pix_${user.id}_${Date.now()}`;
+    const idempotencyKey = `pix_${user.id}_${competence}_${amount.toFixed(2)}`;
     const payload = {
       transaction_amount: amount,
       description: `Ativação ${planName} - Bot WhatsApp`,
@@ -114,6 +162,16 @@ class MercadoPagoService {
           user.phone || null,
           planName,
         ]
+      );
+      await query(
+        `INSERT INTO billing_invoices
+          (id, user_id, competence, amount, status, external_payment_id, due_at)
+         VALUES (?, ?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 3 DAY))
+         ON DUPLICATE KEY UPDATE
+           external_payment_id = VALUES(external_payment_id),
+           amount = VALUES(amount),
+           status = IF(status = 'approved', status, VALUES(status))`,
+        [uuidv4(), user.id, competence, amount, status === 'approved' ? 'approved' : 'pending', paymentId]
       );
     } catch (dbErr) {
       console.warn('[MercadoPago] Aviso ao registrar tabela payments:', dbErr);
@@ -197,12 +255,40 @@ class MercadoPagoService {
 
     // 1. Atualiza registro na tabela payments
     try {
-      await query(
-        `UPDATE payments SET status = 'approved', paid_at = NOW() WHERE external_payment_id = ?`,
+      const registeredRows: any[] = await query(
+        `SELECT user_id, amount, status FROM payments WHERE external_payment_id = ? LIMIT 1`,
         [paymentId]
       );
+      const registered = registeredRows[0];
+      if (!registered) {
+        console.error(`[MercadoPago] Pagamento ${paymentId} não possui cobrança local correspondente.`);
+        return;
+      }
+      if (Math.abs(Number(registered.amount) - Number(amount)) > 0.01) {
+        console.error(`[MercadoPago] Valor divergente no pagamento ${paymentId}; baixa rejeitada.`);
+        return;
+      }
+      const result: any = await query(
+        `UPDATE payments SET status = 'approved', paid_at = NOW()
+         WHERE external_payment_id = ? AND status <> 'approved'`,
+        [paymentId]
+      );
+      if (result?.affectedRows === 0) {
+        return;
+      }
+      await query(
+        `UPDATE billing_invoices
+         SET status = 'approved', paid_at = NOW()
+         WHERE external_payment_id = ?`,
+        [paymentId]
+      );
+      if (!userId || userId !== registered.user_id) {
+        console.error(`[MercadoPago] Usuário divergente no metadata do pagamento ${paymentId}; baixa rejeitada.`);
+        return;
+      }
     } catch (e) {
-      console.warn('[MercadoPago] Aviso ao atualizar tabela payments:', e);
+      console.error('[MercadoPago] Não foi possível validar a cobrança local; baixa interrompida:', e);
+      return;
     }
 
     if (!userId) {
@@ -210,11 +296,12 @@ class MercadoPagoService {
       return;
     }
 
-    // 2. Promove usuário no MySQL
+    // 2. Promove usuário no MySQL e reativa a conta imediatamente
     try {
       await query(
         `UPDATE users
          SET role = 'admin',
+             is_active = 1,
              is_trial = 0,
              trial_ends_at = NULL,
              billing_status = 'active',

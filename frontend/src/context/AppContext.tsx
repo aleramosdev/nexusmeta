@@ -15,7 +15,6 @@ import type {
   LoginResponse,
 } from '../types';
 import { api, getAuthToken, setAuthToken, getTargetTenantId, setTargetTenantId } from '../services/api';
-import { firestoreAuth } from '../services/firestoreAuth';
 
 export type UserMode = 'simple' | 'advanced';
 
@@ -151,7 +150,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       },
     },
     safety: {
-      dryRun: false,
+      dryRun: true,
       minDelaySeconds: 135,
       maxDelaySeconds: 315,
       intraGroupDelaySeconds: 6,
@@ -239,23 +238,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Login handler
   const login = async (credentials: { username: string; password: string; deviceToken?: string; deviceName?: string; preferredChannel?: 'whatsapp' | 'email' | 'sms' | 'all' }): Promise<LoginResponse> => {
-    try {
-      const res = await api.login(credentials);
-      if (res.requires2FA) {
-        return res;
-      }
-      if (res.token && res.user) {
-        completeLogin(res.user, res.token);
-      }
-      return res;
-    } catch (err: any) {
-      console.warn('[AppContext] Tentando autenticação direta no Cloud Firestore...', err);
-      const res = await firestoreAuth.login(credentials);
-      if (res.token && res.user) {
-        completeLogin(res.user, res.token);
-      }
+    const res = await api.login(credentials);
+    if (res.requires2FA) {
       return res;
     }
+    if (res.token && res.user) {
+      completeLogin(res.user, res.token);
+    }
+    return res;
   };
 
   const complete2FA = async (data: { tempToken: string; code: string; deviceToken?: string; deviceName?: string; rememberDevice?: boolean }): Promise<LoginResponse> => {

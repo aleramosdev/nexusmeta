@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { query } from '../database/connection.js';
 import { whatsapp } from '../services/whatsapp.js';
+import { JWT_SECRET } from '../config/security.js';
 
 export interface AuthenticatedUser {
     id: string;
@@ -22,9 +23,7 @@ declare global {
     }
 }
 
-const JWT_SECRET = process.env.JWT_SECRET || 'botwhatsapp_super_secure_jwt_secret_key_8492049182390123';
-
-export async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
+export async function requireAuth(req: Request, res: Response, next: NextFunction, allowBillingAccess = false): Promise<void> {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
         res.status(401).json({ error: 'Acesso nao autorizado. Token de autenticacao ausente ou invalido.' });
@@ -68,7 +67,13 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
         }
 
         // Verificação de Expiração do Teste de 48 Horas para Operadores
-        if (user.role === 'user' && Boolean(user.is_trial) && user.trial_ends_at && new Date(user.trial_ends_at) < new Date()) {
+        if (
+            user.role === 'user' &&
+            Boolean(user.is_trial) &&
+            user.trial_ends_at &&
+            new Date(user.trial_ends_at) < new Date() &&
+            !allowBillingAccess
+        ) {
             // Atualiza status para bloqueado
             await query(`UPDATE users SET billing_status = 'blocked', is_active = 0 WHERE id = ?`, [user.id]).catch(() => {});
 
@@ -95,10 +100,16 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
             return;
         }
 
-        if (!user.is_active || user.billing_status === 'blocked') {
+        if (
+            user.role !== 'superhiperadmin' &&
+            user.role !== 'superadmin' &&
+            (!user.is_active || user.billing_status !== 'active') &&
+            !allowBillingAccess
+        ) {
             res.status(403).json({
-                error: 'Esta conta de usuario foi pausada ou bloqueada. Entre em contato com o administrador para regularizacao.',
+                error: 'Esta conta de usuario esta pausada ou inadimplente. Regularize o pagamento para liberar o sistema.',
                 isBlocked: true,
+                billingStatus: user.billing_status,
                 contactPhone: '5521991661881'
             });
             return;
@@ -139,6 +150,10 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     } catch (err: any) {
         res.status(401).json({ error: 'Token de autenticacao expirado ou invalido. Efetue login novamente.' });
     }
+}
+
+export async function requireAuthWithBillingAccess(req: Request, res: Response, next: NextFunction): Promise<void> {
+    return requireAuth(req, res, next, true);
 }
 
 export function requireAdmin(req: Request, res: Response, next: NextFunction): void {

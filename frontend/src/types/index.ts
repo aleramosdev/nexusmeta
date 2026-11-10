@@ -371,9 +371,9 @@ export interface GroupSecurityEvent {
   groupName: string;
   participantId: string;
   participantPhone: string;
-  action: 'join' | 'leave' | 'remove' | 'warn' | 'link_revoked' | 'msg_deleted' | 'group_closed' | 'group_opened' | 'request_approved' | 'request_rejected' | 'presentation_welcome' | 'presentation_done' | 'presentation_kick' | 'humanized_chat_reply' | 'description_updated';
+  action: 'join' | 'leave' | 'remove' | 'warn' | 'link_revoked' | 'msg_deleted' | 'group_closed' | 'group_opened' | 'promote' | 'demote' | 'request_approved' | 'request_rejected' | 'presentation_welcome' | 'presentation_done' | 'presentation_kick' | 'humanized_chat_reply' | 'description_updated';
   details: string;
-  flag?: 'blacklist' | 'international' | 'bot_detected' | 'anti_link' | 'malicious_link' | 'anti_flood' | 'anti_crash' | 'bad_words' | 'admin_command' | 'presentation_timeout' | 'presentation_completed' | 'normal';
+  flag?: 'blacklist' | 'international' | 'bot_detected' | 'anti_link' | 'malicious_link' | 'anti_flood' | 'anti_crash' | 'bad_words' | 'admin_command' | 'presentation_timeout' | 'presentation_completed' | 'sensitive_deflection' | 'normal' | string;
   automatedActionTaken?: string;
 }
 
@@ -397,6 +397,7 @@ export interface WhatsAppStatus {
   userLid: string | null;
   lastConnectedAt: string | null;
   errorMessage: string | null;
+  error?: string | null;
   qrAvailable: boolean;
   qrCodeDataUrl: string | null;
 }
@@ -517,6 +518,7 @@ export interface NetworkProxy {
 
 export interface WhatsAppInstance {
   id: string;
+  userId?: string | null;
   name: string;
   phoneNumber?: string | null;
   status: 'connected' | 'connecting' | 'disconnected' | 'qrcode';
@@ -597,4 +599,58 @@ export interface SwarmPredictionResult {
   criticalObjections: string[];
   suggestedImprovement: string;
   swarmWisdom: string;
+}
+
+export interface MediaHashRecord {
+  id?: number;
+  hash: string;
+  media_type: 'image' | 'sticker' | 'video' | 'audio';
+  verdict: 'safe' | 'prohibited' | 'suspicious';
+  category?: string | null;
+  confidence?: number;
+  reason?: string | null;
+  hit_count: number;
+  first_seen_at?: string;
+  last_seen_at?: string;
+}
+
+export interface MediaHashStats {
+  totalHashes: number;
+  totalHits: number;
+  safeCount: number;
+  prohibitedCount: number;
+  suspiciousCount: number;
+  tokensSavedEstimate: number;
+}
+
+export interface AbandonedFunnelStats {
+  totalPending: number;
+  remindersSent: number;
+  recoveredCount: number;
+  recoveredAmount: number;
+  conversionRate: number;
+}
+
+export interface WarmupLogRecord {
+  id: string;
+  scheduleId?: string | null;
+  sourceInstanceId: string;
+  targetInstanceId: string;
+  sourceName?: string | null;
+  targetName?: string | null;
+  sourcePhone?: string | null;
+  targetPhone?: string | null;
+  message: string;
+  delaySeconds: number;
+  status: string;
+  createdAt: string;
+}
+
+export interface WarmupEngineStats {
+  isActive: boolean;
+  totalSchedules: number;
+  activeSchedules: number;
+  totalExchangesAllTime: number;
+  todayExchanges: number;
+  recentLogs: WarmupLogRecord[];
 }

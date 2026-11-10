@@ -176,6 +176,22 @@ CREATE TABLE IF NOT EXISTS chip_warming_schedules (
     CONSTRAINT fk_warm_tgt FOREIGN KEY (target_instance_id) REFERENCES whatsapp_instances(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Logs de Troca de Mensagens de Aquecimento Orgânico P2P
+CREATE TABLE IF NOT EXISTS chip_warming_logs (
+    id VARCHAR(36) PRIMARY KEY,
+    schedule_id VARCHAR(36) NULL,
+    source_instance_id VARCHAR(36) NOT NULL,
+    target_instance_id VARCHAR(36) NOT NULL,
+    source_phone VARCHAR(50) NULL,
+    target_phone VARCHAR(50) NULL,
+    message TEXT NOT NULL,
+    delay_seconds INT DEFAULT 0,
+    status VARCHAR(50) NOT NULL DEFAULT 'sent',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_warming_logs_created (created_at),
+    INDEX idx_warming_logs_schedule (schedule_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Tabela de Notificacoes e Alertas (Telegram & Discord)
 CREATE TABLE IF NOT EXISTS system_notifications (
     id VARCHAR(36) PRIMARY KEY,
@@ -292,11 +308,32 @@ CREATE TABLE IF NOT EXISTS payments (
     payer_phone VARCHAR(50),
     plan_name VARCHAR(100),
     paid_at DATETIME NULL,
+    abandoned_reminder_sent BOOLEAN DEFAULT FALSE,
+    last_reminder_at TIMESTAMP NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     INDEX idx_user_id (user_id),
     INDEX idx_external_payment_id (external_payment_id),
-    INDEX idx_status (status)
+    INDEX idx_status (status),
+    INDEX idx_abandoned (status, abandoned_reminder_sent, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Faturas associadas ao ciclo mensal. A competência evita PIX duplicado.
+CREATE TABLE IF NOT EXISTS billing_invoices (
+    id VARCHAR(36) PRIMARY KEY,
+    user_id VARCHAR(36) NOT NULL,
+    competence CHAR(7) NOT NULL,
+    amount DECIMAL(10, 2) NOT NULL,
+    status ENUM('pending', 'approved', 'overdue', 'blocked', 'cancelled') NOT NULL DEFAULT 'pending',
+    external_payment_id VARCHAR(100) NULL,
+    due_at DATETIME NOT NULL,
+    paid_at DATETIME NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_invoice_user_competence (user_id, competence),
+    UNIQUE KEY uq_invoice_external_payment (external_payment_id),
+    INDEX idx_invoice_status_due (status, due_at),
+    CONSTRAINT fk_invoice_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Tabela de Dispositivos Confiáveis (Dispensa 2FA em dispositivos já autenticados)
@@ -311,4 +348,23 @@ CREATE TABLE IF NOT EXISTS trusted_devices (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_user_id (user_id),
     INDEX idx_device_token (device_token)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Tabela de Hashes de Mídias e Conteúdos (Imagens, Figurinhas, Emojis, Áudios e Textos)
+-- Evita chamadas repetidas à IA externa, economizando 100% de tokens em conteúdos duplicados
+CREATE TABLE IF NOT EXISTS media_hashes (
+    id VARCHAR(36) PRIMARY KEY,
+    hash VARCHAR(64) NOT NULL UNIQUE,
+    media_type ENUM('sticker', 'image', 'audio', 'video', 'text', 'emoji') NOT NULL DEFAULT 'image',
+    verdict ENUM('allowed', 'blocked', 'needs_review') NOT NULL DEFAULT 'allowed',
+    category VARCHAR(50) NOT NULL DEFAULT 'safe',
+    reason TEXT NULL,
+    hit_count INT DEFAULT 1,
+    first_seen_group_id VARCHAR(100) NULL,
+    first_seen_sender_phone VARCHAR(50) NULL,
+    last_hit_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_media_hash (hash),
+    INDEX idx_media_verdict (verdict),
+    INDEX idx_media_type (media_type)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

@@ -20,7 +20,6 @@ import type {
   SwarmPredictionResult,
   PendingMemberPresentation,
 } from '../types';
-import { firestoreAuth } from './firestoreAuth';
 
 const API_BASE = '/api';
 
@@ -47,12 +46,6 @@ export function setTargetTenantId(id: string | null) {
     localStorage.removeItem('bot_target_tenant_id');
   }
 }
-
-export const isFirebaseHosting =
-  typeof window !== 'undefined' &&
-  (window.location.hostname.endsWith('web.app') ||
-   window.location.hostname.endsWith('firebaseapp.com') ||
-   window.location.hostname.includes('firebase'));
 
 async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
   const token = getAuthToken();
@@ -105,21 +98,10 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
 export const api = {
   // Autenticacao e Seguranca
   login: async (credentials: { username: string; password: string; deviceToken?: string; deviceName?: string; preferredChannel?: 'whatsapp' | 'email' | 'sms' | 'all' }) => {
-    // Se estiver no Firebase Hosting, usar direto o Firestore sem requisição HTML intermediária
-    if (isFirebaseHosting) {
-      console.info('[Auth] Ambiente Firebase Hosting detectado. Autenticando diretamente via Cloud Firestore.');
-      return await firestoreAuth.login(credentials);
-    }
-
-    try {
-      return await request<LoginResponse>('/auth/login', {
-        method: 'POST',
-        body: JSON.stringify(credentials),
-      });
-    } catch (err: any) {
-      console.info('[Auth] Fallback ativado: autenticando via Cloud Firestore.');
-      return await firestoreAuth.login(credentials);
-    }
+    return await request<LoginResponse>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(credentials),
+    });
   },
   verify2FA: (data: { tempToken: string; code: string; deviceToken?: string; deviceName?: string; rememberDevice?: boolean }) =>
     request<LoginResponse>('/auth/verify-2fa', {
@@ -144,19 +126,7 @@ export const api = {
     }),
   getMe: async () => {
     const saved = localStorage.getItem('bot_auth_user');
-    if (isFirebaseHosting && saved) {
-      try {
-        return { user: JSON.parse(saved) };
-      } catch {}
-    }
-    try {
-      return await request<{ user: UserPublicProfile }>('/auth/me');
-    } catch (err: any) {
-      if (saved) {
-        return { user: JSON.parse(saved) };
-      }
-      throw err;
-    }
+    return await request<{ user: UserPublicProfile }>('/auth/me');
   },
   forgotPassword: (identifier: string) =>
     request<ForgotPasswordResponse>('/auth/forgot-password', {
@@ -171,14 +141,7 @@ export const api = {
 
   // Gerenciamento de Usuarios (Exclusivo Administradores)
   getUsers: async () => {
-    if (isFirebaseHosting) {
-      return await firestoreAuth.getUsers();
-    }
-    try {
-      return await request<UserPublicProfile[]>('/users');
-    } catch (err: any) {
-      return await firestoreAuth.getUsers();
-    }
+    return await request<UserPublicProfile[]>('/users');
   },
   createUser: async (user: {
     username: string;
@@ -195,19 +158,10 @@ export const api = {
     is_trial?: boolean;
     trial_ends_at?: string | null;
   }) => {
-    if (isFirebaseHosting) {
-      const saved = await firestoreAuth.saveUser(user as any);
-      return { message: 'Usuário salvo com sucesso no Firestore', user: saved };
-    }
-    try {
-      return await request<{ message: string; user: UserPublicProfile }>('/users', {
-        method: 'POST',
-        body: JSON.stringify(user),
-      });
-    } catch (err: any) {
-      const saved = await firestoreAuth.saveUser(user as any);
-      return { message: 'Usuário salvo com sucesso no Firestore', user: saved };
-    }
+    return await request<{ message: string; user: UserPublicProfile }>('/users', {
+      method: 'POST',
+      body: JSON.stringify(user),
+    });
   },
   updateUser: (
     id: string,
@@ -288,6 +242,9 @@ export const api = {
   connectWhatsApp: () => request<{ success: boolean; message: string }>('/whatsapp/connect', { method: 'POST' }),
   disconnectWhatsApp: () => request<{ success: boolean; message: string }>('/whatsapp/disconnect', { method: 'POST' }),
   syncGroups: () => request<{ success: boolean; count: number; targets: WhatsAppGroupTarget[] }>('/whatsapp/sync-groups', { method: 'POST' }),
+  getInstanceSession: (id: string) => request<any>(`/instances/${id}/session`),
+  connectInstanceSession: (id: string) => request<any>(`/instances/${id}/session/connect`, { method: 'POST' }),
+  disconnectInstanceSession: (id: string) => request<any>(`/instances/${id}/session/disconnect`, { method: 'POST' }),
 
   // Promotions
   getPromotions: () => request<{ success: boolean; promotions: PromotionItem[] }>('/promotions'),
@@ -677,6 +634,20 @@ export const api = {
       method: 'DELETE',
     }),
 
+  // Auditoria e Operações de IA
+  deepAuditAllGroups: () =>
+    request<{ success: boolean; report: any }>('/ai/deep-audit-groups'),
+  generateRawAiText: (prompt: string, options?: any) =>
+    request<{ success: boolean; result: string }>('/ai/test', {
+      method: 'POST',
+      body: JSON.stringify({ prompt, ...(options || {}) }),
+    }),
+  startAutomation: (payload?: any) =>
+    request<{ success: boolean }>('/automation/start', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+
   // Notificacoes & Alertas (Telegram & Discord)
   getSystemNotifications: () => request<import('../types').SystemNotificationsConfig>('/system-notifications'),
   updateSystemNotifications: (data: any) =>
@@ -832,6 +803,36 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  getMyBillingStatus: () =>
+    request<{
+      success: boolean;
+      user: {
+        id: string;
+        name: string;
+        username: string;
+        phone: string;
+        role: string;
+        isActive: boolean;
+        billingStatus: string;
+        paymentDueDay: number;
+        planName: string;
+        planValue: number;
+        isTrial: boolean;
+        trialEndsAt: string | null;
+        diffDays: number;
+        overdueDays: number;
+        isOverdue: boolean;
+      };
+      latestPayment: {
+        paymentId?: string;
+        status?: string;
+        qrCode?: string;
+        qrCodeBase64?: string;
+        amount?: number;
+        created_at?: string;
+      } | null;
+    }>('/payments/my-status'),
+
   // Pagamentos Mercado Pago PIX (Baixa Automática & Ativação Imediata)
   createPixPayment: (payload?: { planName?: string; planValue?: number }) =>
     request<{
@@ -846,6 +847,31 @@ export const api = {
     }>('/payments/pix', {
       method: 'POST',
       body: JSON.stringify(payload || {}),
+    }),
+  createCheckoutSession: (payload: {
+    planName?: string;
+    planValue?: number;
+    method: 'pix' | 'debit_card' | 'credit_card';
+    billingMode: 'single_month' | 'monthly_subscription';
+    provider?: 'mercadopago' | 'paypal' | 'stripe';
+  }) =>
+    request<{
+      success: boolean;
+      session: {
+        paymentId: string;
+        provider: string;
+        method: string;
+        billingMode: string;
+        amount: number;
+        status: string;
+        checkoutUrl?: string | null;
+        qrCode?: string | null;
+        qrCodeBase64?: string | null;
+        instructions: string;
+      };
+    }>('/payments/checkout-session', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
   getPixPaymentStatus: (paymentId: string) =>
     request<{
@@ -863,4 +889,54 @@ export const api = {
     }),
   getSwarmHistory: () =>
     request<{ success: boolean; history: SwarmPredictionResult[] }>('/swarm/history'),
+
+  // Banco de Hashes de Mídias (Zero Gasto de Tokens & Moderação Instantânea)
+  getMediaHashStats: () =>
+    request<{ success: boolean; stats: import('../types').MediaHashStats }>('/media-hashes/stats'),
+  getMediaHashes: (params?: { verdict?: string; mediaType?: string; limit?: number; search?: string }) => {
+    const q = new URLSearchParams();
+    if (params?.verdict) q.set('verdict', params.verdict);
+    if (params?.mediaType) q.set('mediaType', params.mediaType);
+    if (params?.limit) q.set('limit', String(params.limit));
+    if (params?.search) q.set('search', params.search);
+    const qs = q.toString();
+    return request<{ success: boolean; count: number; hashes: import('../types').MediaHashRecord[] }>(`/media-hashes${qs ? '?' + qs : ''}`);
+  },
+  createMediaHash: (payload: {
+    hash: string;
+    mediaType: 'image' | 'sticker' | 'video' | 'audio';
+    verdict: 'safe' | 'prohibited' | 'suspicious';
+    category?: string;
+    reason?: string;
+  }) =>
+    request<{ success: boolean; hash: string }>('/media-hashes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateMediaHashVerdict: (hash: string, verdict: 'safe' | 'prohibited' | 'suspicious', reason?: string) =>
+    request<{ success: boolean; hash: string; verdict: string }>(`/media-hashes/${encodeURIComponent(hash)}/verdict`, {
+      method: 'PUT',
+      body: JSON.stringify({ verdict, reason }),
+    }),
+
+  // Funil de Recuperação de PIX e Checkouts Abandonados
+  getAbandonedFunnelStats: () =>
+    request<{ success: boolean; stats: import('../types').AbandonedFunnelStats }>('/payments/abandoned/stats'),
+  triggerAbandonedFunnelCheck: () =>
+    request<{ success: boolean; processed: number; sent: number }>('/payments/abandoned/check', {
+      method: 'POST',
+    }),
+
+  // Motor de Aquecimento Orgânico P2P de Chips
+  getWarmupEngineStatus: () =>
+    request<{ success: boolean; stats: import('../types').WarmupEngineStats }>('/instances/warming/status'),
+  triggerWarmupCycle: () =>
+    request<{ success: boolean; executed: boolean; reason?: string }>('/instances/warming/trigger', {
+      method: 'POST',
+    }),
+  sendWarmupTest: (payload: { sourceInstanceId: string; targetInstanceId: string; message?: string }) =>
+    request<{ success: boolean; error?: string; logId?: string }>('/instances/warming/test-exchange', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };

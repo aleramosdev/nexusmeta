@@ -57,7 +57,7 @@ export const DEFAULT_GROUP_SECURITY_CONFIG: GroupSecurityConfig = {
   activeGroupIds: undefined,
   presentation: {
     enabled: true,
-    deadlineHours: 24,
+    deadlineHours: 12,
     welcomeTemplate: `👋 Olá @{membro}, seja muito bem-vindo(a) ao grupo *{grupo}*!\n\n📌 *APRESENTAÇÃO OBRIGATÓRIA DE NOVO MEMBRO*\nPara mantermos a ordem, segurança e acolhimento na nossa comunidade, solicitamos que faça sua breve apresentação enviando:\n\n👤 *Nome:*\n🎂 *Idade:*\n📍 *Cidade e Estado:*\n🔮 *Vertente / O que você segue ou estuda:*\n📖 *Confirmação de leitura das Regras do Grupo*\n\n⏳ *ATENÇÃO AO PRAZO:* Você tem até *{prazo} horas* para realizar sua apresentação aqui no grupo.\n⚠️ *Caso não se apresente dentro de {prazo}h, o sistema de moderação automática efetuará a sua remoção.*\n\nFique à vontade e participe com respeito! ✨`,
     alreadyPresentedWelcomeTemplate: `👋 Seja muito bem-vinda(o) @{membro} ao grupo *{grupo}*!\n\nVocê já faz parte da nossa comunidade e sua apresentação já foi registrada anteriormente em outro grupo nosso. Não é necessário se apresentar novamente!\n\nMas caso queira compartilhar algo novo, fique à vontade. Por favor, leia as regras deste grupo e tenha uma ótima convivência! ✨`,
     autoKickOnTimeout: true,
@@ -176,14 +176,14 @@ Seu estilo de falar é 100% HUMANIZADO, como uma pessoa real conversando no zap 
     action: 'delete_and_warn',
   },
   nightMode: {
-    enabled: false,
+    enabled: true,
     closeHour: 22,
     closeMinute: 0,
-    openHour: 8,
+    openHour: 7,
     openMinute: 0,
     sendAnnouncements: true,
-    closeMessage: 'Aviso: Grupo temporariamente fechado para mensagens noturnas.',
-    openMessage: 'Bom dia! O grupo esta aberto para mensagens e interacoes.',
+    closeMessage: '🔒 *Aviso da Administração:* O grupo {grupo} está temporariamente fechado para mensagens. O chat foi silenciado para moderação e descanso. Amanhã às 07:00 retornaremos com as atividades normais! Uma excelente noite a todos.',
+    openMessage: '🔓 *Bom dia a todos!* O grupo {grupo} está aberto! O envio de mensagens está liberado para conversas e interações. Respeitem as regras e tenham um excelente dia!',
   },
   autoRevokeInvite: {
     enabled: false,
@@ -220,7 +220,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     activeProvider: 'gemini',
     providers: {
       gemini: {
-        apiKey: process.env.GEMINI_API_KEY || 'AQ.Ab8RN6L7Nd8QWkup5kQwpzevooVqtQg13HNfgJkQLMgJJK8Ajg',
+        apiKey: process.env.GEMINI_API_KEY || '',
         model: 'gemini-3.8-flash',
         planType: 'paid',
         reasoningEffort: 'medium',
@@ -255,7 +255,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     },
   },
   safety: {
-    dryRun: false,
+    dryRun: true,
     minDelaySeconds: 45,
     maxDelaySeconds: 90,
     intraGroupDelaySeconds: 6,
@@ -1019,6 +1019,8 @@ export class StorageService {
         return DEFAULT_GROUP_SECURITY_CONFIG;
       }
       const parsed = JSON.parse(dataStr);
+      const savedPresentationHours = Number(parsed.presentation?.deadlineHours);
+      const savedOpenHour = Number(parsed.nightMode?.openHour);
       return {
         ...DEFAULT_GROUP_SECURITY_CONFIG,
         ...parsed,
@@ -1028,6 +1030,7 @@ export class StorageService {
         presentation: {
           ...DEFAULT_GROUP_SECURITY_CONFIG.presentation,
           ...parsed.presentation,
+          deadlineHours: savedPresentationHours === 24 ? 12 : Math.min(168, Math.max(1, savedPresentationHours || 12)),
         },
         humanizedChat: {
           ...(DEFAULT_GROUP_SECURITY_CONFIG.humanizedChat || {}),
@@ -1096,6 +1099,7 @@ export class StorageService {
         nightMode: {
           ...DEFAULT_GROUP_SECURITY_CONFIG.nightMode,
           ...parsed.nightMode,
+          openHour: savedOpenHour === 8 ? 7 : Math.min(23, Math.max(0, savedOpenHour || 7)),
         },
         autoRevokeInvite: {
           ...(DEFAULT_GROUP_SECURITY_CONFIG.autoRevokeInvite || {}),

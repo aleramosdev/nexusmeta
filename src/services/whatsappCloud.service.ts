@@ -33,12 +33,13 @@ const META_COMPLIANCE_FILE = path.resolve(process.cwd(), 'data/meta_wa_complianc
 
 export class WhatsAppCloudService {
     private loadState(): MetaCloudComplianceState {
+        const legacyWebhookToken = 'botwhatsapp_meta_verify_token_2026';
         const defaults: MetaCloudComplianceState = {
             phoneId: (process.env.META_WA_PHONE_ID || '').trim(),
             wabaId: (process.env.META_WABA_ID || '').trim(),
             accessToken: (process.env.META_WA_TOKEN || process.env.META_WA_ACCESS_TOKEN || '').trim(),
             appSecret: (process.env.META_APP_SECRET || '').trim(),
-            webhookVerifyToken: (process.env.META_WA_WEBHOOK_VERIFY_TOKEN || 'botwhatsapp_meta_verify_token_2026').trim(),
+            webhookVerifyToken: (process.env.META_WA_WEBHOOK_VERIFY_TOKEN || '').trim(),
             enforce24hWindow: false,
             respectOptOut: true,
             customerWindows: {},
@@ -55,7 +56,9 @@ export class WhatsAppCloudService {
                     wabaId: saved.wabaId || defaults.wabaId,
                     accessToken: saved.accessToken || defaults.accessToken,
                     appSecret: saved.appSecret || defaults.appSecret,
-                    webhookVerifyToken: saved.webhookVerifyToken || defaults.webhookVerifyToken,
+                    webhookVerifyToken: saved.webhookVerifyToken && saved.webhookVerifyToken !== legacyWebhookToken
+                        ? saved.webhookVerifyToken
+                        : defaults.webhookVerifyToken,
                 };
             }
         } catch {}
@@ -78,7 +81,7 @@ export class WhatsAppCloudService {
             wabaId: state.wabaId || '',
             hasToken: Boolean(state.accessToken),
             hasAppSecret: Boolean(state.appSecret),
-            webhookVerifyToken: state.webhookVerifyToken || 'botwhatsapp_meta_verify_token_2026',
+            webhookVerifyToken: state.webhookVerifyToken || '',
             enforce24hWindow: state.enforce24hWindow,
             respectOptOut: state.respectOptOut,
             active24hWindowsCount: Object.values(state.customerWindows || {}).filter(
@@ -384,7 +387,7 @@ export class WhatsAppCloudService {
      */
     public verifyWebhook(mode: string, token: string, challenge: string): string | null {
         const state = this.loadState();
-        const verifyToken = state.webhookVerifyToken || 'botwhatsapp_meta_verify_token_2026';
+        const verifyToken = state.webhookVerifyToken;
         if (mode === 'subscribe' && token === verifyToken) {
             return challenge;
         }
@@ -466,4 +469,3 @@ export class WhatsAppCloudService {
 }
 
 export const whatsappCloudService = new WhatsAppCloudService();
-

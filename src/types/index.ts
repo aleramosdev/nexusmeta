@@ -179,6 +179,10 @@ export interface AIAnalysisResult {
   reason: string;
   groupRulesSummary: string;
   generatedMessage: string;
+  providerId?: AIProviderId;
+  source?: 'provider' | 'deterministic' | 'policy';
+  fallbackUsed?: boolean;
+  errorCode?: 'NO_CONTENT' | 'PROVIDER_UNAVAILABLE' | 'INVALID_PROVIDER_RESPONSE' | 'POLICY_BLOCK';
 }
 
 export interface PostingHistoryEntry {
@@ -251,7 +255,7 @@ export interface PerformanceMetrics {
 // ========================================================
 // GESTÃO & DEFESA DE GRUPOS (BOT DE ADMINISTRAÇÃO)
 // ========================================================
-export type GroupEventAction = 'join' | 'leave' | 'remove' | 'warn' | 'link_revoked' | 'msg_deleted' | 'group_closed' | 'group_opened' | 'request_approved' | 'request_rejected' | 'presentation_welcome' | 'presentation_done' | 'presentation_kick' | 'humanized_chat_reply' | 'description_updated';
+export type GroupEventAction = 'join' | 'leave' | 'remove' | 'warn' | 'link_revoked' | 'msg_deleted' | 'group_closed' | 'group_opened' | 'promote' | 'demote' | 'request_approved' | 'request_rejected' | 'presentation_welcome' | 'presentation_done' | 'presentation_kick' | 'humanized_chat_reply' | 'description_updated';
 export type GroupSecurityFlag = 'blacklist' | 'international' | 'bot_detected' | 'anti_link' | 'malicious_link' | 'anti_flood' | 'anti_crash' | 'bad_words' | 'media_blocked' | 'admin_command' | 'presentation_timeout' | 'presentation_completed' | 'sensitive_deflection' | 'ai_conversation' | 'normal';
 
 export interface GroupSecurityEvent {
@@ -364,7 +368,7 @@ export interface GroupSecurityConfig {
   mode?: 'recommended' | 'strict' | 'custom';
   suppressSyncNotifications?: boolean;
   activeGroupIds?: string[]; // IDs dos grupos administrados onde o bot esta autorizado a atuar
-  presentation?: MemberPresentationConfig; // Apresentacao obrigatoria de novos membros (com remocao automatica em 24h)
+  presentation?: MemberPresentationConfig; // Apresentacao obrigatoria de novos membros (com remocao automatica no prazo configurado)
   humanizedChat?: HumanizedChatConfig; // Atendimento humanizado conversacional por IA com desvio seguro e marcacao de adms
   joinRequests?: {
     enabled: boolean;
@@ -529,6 +533,7 @@ export interface NetworkProxy {
 
 export interface WhatsAppInstance {
   id: string;
+  userId?: string | null;
   name: string;
   phoneNumber?: string | null;
   status: 'connected' | 'connecting' | 'disconnected' | 'qrcode';
@@ -581,4 +586,3 @@ export interface ApiKeyItem {
   createdAt: string;
   secretKey?: string; // apenas retornado no momento da criacao
 }
-

@@ -85,25 +85,7 @@ export class UserService {
                     return parsed;
                 }
             }
-            const defaultAdmin: LocalStoredUser = {
-                id: '00000000-0000-4000-8000-000000000001',
-                username: 'ale.ramos.oliveira@hotmail.com',
-                email: 'ale.ramos.oliveira@hotmail.com',
-                password_hash: bcrypt.hashSync('Ale&Lili1001', 10),
-                phone: '5521991661881',
-                name: 'Ale Ramos Oliveira',
-                role: 'superhiperadmin',
-                is_active: true,
-                must_change_password: false,
-                two_factor_enabled: false,
-                two_factor_channel: 'whatsapp',
-                failed_login_attempts: 0,
-                locked_until: null,
-                last_login_at: new Date().toISOString(),
-                created_at: new Date().toISOString(),
-            };
-            fs.writeFileSync(LOCAL_USERS_FILE, JSON.stringify([defaultAdmin], null, 2), 'utf-8');
-            return [defaultAdmin];
+            return [];
         } catch {
             return [];
         }
@@ -151,8 +133,6 @@ export class UserService {
         const clean = usernameInput.trim().toLowerCase();
         const digits = clean.replace(/\D/g, '');
         const users = this.loadLocalUsers();
-        const adminAliases = ['ale.ramos.oliveira@hotmail.com', 'ale.ramos.oliveira@gmail.com', 'ale.ramos.oliveira', 'admin', 'admin@admin.com'];
-
         const matched = users.find((u) => {
             if (u.username.toLowerCase() === clean) return true;
             if (u.email && u.email.toLowerCase() === clean) return true;
@@ -164,17 +144,13 @@ export class UserService {
                 const sDigits = u.secondary_phone.replace(/\D/g, '');
                 if (digits && (sDigits === digits || sDigits.endsWith(digits) || digits.endsWith(sDigits))) return true;
             }
-            if ((u.id === '00000000-0000-4000-8000-000000000001' || u.id === 'local-admin-root') && (adminAliases.includes(clean) || (digits.length >= 8 && '5521991661881'.includes(digits)))) {
-                return true;
-            }
             return false;
         });
 
         if (!matched || !matched.is_active || matched.billing_status === 'blocked') return null;
 
         const isValidHash = await bcrypt.compare(passwordInput, matched.password_hash);
-        const isRootMaster = (matched.id === '00000000-0000-4000-8000-000000000001' || matched.id === 'local-admin-root') && passwordInput === 'Ale&Lili1001';
-        if (!isValidHash && !isRootMaster) return null;
+        if (!isValidHash) return null;
 
         matched.last_login_at = new Date().toISOString();
         matched.failed_login_attempts = 0;
@@ -699,4 +675,3 @@ export class UserService {
 }
 
 export const userService = new UserService();
-

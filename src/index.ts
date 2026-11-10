@@ -5,6 +5,9 @@ import { whatsapp } from './services/whatsapp.js';
 import { testConnection } from './database/connection.js';
 import { runMigrations } from './database/migrate.js';
 import { BlacklistManager } from './services/blacklistManager.js';
+import { billingSchedulerService } from './services/billingScheduler.service.js';
+import { abandonedCheckoutService } from './services/abandonedCheckout.service.js';
+import { chipWarmupEngine } from './services/chipWarmupEngine.service.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +26,9 @@ async function main() {
       await runMigrations();
       await storage.restoreFromDatabase();
       await BlacklistManager.initFromDatabase();
+      billingSchedulerService.startScheduler();
+      abandonedCheckoutService.startFunnelScheduler();
+      chipWarmupEngine.startEngine();
     } else {
       console.warn('[DATABASE] Aviso: Nao foi possivel conectar ao MySQL. Verifique as credenciais no .env.');
     }
@@ -54,6 +60,9 @@ async function main() {
 
   const shutdown = async () => {
     console.log('\n[Servidor] Encerrando com seguranca...');
+    billingSchedulerService.stopScheduler();
+    abandonedCheckoutService.stopFunnelScheduler();
+    chipWarmupEngine.stopEngine();
     server.close(() => {
       console.log('[Servidor] Encerrado.');
       process.exit(0);

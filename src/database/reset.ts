@@ -57,12 +57,20 @@ export async function resetDatabase(): Promise<void> {
 
     const adminId = '00000000-0000-4000-8000-000000000001';
     const salt = await bcrypt.genSalt(12);
-    const passwordHash = await bcrypt.hash('Ale&Lili1001', salt);
+    const initialPassword = process.env.ADMIN_INITIAL_PASSWORD;
+    const initialPhone = process.env.ADMIN_INITIAL_PHONE;
+    const initialName = process.env.ADMIN_INITIAL_NAME;
+    const initialEmail = process.env.ADMIN_INITIAL_EMAIL;
+    const initialSecondaryEmail = process.env.ADMIN_INITIAL_SECONDARY_EMAIL || null;
+    if (!initialPassword || !initialPhone || !initialName || !initialEmail) {
+        throw new Error('ADMIN_INITIAL_PASSWORD, ADMIN_INITIAL_PHONE, ADMIN_INITIAL_NAME e ADMIN_INITIAL_EMAIL sao obrigatorios para resetar o banco.');
+    }
+    const passwordHash = await bcrypt.hash(initialPassword, salt);
     const username = 'admin';
-    const email = 'ale.ramos.oliveira@hotmail.com';
-    const secondaryEmail = 'ale.ramos.oliveira@gmail.com';
-    const phone = '5521991661881';
-    const name = 'Ale Ramos Oliveira';
+    const email = initialEmail;
+    const secondaryEmail = initialSecondaryEmail;
+    const phone = initialPhone;
+    const name = initialName;
     const role = 'superhiperadmin';
 
     await query(

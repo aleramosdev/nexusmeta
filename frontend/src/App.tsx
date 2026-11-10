@@ -6,6 +6,7 @@ import { TrialBanner } from './components/common/TrialBanner';
 import { ToastContainer } from './components/common/ToastContainer';
 import { ConfirmDialog } from './components/common/ConfirmDialog';
 import { LoginView } from './components/auth/LoginView';
+import { EasyModeCockpit } from './components/easy/EasyModeCockpit';
 
 import { DashboardTab } from './components/tabs/DashboardTab';
 import { MetaSocialTab } from './components/tabs/MetaSocialTab';
@@ -34,6 +35,7 @@ import { ShieldCheck } from 'lucide-react';
 export const App: React.FC = () => {
   const {
     activeTab,
+    userMode,
     isAuthenticated,
     isAuthChecking,
     login,
@@ -110,7 +112,8 @@ export const App: React.FC = () => {
 
         <main className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-3 sm:px-6 lg:px-8 py-4 sm:py-6 w-full max-w-[1720px] mx-auto flex flex-col justify-between">
           <div className="space-y-6">
-            {activeTab === 'dashboard' && <DashboardTab />}
+            {userMode === 'simple' && activeTab === 'dashboard' && <EasyModeCockpit />}
+            {userMode !== 'simple' && activeTab === 'dashboard' && <DashboardTab />}
             {activeTab === 'meta-social' && <MetaSocialTab />}
             {activeTab === 'whatsapp' && <WhatsAppTab />}
             {activeTab === 'instances' && <InstancesTab />}

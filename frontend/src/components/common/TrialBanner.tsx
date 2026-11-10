@@ -29,6 +29,7 @@ export const TrialBanner: React.FC = () => {
   const ownerWhatsApp = '5521991661881';
 
   const isTrialUser = currentUser?.role === 'user' && Boolean(currentUser?.is_trial);
+  const isBillingBlocked = currentUser?.billing_status === 'blocked' || currentUser?.billing_status === 'paused';
 
   useEffect(() => {
     if (!isTrialUser || !currentUser?.trial_ends_at) return;
@@ -54,7 +55,7 @@ export const TrialBanner: React.FC = () => {
     return () => clearInterval(interval);
   }, [currentUser, isTrialUser]);
 
-  if (!isTrialUser) return null;
+  if (!isTrialUser && !isBillingBlocked) return null;
 
   const handleCopyPix = () => {
     navigator.clipboard.writeText(pixKey);
@@ -74,8 +75,8 @@ export const TrialBanner: React.FC = () => {
 
   return (
     <>
-      {/* Banner Superior Fixo quando o Trial está ativo */}
-      {!isExpired && (
+      {/* Banner Superior Fixo quando o Trial está ativo ou a assinatura está pausada */}
+      {!isExpired && !isBillingBlocked && (
         <div className="w-full bg-[var(--bg-surface-elevated)] border-b border-[var(--border-subtle)] px-3.5 sm:px-5 py-2.5 sm:py-3 text-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm backdrop-blur-xl">
           <div className="flex items-center gap-3">
             <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/25">
@@ -107,8 +108,8 @@ export const TrialBanner: React.FC = () => {
         </div>
       )}
 
-      {/* Modal Bloqueador quando o Teste Expirou (48 Horas atingidas) */}
-      {(isExpired || currentUser?.billing_status === 'blocked') && (
+      {/* Modal Bloqueador quando o teste expira ou a assinatura fica inadimplente */}
+      {(isExpired || isBillingBlocked) && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl animate-fade-in">
           <div className="w-full max-w-lg rounded-3xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-7 sm:p-9 shadow-2xl text-center space-y-6">
             {/* Ícone Hexagonal no Tema do Usuário */}
@@ -118,10 +119,12 @@ export const TrialBanner: React.FC = () => {
 
             <div className="space-y-2">
               <h2 className="text-xl sm:text-2xl font-extrabold text-[var(--text-primary)] tracking-tight">
-                Seu Teste de 48 Horas Encerrou
+                {isBillingBlocked && !isTrialUser ? 'Sua assinatura está bloqueada' : 'Seu teste de 48 horas encerrou'}
               </h2>
               <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed max-w-md mx-auto">
-                Esperamos que tenha comprovado a eficiência do <strong>NexusMeta AI</strong>! Sua conta foi temporariamente pausada após o período de degustação.
+                {isBillingBlocked && !isTrialUser
+                  ? 'Identificamos uma pendência financeira. Efetue o pagamento abaixo para reativar todos os recursos.'
+                  : 'Esperamos que tenha comprovado a eficiência do NexusMeta AI! Sua conta foi temporariamente pausada após o período de degustação.'}
               </p>
             </div>
 

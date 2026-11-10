@@ -4,7 +4,7 @@ import { api } from '../../services/api';
 import { StepGuide } from '../common/StepGuide';
 import { DeepGroupAuditModal } from '../common/DeepGroupAuditModal';
 import { HeroCard, HeroButton, HeroBadge, HeroSwitch } from '../ui';
-import type { WhatsAppGroupTarget, BlacklistEntry, PendingMemberPresentation } from '../../types';
+import type { WhatsAppGroupTarget, BlacklistEntry, PendingMemberPresentation, GroupSecurityEvent } from '../../types';
 import {
   ShieldCheckAnimated,
   ClockAnimated,
@@ -719,7 +719,7 @@ export const GroupAdminTab: React.FC = () => {
           await loadPresentations();
           await refreshGroupAdmin();
         } catch (err: any) {
-          addToast({ type: 'error', title: 'Erro ao Expulsar', message: e.message });
+          addToast({ type: 'error', title: 'Erro ao Expulsar', message: err?.message || 'Falha ao expulsar membro.' });
         }
       },
     });

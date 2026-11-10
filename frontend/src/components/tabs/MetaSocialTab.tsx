@@ -133,7 +133,7 @@ export const MetaSocialTab: React.FC = () => {
     wabaId: '',
     accessToken: '',
     appSecret: '',
-    webhookVerifyToken: 'botwhatsapp_meta_verify_token_2026',
+    webhookVerifyToken: '',
     enforce24hWindow: false,
     respectOptOut: true,
   });
@@ -171,7 +171,7 @@ export const MetaSocialTab: React.FC = () => {
           wabaId: comp.compliance.wabaId || '',
           accessToken: comp.compliance.hasToken ? '••••••••' : '',
           appSecret: comp.compliance.hasAppSecret ? '••••••••' : '',
-          webhookVerifyToken: comp.compliance.webhookVerifyToken || 'botwhatsapp_meta_verify_token_2026',
+          webhookVerifyToken: comp.compliance.webhookVerifyToken || '',
           enforce24hWindow: Boolean(comp.compliance.enforce24hWindow),
           respectOptOut: comp.compliance.respectOptOut !== false,
         });

@@ -25,6 +25,21 @@ export class TwilioService {
         return Boolean(this.accountSid && this.authToken && this.fromNumber);
     }
 
+    public verifyWebhookSignature(url: string, params: Record<string, unknown>, signature?: string): boolean {
+        if (!this.authToken || !signature) return false;
+        const sortedParams = Object.keys(params)
+            .sort()
+            .map((key) => `${key}${String(params[key] ?? '')}`)
+            .join('');
+        const expected = crypto
+            .createHmac('sha1', this.authToken)
+            .update(url + sortedParams)
+            .digest('base64');
+        const received = Buffer.from(signature);
+        const calculated = Buffer.from(expected);
+        return received.length === calculated.length && crypto.timingSafeEqual(received, calculated);
+    }
+
     /**
      * Envia SMS internacional via Twilio REST API oficial
      */
@@ -102,3 +117,4 @@ export class TwilioService {
 }
 
 export const twilioService = new TwilioService();
+import crypto from 'node:crypto';
