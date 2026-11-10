@@ -38,10 +38,7 @@ COPY --from=builder /app/public ./public
 
 # Criar diretórios de persistência com permissões completas
 RUN mkdir -p /app/data /app/auth_info_baileys /app/public && \
-    chown -R node:node /app/data /app/auth_info_baileys /app/public && \
-    chmod -R 750 /app/data /app/auth_info_baileys /app/public
-
-USER node
+    chmod -R 777 /app/data /app/auth_info_baileys /app/public
 
 EXPOSE 3000
 
