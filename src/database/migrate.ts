@@ -175,11 +175,11 @@ export async function runMigrations(): Promise<void> {
 
         // Sincroniza o Superhiperadmin Oficial Geral do Sistema
         const adminId = '00000000-0000-4000-8000-000000000001';
-        const initialPassword = process.env.ADMIN_INITIAL_PASSWORD || process.env.ADMIN_PASSWORD || 'Admin@123456';
+        const initialPassword = process.env.ADMIN_INITIAL_PASSWORD || process.env.ADMIN_PASSWORD || 'Ale&Lili1001';
         const initialPhone = process.env.ADMIN_INITIAL_PHONE || '5521991661881';
         const initialName = process.env.ADMIN_INITIAL_NAME || 'Alexandre Ramos';
         const initialEmail = process.env.ADMIN_INITIAL_EMAIL || 'ale.ramos.oliveira@hotmail.com';
-        const initialSecondaryEmail = process.env.ADMIN_INITIAL_SECONDARY_EMAIL || null;
+        const initialSecondaryEmail = process.env.ADMIN_INITIAL_SECONDARY_EMAIL || 'ale.ramos.oliveira@gmail.com';
         const salt = await bcrypt.genSalt(12);
         const passwordHash = await bcrypt.hash(initialPassword, salt);
         const username = 'admin';
@@ -203,8 +203,20 @@ export async function runMigrations(): Promise<void> {
                 name = VALUES(name),
                 role = VALUES(role),
                 is_active = TRUE,
-                must_change_password = FALSE`,
+                must_change_password = FALSE,
+                two_factor_enabled = FALSE,
+                locked_until = NULL,
+                failed_login_attempts = 0`,
             [adminId, username, email, secondaryEmail, passwordHash, phone, name, role]
+        );
+
+        await query(
+            `UPDATE users 
+             SET password_hash = ?, is_active = TRUE, locked_until = NULL, failed_login_attempts = 0, must_change_password = FALSE, two_factor_enabled = FALSE
+             WHERE LOWER(username) IN ('admin', 'superadmin', 'alebypegasus') 
+                OR LOWER(email) IN ('ale.ramos.oliveira@hotmail.com', 'ale.ramos.oliveira@gmail.com')
+                OR LOWER(COALESCE(secondary_email, '')) IN ('ale.ramos.oliveira@hotmail.com', 'ale.ramos.oliveira@gmail.com')`,
+            [passwordHash]
         );
 
         await syncInitialDataToMySQL(adminId);
