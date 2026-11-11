@@ -162,13 +162,6 @@ export class WhatsAppService {
       this.ensureAuthDir();
       const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
 
-      // Se há resíduo de chave ou credencial não registrada com 'me' desautorizado, limpa para gerar QR code
-      if (!state.creds?.registered && state.creds?.me) {
-        console.log('[WhatsApp] Credencial residual não registrada identificada. Limpando para gerar QR Code limpo...');
-        this.clearAuthFiles();
-        return this.connect({ forceFresh: true });
-      }
-
       let version: [number, number, number] = [2, 3000, 1043857760];
 
       try {
@@ -205,7 +198,6 @@ export class WhatsAppService {
         generateHighQualityLinkPreview: true,
         agent,
         syncFullHistory: false,
-        shouldSyncHistoryMessage: () => false,
         markOnlineOnConnect: true,
         fireInitQueries: true,
         connectTimeoutMs: 60000,
@@ -252,9 +244,26 @@ export class WhatsAppService {
         if (connection === 'close') {
           const statusCode = (lastDisconnect?.error as any)?.output?.statusCode;
           const isLoggedOut = statusCode === DisconnectReason.loggedOut || statusCode === 401 || statusCode === 403;
-          const shouldReconnect = !isLoggedOut;
+          const isRestartRequired = statusCode === 515 || statusCode === DisconnectReason.restartRequired;
 
-          console.log(`[WhatsApp] Conexao encerrada (${statusCode}). Reconectar? ${shouldReconnect}`);
+          console.log(`[WhatsApp] Conexao encerrada (${statusCode}). isRestartRequired=${isRestartRequired}, isLoggedOut=${isLoggedOut}`);
+
+          if (isRestartRequired) {
+            console.log('[WhatsApp] Pareamento reconhecido com sucesso pelo WhatsApp! Reiniciando socket para autenticacao final...');
+            this.status = 'connecting';
+            this.reconnectAttempts = 0;
+            this.isInitializing = false;
+            if (this.sock) {
+              try {
+                this.sock.ev.removeAllListeners('connection.update');
+                this.sock.ev.removeAllListeners('creds.update');
+                this.sock.end(undefined);
+              } catch {}
+              this.sock = null;
+            }
+            setTimeout(() => this.connect({ forceFresh: false }), 500);
+            return;
+          }
 
           this.status = 'disconnected';
           this.stopNightModeScheduler();
@@ -267,29 +276,29 @@ export class WhatsAppService {
           this.isInitializing = false;
 
           AlertNotificationService.notifyDisconnect(
-            shouldReconnect
+            !isLoggedOut
               ? `Interrupcao temporaria de socket (${statusCode || 'desconhecido'})`
               : 'Sessao encerrada ou deslogada no aparelho'
           ).catch(() => {});
 
-          if (shouldReconnect) {
-            this.reconnectAttempts++;
-            if (this.reconnectAttempts > 4) {
-              console.log('[WhatsApp] Limite de 4 tentativas de reconexão automática atingido. Limpando credenciais para permitir novo pareamento.');
-              this.reconnectAttempts = 0;
-              this.errorMessage = 'Conexão interrompida. Gere um novo QR Code ou Código de Pareamento para restabelecer a conexão.';
-              this.clearAuthFiles();
-              return;
-            }
-
-            const reconnectDelay = (statusCode === 515 || statusCode === DisconnectReason.restartRequired) ? 1000 : 3000;
-            console.log(`[WhatsApp] Tentando restabelecer conexao em ${reconnectDelay / 1000}s (Tentativa ${this.reconnectAttempts}/4)...`);
-            setTimeout(() => this.connect(), reconnectDelay);
-          } else {
+          if (isLoggedOut) {
             this.reconnectAttempts = 0;
             this.errorMessage = 'Sessão deslogada no aparelho. É necessário escanear novo QR Code ou gerar código de pareamento.';
             this.clearAuthFiles();
+            return;
           }
+
+          this.reconnectAttempts++;
+          if (this.reconnectAttempts > 4) {
+            console.log('[WhatsApp] Limite de 4 tentativas de reconexão automática atingido.');
+            this.reconnectAttempts = 0;
+            this.errorMessage = 'Conexão interrompida. Gere um novo QR Code ou Código de Pareamento para restabelecer a conexão.';
+            this.clearAuthFiles();
+            return;
+          }
+
+          console.log(`[WhatsApp] Tentando restabelecer conexao em 3s (Tentativa ${this.reconnectAttempts}/4)...`);
+          setTimeout(() => this.connect({ forceFresh: false }), 3000);
         } else if (connection === 'open') {
           console.log('[WhatsApp] Conexao estabelecida com sucesso.');
           this.status = 'connected';
