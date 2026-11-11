@@ -156,7 +156,16 @@ export class AlertNotificationService {
         }
     }
 
+    private static lastDisconnectNotification = 0;
+
     public static async notifyDisconnect(reason: string): Promise<void> {
+        const now = Date.now();
+        // Cooldown de 15 minutos entre notificações de desconexão para não floodar canais
+        if (now - this.lastDisconnectNotification < 15 * 60 * 1000) {
+            return;
+        }
+        this.lastDisconnectNotification = now;
+
         const config = await this.getConfig();
         if (!config.notifyDisconnect) return;
 

@@ -24,12 +24,18 @@ import {
   SecuritySafe,
   Activity,
 } from 'iconsax-react';
+import { QrCode, KeyRound, Copy, Check, Smartphone } from 'lucide-react';
 
 export const WhatsAppTab: React.FC = () => {
   const { waStatus, refreshWhatsApp, refreshTargets, refreshGroupAdmin, addToast, showConfirm } = useApp();
   const [isSyncing, setIsSyncing] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const [isDisconnecting, setIsDisconnecting] = useState(false);
+  const [pairingMethod, setPairingMethod] = useState<'qr' | 'code'>('qr');
+  const [pairingPhone, setPairingPhone] = useState('');
+  const [isRequestingCode, setIsRequestingCode] = useState(false);
+  const [generatedCode, setGeneratedCode] = useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
 
   const isConnected = waStatus?.status === 'connected';
 
@@ -42,14 +48,15 @@ export const WhatsAppTab: React.FC = () => {
     return () => clearInterval(interval);
   }, [refreshWhatsApp]);
 
-  const handleConnect = async () => {
+  const handleConnect = async (forceFresh = false) => {
     setIsConnecting(true);
+    setGeneratedCode(null);
     try {
-      await api.connectWhatsApp();
+      await api.connectWhatsApp(forceFresh);
       addToast({
         type: 'info',
-        title: 'Gerando QR Code',
-        message: 'Aguarde alguns segundos enquanto geramos seu QR Code...',
+        title: forceFresh ? 'Novo QR Code' : 'Gerando QR Code',
+        message: 'Aguarde alguns segundos enquanto geramos seu QR Code limpo...',
       });
       await refreshWhatsApp();
     } catch (err: any) {
@@ -57,6 +64,49 @@ export const WhatsAppTab: React.FC = () => {
     } finally {
       setIsConnecting(false);
     }
+  };
+
+  const handleRequestPairingCode = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const clean = pairingPhone.replace(/\D/g, '');
+    if (clean.length < 10) {
+      addToast({
+        type: 'warn',
+        title: 'Número Inválido',
+        message: 'Digite o número completo com DDI e DDD (ex: 5511999998888).',
+      });
+      return;
+    }
+    setIsRequestingCode(true);
+    setGeneratedCode(null);
+    try {
+      addToast({
+        type: 'info',
+        title: 'Gerando Código...',
+        message: 'Solicitando código de pareamento seguro ao WhatsApp...',
+      });
+      const res = await api.requestPairingCode(clean);
+      if (res.success && res.pairingCode) {
+        setGeneratedCode(res.pairingCode);
+        addToast({
+          type: 'success',
+          title: 'Código Gerado!',
+          message: `Código: ${res.pairingCode}. Digite no WhatsApp do seu celular.`,
+        });
+        await refreshWhatsApp();
+      }
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Falha ao Gerar Código', message: err.message });
+    } finally {
+      setIsRequestingCode(false);
+    }
+  };
+
+  const handleCopyCode = (code: string) => {
+    navigator.clipboard.writeText(code.replace('-', ''));
+    setCopiedCode(true);
+    addToast({ type: 'success', title: 'Código Copiado', message: 'Código copiado para a área de transferência!' });
+    setTimeout(() => setCopiedCode(false), 3000);
   };
 
   const handleDisconnect = async () => {
@@ -247,102 +297,199 @@ export const WhatsAppTab: React.FC = () => {
                   </HeroButton>
                 </div>
               </div>
-            ) : waStatus?.qrCodeDataUrl ? (
-              /* Estado: QR Code Disponível para Escaneamento */
-              <div className="flex flex-col items-center justify-center py-6 text-center space-y-4">
-                {/* Quadro Apple para o QR Code com Cantoneiras */}
-                <div className="relative p-4 rounded-2xl bg-white shadow-xl border border-black/10">
-                  <img
-                    src={waStatus.qrCodeDataUrl}
-                    alt="QR Code de Pareamento WhatsApp"
-                    className="h-60 w-60 object-contain rounded-lg"
-                  />
-                  <div className="absolute top-2 left-2 w-4 h-4 border-t-2 border-l-2 border-emerald-500 rounded-tl-sm" />
-                  <div className="absolute top-2 right-2 w-4 h-4 border-t-2 border-r-2 border-emerald-500 rounded-tr-sm" />
-                  <div className="absolute bottom-2 left-2 w-4 h-4 border-b-2 border-l-2 border-emerald-500 rounded-bl-sm" />
-                  <div className="absolute bottom-2 right-2 w-4 h-4 border-b-2 border-r-2 border-emerald-500 rounded-br-sm" />
-                </div>
-
-                <div className="space-y-1">
-                  <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Aponte a câmera do WhatsApp para o QR Code
-                  </h4>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm">
-                    No celular, abra o WhatsApp &gt; Configurações (ou três pontos) &gt; Aparelhos Conectados &gt; Conectar um Aparelho.
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                  <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-                  <span>Aguardando leitura do código pelo aparelho...</span>
-                </div>
-
-                <div className="pt-2">
-                  <HeroButton
-                    variant="secondary"
-                    size="sm"
-                    onClick={async () => {
-                      setIsConnecting(true);
-                      try {
-                        await api.disconnectWhatsApp();
-                        await api.connectWhatsApp();
-                        await refreshWhatsApp();
-                        addToast({ type: 'info', title: 'Novo QR Code', message: 'Gerando novo código limpo...' });
-                      } catch (e: any) {
-                        addToast({ type: 'error', title: 'Erro', message: e.message });
-                      } finally {
-                        setIsConnecting(false);
-                      }
-                    }}
-                    isLoading={isConnecting}
-                    className="gap-2 text-xs"
-                  >
-                    <Refresh size="14" variant="Bulk" className={isConnecting ? 'animate-spin' : ''} />
-                    <span>Regenerar QR Code</span>
-                  </HeroButton>
-                </div>
-              </div>
-            ) : waStatus?.status === 'connecting' || isConnecting ? (
-              /* Estado: Conectando / Gerando QR Code */
-              <div className="flex flex-col items-center justify-center py-12 text-center space-y-4">
-                <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-cyan-500/10 text-cyan-600 dark:text-cyan-400">
-                  <Refresh size="28" variant="Bulk" className="animate-spin text-cyan-500" />
-                </div>
-                <div className="space-y-1">
-                  <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Inicializando Socket e Gerando QR Code...
-                  </h4>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm">
-                    Aguarde alguns instantes enquanto o canal seguro é estabelecido com os servidores do WhatsApp.
-                  </p>
-                </div>
-              </div>
             ) : (
-              /* Estado: Desconectado sem QR Code */
-              <div className="flex flex-col items-center justify-center py-12 text-center space-y-4">
-                <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-black/[0.04] dark:bg-white/[0.06] text-slate-400">
-                  <ScanBarcode size="28" variant="Bulk" className="iconsax-animated" />
+              /* Estado: Não conectado (Apresenta opções: QR Code OU Código de Conexão de 8 dígitos) */
+              <div className="space-y-6 py-2">
+                {/* Switcher entre QR Code e Código de Pareamento */}
+                <div className="flex items-center justify-center">
+                  <div className="inline-flex p-1 bg-black/[0.04] dark:bg-white/[0.06] rounded-xl border border-black/5 dark:border-white/10">
+                    <button
+                      type="button"
+                      onClick={() => setPairingMethod('qr')}
+                      className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all ${
+                        pairingMethod === 'qr'
+                          ? 'bg-white dark:bg-zinc-800 text-emerald-600 dark:text-emerald-400 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      <QrCode className="w-4 h-4" />
+                      <span>Escanear QR Code</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPairingMethod('code')}
+                      className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all ${
+                        pairingMethod === 'code'
+                          ? 'bg-white dark:bg-zinc-800 text-cyan-600 dark:text-cyan-400 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      <KeyRound className="w-4 h-4" />
+                      <span>Código de 8 Dígitos</span>
+                    </button>
+                  </div>
                 </div>
 
-                <div className="space-y-1">
-                  <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Nenhum WhatsApp Conectado no Momento
-                  </h4>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm">
-                    Clique no botão abaixo para gerar o QR Code de conexão. Depois é só apontar a câmera do seu celular.
-                  </p>
-                </div>
+                {pairingMethod === 'qr' ? (
+                  /* Modo QR Code */
+                  <div className="flex flex-col items-center justify-center text-center space-y-4">
+                    {waStatus?.qrCodeDataUrl ? (
+                      <>
+                        <div className="relative p-4 rounded-2xl bg-white shadow-xl border border-black/10">
+                          <img
+                            src={waStatus.qrCodeDataUrl}
+                            alt="QR Code de Pareamento WhatsApp"
+                            className="h-60 w-60 object-contain rounded-lg"
+                          />
+                          <div className="absolute top-2 left-2 w-4 h-4 border-t-2 border-emerald-500 rounded-tl-sm" />
+                          <div className="absolute top-2 right-2 w-4 h-4 border-t-2 border-emerald-500 rounded-tr-sm" />
+                          <div className="absolute bottom-2 left-2 w-4 h-4 border-b-2 border-emerald-500 rounded-bl-sm" />
+                          <div className="absolute bottom-2 right-2 w-4 h-4 border-b-2 border-emerald-500 rounded-br-sm" />
+                        </div>
 
-                <HeroButton
-                  variant="primary"
-                  size="lg"
-                  onClick={handleConnect}
-                  isLoading={isConnecting}
-                  className="gap-2 shadow-md group"
-                >
-                  <Flash size="18" variant="Bulk" className="iconsax-animated animate-icon-pulse" />
-                  <span>{isConnecting ? 'Gerando QR Code...' : 'Gerar QR Code de Conexão'}</span>
-                </HeroButton>
+                        <div className="space-y-1">
+                          <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                            Aponte a câmera do WhatsApp para o QR Code
+                          </h4>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm">
+                            Abra o WhatsApp &gt; Três pontos (ou Configurações) &gt; Aparelhos Conectados &gt; Conectar um Aparelho.
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                          <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                          <span>Aguardando leitura do código pelo aparelho...</span>
+                        </div>
+
+                        <div className="pt-2 flex items-center gap-3">
+                          <HeroButton
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => handleConnect(true)}
+                            isLoading={isConnecting}
+                            className="gap-2 text-xs"
+                          >
+                            <Refresh size="14" variant="Bulk" className={isConnecting ? 'animate-spin' : ''} />
+                            <span>Gerar Novo QR Code Limpo</span>
+                          </HeroButton>
+                        </div>
+                      </>
+                    ) : isConnecting || waStatus?.status === 'connecting' ? (
+                      <div className="py-10 space-y-3">
+                        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/10 text-emerald-500">
+                          <Refresh size="24" variant="Bulk" className="animate-spin" />
+                        </div>
+                        <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          Estabelecendo conexão segura...
+                        </h4>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm">
+                          Gerando chaves criptográficas para o novo QR Code.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="py-8 space-y-4">
+                        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                          <ScanBarcode size="32" variant="Bulk" />
+                        </div>
+                        <div className="space-y-1">
+                          <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                            Conectar via QR Code
+                          </h4>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm">
+                            Clique abaixo para inicializar o canal do WhatsApp e exibir o QR Code em tela cheia.
+                          </p>
+                        </div>
+                        <HeroButton
+                          variant="primary"
+                          size="md"
+                          onClick={() => handleConnect(false)}
+                          isLoading={isConnecting}
+                          className="gap-2 shadow-md"
+                        >
+                          <Flash size="16" variant="Bulk" className="iconsax-animated" />
+                          <span>{isConnecting ? 'Gerando QR Code...' : 'Gerar QR Code Agora'}</span>
+                        </HeroButton>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  /* Modo Código de 8 Dígitos (Pairing Code) */
+                  <div className="max-w-md mx-auto space-y-5 text-left py-2">
+                    <div className="bg-cyan-500/5 dark:bg-cyan-500/10 border border-cyan-500/20 rounded-xl p-4 text-xs text-slate-700 dark:text-slate-300 space-y-2">
+                      <div className="font-semibold text-cyan-700 dark:text-cyan-300 flex items-center gap-1.5">
+                        <Smartphone className="w-4 h-4" />
+                        Como conectar com o código:
+                      </div>
+                      <ol className="list-decimal list-inside space-y-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
+                        <li>Digite o número do seu WhatsApp abaixo (com código do país e DDD).</li>
+                        <li>Clique em <strong>Gerar Código de 8 Dígitos</strong>.</li>
+                        <li>No WhatsApp do celular, vá em <strong>Aparelhos Conectados &gt; Conectar um Aparelho</strong>.</li>
+                        <li>Toque na opção inferior <strong>&quot;Conectar com número de telefone&quot;</strong>.</li>
+                        <li>Digite o código de 8 dígitos gerado aqui.</li>
+                      </ol>
+                    </div>
+
+                    <form onSubmit={handleRequestPairingCode} className="space-y-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Número do WhatsApp do Bot (com DDI + DDD)
+                        </label>
+                        <div className="relative">
+                          <input
+                            type="text"
+                            value={pairingPhone}
+                            onChange={(e) => setPairingPhone(e.target.value)}
+                            placeholder="Ex: 5511999998888"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-black/10 dark:border-white/10 bg-white dark:bg-zinc-900 text-sm font-mono tracking-wider focus:outline-none focus:ring-2 focus:ring-cyan-500/40"
+                          />
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                          Exemplo: 55 para Brasil + DDD com 2 dígitos + número com 9 dígitos.
+                        </p>
+                      </div>
+
+                      <HeroButton
+                        type="submit"
+                        variant="primary"
+                        size="md"
+                        disabled={isRequestingCode || !pairingPhone.trim()}
+                        isLoading={isRequestingCode}
+                        className="w-full gap-2 justify-center shadow-md"
+                      >
+                        <KeyRound className="w-4 h-4" />
+                        <span>{isRequestingCode ? 'Solicitando ao WhatsApp...' : 'Gerar Código de 8 Dígitos'}</span>
+                      </HeroButton>
+                    </form>
+
+                    {(generatedCode || waStatus?.pairingCode) && (
+                      <div className="p-4 rounded-2xl bg-gradient-to-br from-emerald-500/10 via-cyan-500/10 to-transparent border border-emerald-500/30 text-center space-y-3 animate-in fade-in zoom-in-95 duration-200">
+                        <span className="text-[11px] uppercase tracking-wider font-bold text-emerald-600 dark:text-emerald-400">
+                          Seu Código de Pareamento
+                        </span>
+
+                        <div className="flex items-center justify-center gap-3">
+                          <div className="px-6 py-3 bg-white dark:bg-zinc-900 rounded-xl border-2 border-emerald-500 shadow-md font-mono text-2xl font-bold tracking-[0.25em] text-slate-900 dark:text-slate-100 select-all">
+                            {generatedCode || waStatus?.pairingCode}
+                          </div>
+                          <HeroButton
+                            type="button"
+                            variant="secondary"
+                            size="md"
+                            onClick={handleCopyCode}
+                            className="gap-1.5"
+                          >
+                            {copiedCode ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
+                            <span>{copiedCode ? 'Copiado' : 'Copiar'}</span>
+                          </HeroButton>
+                        </div>
+
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Insira este código na tela do WhatsApp do celular em até 60 segundos.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </HeroCardContent>

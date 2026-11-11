@@ -407,7 +407,7 @@ export interface PendingJoinRequest {
 }
 
 export interface WhatsAppStatus {
-  status: 'disconnected' | 'connecting' | 'connected';
+  status: 'disconnected' | 'connecting' | 'connected' | 'qr_ready';
   userPhone: string | null;
   userName: string | null;
   userLid: string | null;
@@ -416,6 +416,7 @@ export interface WhatsAppStatus {
   error?: string | null;
   qrAvailable: boolean;
   qrCodeDataUrl: string | null;
+  pairingCode?: string | null;
 }
 
 export interface AutomationProgress {

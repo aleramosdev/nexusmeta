@@ -30,6 +30,7 @@ export type ConnectionStatus = 'disconnected' | 'connecting' | 'qr_ready' | 'con
 export interface WhatsAppServiceStatus {
   status: ConnectionStatus;
   qrCodeDataUrl: string | null;
+  pairingCode?: string | null;
   userPhone: string | null;
   userName: string | null;
   userLid?: string | null;
@@ -41,6 +42,8 @@ export class WhatsAppService {
   private sock: any = null;
   private status: ConnectionStatus = 'disconnected';
   private qrCodeDataUrl: string | null = null;
+  private pairingCode: string | null = null;
+  private reconnectAttempts = 0;
   private userPhone: string | null = null;
   private userLid: string | null = null;
   private userName: string | null = null;
@@ -74,6 +77,7 @@ export class WhatsAppService {
     return {
       status: this.status,
       qrCodeDataUrl: this.qrCodeDataUrl,
+      pairingCode: this.pairingCode,
       userPhone: this.userPhone,
       userName: this.userName,
       userLid: this.userLid,
@@ -104,8 +108,28 @@ export class WhatsAppService {
     return this.userPhone;
   }
 
-  public async connect(): Promise<void> {
-    if (this.status === 'connected' || this.isInitializing) {
+  public async connect(options?: { forceFresh?: boolean }): Promise<void> {
+    if (this.status === 'connected') {
+      return;
+    }
+
+    if (options?.forceFresh) {
+      console.log('[WhatsApp] Reinicializando conexão limpa do socket sob demanda...');
+      this.isInitializing = false;
+      this.reconnectAttempts = 0;
+      this.qrCodeDataUrl = null;
+      this.pairingCode = null;
+      if (this.sock) {
+        try { this.sock.end(undefined); } catch {}
+        this.sock = null;
+      }
+      try {
+        fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+        this.ensureAuthDir();
+      } catch (err: any) {
+        console.warn('[WhatsApp] Erro ao limpar AUTH_DIR:', err?.message);
+      }
+    } else if (this.isInitializing) {
       return;
     }
 
@@ -188,7 +212,8 @@ export class WhatsAppService {
 
         if (connection === 'close') {
           const statusCode = (lastDisconnect?.error as any)?.output?.statusCode;
-          const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
+          const isLoggedOut = statusCode === DisconnectReason.loggedOut || statusCode === 401 || statusCode === 403;
+          const shouldReconnect = !isLoggedOut;
 
           console.log(`[WhatsApp] Conexao encerrada (${statusCode}). Reconectar? ${shouldReconnect}`);
 
@@ -198,6 +223,7 @@ export class WhatsAppService {
           this.stopPresentationScheduler();
           this.stopAutoRevokeInviteScheduler();
           this.qrCodeDataUrl = null;
+          this.pairingCode = null;
           this.sock = null;
           this.isInitializing = false;
 
@@ -207,28 +233,25 @@ export class WhatsAppService {
               : 'Sessao encerrada ou deslogada no aparelho'
           ).catch(() => {});
 
-          const secConfig = storage.getGroupSecurityConfig();
-
           if (shouldReconnect) {
-            const reconnectDelay = (statusCode === 515 || statusCode === DisconnectReason.restartRequired) ? 1000 : 3000;
-            console.log(`[WhatsApp] Tentando restabelecer conexao em ${reconnectDelay / 1000}s...`);
-            if (!secConfig.suppressSyncNotifications) {
-              storage.addNotification(
-                'error',
-                'WhatsApp Desconectado',
-                'Conexao com o WhatsApp foi interrompida. Tentando reconectar automaticamente...'
-              );
+            this.reconnectAttempts++;
+            if (this.reconnectAttempts > 4) {
+              console.log('[WhatsApp] Limite de 4 tentativas de reconexão automática atingido. Limpando credenciais para permitir novo pareamento.');
+              this.reconnectAttempts = 0;
+              this.errorMessage = 'Conexão interrompida. Gere um novo QR Code ou Código de Pareamento para restabelecer a conexão.';
+              try {
+                fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+                this.ensureAuthDir();
+              } catch {}
+              return;
             }
+
+            const reconnectDelay = (statusCode === 515 || statusCode === DisconnectReason.restartRequired) ? 1000 : 3000;
+            console.log(`[WhatsApp] Tentando restabelecer conexao em ${reconnectDelay / 1000}s (Tentativa ${this.reconnectAttempts}/4)...`);
             setTimeout(() => this.connect(), reconnectDelay);
           } else {
-            this.errorMessage = 'Sessao deslogada no aparelho. E necessario novo escaneamento.';
-            if (!secConfig.suppressSyncNotifications) {
-              storage.addNotification(
-                'error',
-                'Sessao WhatsApp Encerrada',
-                'O aparelho desconectou a sessao. E necessario escanear o QR Code novamente.'
-              );
-            }
+            this.reconnectAttempts = 0;
+            this.errorMessage = 'Sessão deslogada no aparelho. É necessário escanear novo QR Code ou gerar código de pareamento.';
             try {
               fs.rmSync(AUTH_DIR, { recursive: true, force: true });
               this.ensureAuthDir();
@@ -240,7 +263,9 @@ export class WhatsAppService {
           console.log('[WhatsApp] Conexao estabelecida com sucesso.');
           this.status = 'connected';
           this.qrCodeDataUrl = null;
+          this.pairingCode = null;
           this.isInitializing = false;
+          this.reconnectAttempts = 0;
           this.lastConnectedAt = new Date().toISOString();
           this.startNightModeScheduler();
           this.startJoinRequestsScheduler();
@@ -329,7 +354,7 @@ export class WhatsAppService {
   public async disconnect(): Promise<void> {
     try {
       if (this.sock) {
-        await this.sock.logout();
+        await this.sock.logout().catch(() => {});
       }
     } catch (e) {
       // Ignora erro no logout
@@ -337,6 +362,9 @@ export class WhatsAppService {
     this.sock = null;
     this.status = 'disconnected';
     this.qrCodeDataUrl = null;
+    this.pairingCode = null;
+    this.reconnectAttempts = 0;
+    this.isInitializing = false;
     this.userPhone = null;
     this.userLid = null;
     this.userName = null;
@@ -346,6 +374,47 @@ export class WhatsAppService {
     } catch (err) {
       console.error('Erro ao limpar auth:', err);
     }
+  }
+
+  /**
+   * Gera código de pareamento numérico de 8 dígitos para conectar digitando o número de telefone
+   */
+  public async getPairingCode(phoneNumber: string): Promise<string> {
+    const cleanPhone = (phoneNumber || '').replace(/\D/g, '');
+    if (cleanPhone.length < 10) {
+      throw new Error('Número de telefone inválido. Informe o código do país e DDD (ex: 5511999998888).');
+    }
+
+    console.log(`[WhatsApp] Requisitando código de pareamento para +${cleanPhone}...`);
+
+    // Fecha socket anterior e reseta autenticação para modo pareamento limpo
+    await this.connect({ forceFresh: true });
+
+    // Aguarda o socket ser instanciado
+    let waited = 0;
+    while (!this.sock && waited < 12000) {
+      await new Promise((r) => setTimeout(r, 300));
+      waited += 300;
+    }
+
+    if (!this.sock) {
+      throw new Error('Tempo limite ao inicializar socket do WhatsApp.');
+    }
+
+    // Intervalo de estabilização do socket antes de requisitar o pairing code
+    await new Promise((r) => setTimeout(r, 2000));
+
+    if (typeof (this.sock as any).requestPairingCode !== 'function') {
+      throw new Error('Pareamento por código de 8 dígitos não suportado nesta versão.');
+    }
+
+    const rawCode = await (this.sock as any).requestPairingCode(cleanPhone);
+    const codeStr = String(rawCode || '').toUpperCase().trim();
+    const formattedCode = codeStr.length === 8 ? `${codeStr.slice(0, 4)}-${codeStr.slice(4)}` : codeStr;
+    this.pairingCode = formattedCode;
+    this.status = 'qr_ready';
+    console.log(`[WhatsApp] Código de pareamento gerado com sucesso: ${formattedCode}`);
+    return formattedCode;
   }
 
   /**

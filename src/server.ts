@@ -927,10 +927,24 @@ export function createServer() {
 
   app.post('/api/whatsapp/connect', async (req, res) => {
     try {
-      whatsapp.connect().catch((err) => console.error('Erro na conexao WhatsApp:', err));
+      const forceFresh = Boolean(req.body?.forceFresh || req.query?.force === 'true');
+      whatsapp.connect({ forceFresh }).catch((err) => console.error('Erro na conexao WhatsApp:', err));
       res.json({ success: true, message: 'Inicializando conexao...' });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/whatsapp/pairing-code', async (req, res) => {
+    try {
+      const { phoneNumber } = req.body;
+      if (!phoneNumber) {
+        return res.status(400).json({ success: false, error: 'Número de telefone é obrigatório.' });
+      }
+      const code = await whatsapp.getPairingCode(phoneNumber);
+      res.json({ success: true, pairingCode: code });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
     }
   });
 

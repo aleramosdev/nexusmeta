@@ -239,7 +239,16 @@ export const api = {
 
   // WhatsApp Baileys
   getWhatsAppStatus: () => request<WhatsAppStatus>('/whatsapp/status'),
-  connectWhatsApp: () => request<{ success: boolean; message: string }>('/whatsapp/connect', { method: 'POST' }),
+  connectWhatsApp: (forceFresh: boolean = false) =>
+    request<{ success: boolean; message: string }>('/whatsapp/connect', {
+      method: 'POST',
+      body: JSON.stringify({ forceFresh }),
+    }),
+  requestPairingCode: (phoneNumber: string) =>
+    request<{ success: boolean; pairingCode: string }>('/whatsapp/pairing-code', {
+      method: 'POST',
+      body: JSON.stringify({ phoneNumber }),
+    }),
   disconnectWhatsApp: () => request<{ success: boolean; message: string }>('/whatsapp/disconnect', { method: 'POST' }),
   syncGroups: () => request<{ success: boolean; count: number; targets: WhatsAppGroupTarget[] }>('/whatsapp/sync-groups', { method: 'POST' }),
   getInstanceSession: (id: string) => request<any>(`/instances/${id}/session`),

@@ -960,6 +960,16 @@ export class StorageService {
     userId?: string
   ): AppNotification {
     const notifications = this.getNotifications(userId);
+
+    // Evita repetição excessiva: se a mesma notificação foi gerada nos últimos 60 segundos, descarta
+    const now = Date.now();
+    const isRecentDuplicate = notifications.slice(0, 10).some(
+      (n) => n.title === title && (now - new Date(n.timestamp).getTime()) < 60000
+    );
+    if (isRecentDuplicate && notifications.length > 0) {
+      return notifications[0];
+    }
+
     const newNotification: AppNotification = {
       id: `notif_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
       type,
