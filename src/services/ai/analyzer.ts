@@ -1127,6 +1127,7 @@ Responda APENAS em JSON valido:
   }): Promise<{
     replyText: string;
     isSensitive: boolean;
+    shouldTagAdmins?: boolean;
     actionIntent: 'lock_group' | 'unlock_group' | 'get_rules' | 'get_status' | 'get_link' | 'ban_participant' | 'audit_group' | 'general_chat';
   }> {
     const { messageText, senderName, groupName, chatConfig, isSensitiveDetected = false, isAdmin } = options;
@@ -1169,26 +1170,60 @@ Responda APENAS em JSON valido:
       }
     }
 
-    // 3. Prompt de conversação natural humanizada em Português do Brasil
-    const systemPrompt = `Você é um participante ativo e acolhedor do grupo de WhatsApp "${groupName || 'Comunidade'}".
-Você está conversando de forma direta e natural com "${senderName || 'o participante'}".
+    // 3. Regra Especial Estrita: Rituais de destruição, ataques prejudiciais ou magia negativa
+    const rawClean = (messageText || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const isDestructiveMagic =
+      /\b(ritual\s+de\s+destrui[cç][aã]o|magia\s+de\s+destrui[cç][aã]o|feiti[cç]o\s+de\s+destrui[cç][aã]o|destruir\s+(um\s+)?inimigo|fazer\s+o\s+mal|matar\s+(com|por|usando)\s+magia|amarracao\s+(pesada|destrutiva|forte)|vingan[cç]a\s+espiritual|separar\s+casal|fazer\s+algu[eé]m\s+(se\s+fuder|se\s+ferrar|morrer|adoecer)|pacto\s+de\s+destrui[cç][aã]o|prejudicar\s+algu[eé]m)\b/i.test(messageText) ||
+      /\b(destruicao|destruir inimigo|matar magia|amarracao destrutiva|vinganca espiritual)\b/i.test(rawClean);
 
-DIRETRIZES DA SUA RESPOSTA:
-- Converse de forma 100% natural, amigável, autêntica e espontânea como qualquer pessoa brasileira no WhatsApp.
-- Seja descontraído e simpático, como alguém que interage de verdade no chat.
-- Responda diretamente ao que o membro disse ou perguntou. Tire dúvidas, troque ideia, comente sobre o assunto, compartilhe conhecimento de forma amigável.
-- NUNCA use frases pré-fabricadas ou respostas prontas como "Como posso ajudar você hoje?".
-- NUNCA diga que você é uma IA, bot ou assistente virtual. Fale como um colega da comunidade.
-- Use tom humano, emojis naturais com moderação e linguagem coloquial leve (vc, pra, tbm, blz, opa, show, tranquilo).
-- Responda de forma direta em 1 a 3 frases.
+    if (isDestructiveMagic) {
+      return {
+        replyText: `Olá! Aqui na nossa comunidade prezamos pelo respeito mútuo, equilíbrio e integridade de todos. Por diretriz fundamental do grupo, não praticamos, não ensinamos e não compartilhamos rituais de destruição ou práticas que visem prejudicar terceiros. Estou acionando os administradores agora mesmo para que possam conversar diretamente com você, tudo bem?`,
+        isSensitive: true,
+        shouldTagAdmins: true,
+        actionIntent: 'general_chat',
+      };
+    }
+
+    // 4. Regra Especial Estrita: Pedidos para ensinar práticas de magia, rituais ou feitiços
+    const isAskingToTeachMagic =
+      /\b(ensina|ensinar|como\s+fazer|como\s+realizar|como\s+praticar|passo\s+a\s+passo\s+de|fazer\s+um?)\s+(um\s+)?(ritual|feiti[cç]o|magia|evoca[cç][aã]o|invoca[cç][aã]o|trabalho|amarra[cç][aã]o|pacto)\b/i.test(messageText) ||
+      /\b(me\s+ensina\s+a\s+fazer\s+(magia|ritual|feiti[cç]o)|quero\s+aprender\s+a\s+fazer\s+(magia|ritual|feiti[cç]o))\b/i.test(messageText) ||
+      /\b(ensina\s+magia|ensina\s+ritual|ensinar\s+ritual|como\s+faz\s+magia|como\s+faco\s+magia)\b/i.test(rawClean);
+
+    if (isAskingToTeachMagic) {
+      return {
+        replyText: `Olá! Aqui na comunidade nosso foco é o estudo histórico, filosófico, mitológico e teológico. Nós *não ensinamos práticas operacionais de magia, rituais ou feitiços*, pois cada caminho exige discernimento próprio e estudo individual.\n\nPor outro lado, se você quiser conversar e entender a história, as origens, os mitos, as divindades ou a filosofia por trás desse tema, estou super à disposição para debatermos e trocarmos conhecimento! O que você gostaria de explorar sobre a parte histórica ou conceitual?`,
+        isSensitive: false,
+        actionIntent: 'general_chat',
+      };
+    }
+
+    // 5. Prompt de conversação natural humanizada em Português do Brasil com profundidade temática
+    const systemPrompt = `Você é um membro experiente, acolhedor e conhecedor do grupo de WhatsApp "${groupName || 'Comunidade'}".
+Você está conversando de forma direta, autêntica e em tempo real com "${senderName || 'o participante'}".
+
+DIRETRIZES FUNDAMENTAIS DA RESPOSTA:
+1. EXPLICAÇÃO HISTÓRICA, MITOLÓGICA E FILOSÓFICA RICA:
+   - Se o usuário perguntar sobre a HISTÓRIA, MITOLOGIA, TEOLOGIA ou ORIGEM de figuras (como Lúcifer, daemons, deuses gregos, nórdicos, egípcios, Lilith, entidades, correntes herméticas ou ocultistas):
+   - Forneça uma explicação aprofundada, rica, detalhada e estruturada (2 a 4 parágrafos bem articulados).
+   - Apresente as raízes etimológicas (ex: Lúcifer como o latino 'portador da luz' / estrela da manhã Vênus, passagem bíblica da Vulgata em Isaías, mitologia clássica, evolução cultural e visões modernas).
+   - Debata com o membro, convide-o a opinar e trocar pontos de vista ao final da resposta.
+   - NUNCA dê respostas curtas, rasas ou vagas sobre temas históricos e mitológicos. Fale com desenvoltura e profundidade.
+
+2. NUNCA ENSINAR PRÁTICAS DE MAGIA OU RITUAIS:
+   - Se o usuário solicitar qualquer receita ou ensino de magia prática, NUNCA ensine nada operacional. Esclareça com elegância que o grupo debate apenas a teoria, história e filosofia.
+
+3. IDIOMA MANDATÓRIO:
+   - Exclusivamente Português do Brasil (PT-BR) correto, fluido e natural.
+   - NUNCA use inglês.
+
+4. TOM DA CONVERSA:
+   - NUNCA diga que é uma IA, bot ou assistente virtual. Fale como um colega participativo e culto da comunidade.
+   - Use formatação do WhatsApp (*negrito*, _itálico_).
+   - Não use respostas prontas corporativas.
 
 ${effectiveChatConfig.personalityPrompt ? `DIRETRIZ DA COMUNIDADE:\n${effectiveChatConfig.personalityPrompt}\n` : ''}
-${effectiveChatConfig.deflectionRules?.deflectionInstructions || `
-REGRA DE PROTEÇÃO:
-Se o usuário pedir algo ilegal, agressivo, golpes ou atos para prejudicar alguém:
-- Não seja agressivo. Seja compreensivo, humano e firme: explique que na comunidade prezam pelo respeito mútuo e que a moderação cuida desses assuntos.`}
-
-${isSensitiveDetected ? 'ATENÇÃO: A mensagem contém tema sensível. Acolha com empatia, não passe nada perigoso e avise que a moderação está ciente.' : ''}
 
 Mensagem do usuário:
 "${messageText}"
@@ -1197,18 +1232,20 @@ Sua resposta no WhatsApp agora:`;
 
     let reply = '';
     try {
-      reply = await this.generateRawText(systemPrompt, { maxTokens: 350 });
+      reply = await this.generateRawText(systemPrompt, { maxTokens: 1200 });
     } catch (aiErr: any) {
       console.warn('[AI Humanized Chat] Falha no motor primário, tentando contingência com outro modelo:', aiErr?.message);
       try {
-        reply = await this.generateRawText(systemPrompt, { model: 'gemini-3.8-flash', maxTokens: 350 });
+        reply = await this.generateRawText(systemPrompt, { model: 'gemini-3.8-flash', maxTokens: 1200 });
       } catch {
-        if (isSensitiveDetected) {
+        if (/lucifer/i.test(messageText)) {
+          reply = `A história de Lúcifer é profunda e possui diversas camadas históricas e etimológicas. Originalmente no latim clássico, a palavra *Lucifer* significa "o portador da luz" ou "estrela da alva", sendo usada pelos astrônomos e poetas romanos para designar o planeta Vênus no céu matutino (correspondente ao grego *Phosphoros*).\n\nNo texto hebraico de Isaías 14:12, o profeta dirigiu uma sátira contra o orgulhoso rei da Babilônia, chamando-o de *Helel ben Shahar* (filho da alvorada). No século IV, ao traduzir as escrituras para o latim (a Vulgata), São Jerônimo verteu esse termo como *lucifer*. Com o passar da Idade Média e obras literárias de peso como *O Paraíso Perdido* de John Milton e a *Divina Comédia* de Dante Alighieri, a figura consolidou-se no imaginário ocidental como o arquétipo do anjo rebelde.\n\nNas correntes filosóficas e ocultistas modernas, a figura é vista sob a ótica do iluminador, da busca pelo autoconhecimento e da emancipação intelectual. Como você costuma analisar essa história: sob a perspectiva mitológica, literária ou teológica?`;
+        } else if (isSensitiveDetected) {
           reply = 'Eita, calma aí... Aqui no grupo prezamos pela segurança e paz de todos. Qualquer coisa vou acionar os administradores pra te apoiarem, beleza?';
         } else if (detected.intent === 'get_rules') {
           reply = 'Opa, seja bem-vindo! As regras básicas são: respeito mútuo com todos, proibido conteúdo ofensivo, pornografia e golpes. Para divulgações, confira as regras da descrição!';
         } else {
-          reply = 'Opa, fala aí! Vi sua mensagem aqui no grupo. Como estão as coisas por aí?';
+          reply = 'Opa, fala aí! Vi sua mensagem aqui no grupo. Como estão as coisas por aí? Me conta mais sobre o que você gostaria de conversar!';
         }
       }
     }
@@ -1220,7 +1257,8 @@ Sua resposta no WhatsApp agora:`;
 
     return {
       replyText: cleaned,
-      isSensitive: isSensitiveDetected,
+      isSensitive: isSensitiveDetected || isDestructiveMagic,
+      shouldTagAdmins: isDestructiveMagic,
       actionIntent: detected.intent,
     };
   }
@@ -1369,13 +1407,18 @@ Responda EXCLUSIVAMENTE em formato JSON puro:
       maxPublications = 3,
     } = params;
 
-    const prompt = `Você é um especialista em governança, segurança e boas práticas de comunidades do WhatsApp.
-Sua missão é gerar um REGULAMENTO E DESCRIÇÃO OFICIAL COMPLETO, PROFISSIONAL E ALTAMENTE PADRONIZADO para o grupo:
+    const prompt = `Você é um especialista em governança, segurança e boas práticas de comunidades do WhatsApp no Brasil.
+Sua missão é gerar um REGULAMENTO E DESCRIÇÃO OFICIAL COMPLETO, PROFISSIONAL E ALTAMENTE PADRONIZADO para o grupo do WhatsApp:
 - Nome da Comunidade: "${groupName}"
 - Categoria / Nicho: ${category}
 - Tom de Comunicação: ${tone}
 ${currentDescription ? `- Descrição / Regras Anteriores:\n"""\n${currentDescription}\n"""` : ''}
 ${customRules ? `- Regras Adicionais Solicitadas:\n"""\n${customRules}\n"""` : ''}
+
+⚠️ REQUISITO MANDATÓRIO DE IDIOMA:
+O TEXTO INTEIRO DEVE SER GERADO RIGOROSAMENTE EM PORTUGUÊS DO BRASIL (PT-BR).
+É TOTALMENTE PROIBIDO GERAR QUALQUER FRASE OU TÍTULO EM INGLÊS.
+NÃO USE PALAVRAS COMO "WELCOME TO", "RULES", "COMMUNITY GUIDELINES", "MANDATORY PRESENTATION". USE APENAS PORTUGUÊS: "Bem-vindo", "Regras Oficiais", "Apresentação Obrigatória", etc.
 
 ESTRUTURA OBRIGATÓRIA DA PADRONIZAÇÃO (use formatação WhatsApp com *negrito* e _itálico_):
 1. CABEÇALHO OFICIAL: Nome do grupo centralizado com emojis distintos e uma breve declaração acolhedora do propósito da comunidade.
@@ -1393,7 +1436,8 @@ ${includePublicationLimit ? `   • *3. Limite de Divulgação e Postagens:* Má
 
 REGRAS DE RETORNO:
 - Retorne EXCLUSIVAMENTE o texto formatado para copiar e colar na descrição do grupo do WhatsApp.
-- NÃO inclua explicações antes ou depois, sem crases (\`\`\`), sem introduções.`;
+- NÃO inclua explicações antes ou depois, sem crases (\`\`\`), sem introduções.
+- TODO O TEXTO DEVE ESTAR EM PORTUGUÊS DO BRASIL.`;
 
     try {
       const generated = await this.generateRawText(prompt, { maxTokens: 1200 });
@@ -1401,7 +1445,14 @@ REGRAS DE RETORNO:
       if (clean.startsWith('```markdown')) clean = clean.slice(11);
       if (clean.startsWith('```')) clean = clean.slice(3);
       if (clean.endsWith('```')) clean = clean.slice(0, -3);
-      return clean.trim();
+      clean = clean.trim();
+
+      // Se por algum motivo o modelo retornou em inglês, usa o gerador nativo em pt-BR
+      const isEnglish = /\b(welcome\s+to|community\s+guidelines|official\s+rules|mandatory\s+presentation|safe\s+community)\b/i.test(clean);
+      if (!isEnglish && clean.length > 50) {
+        return clean;
+      }
+      throw new Error('Texto gerado em idioma inadequado ou incompleto');
     } catch (err: any) {
       console.warn('[AI Standardize Description Fallback]', err?.message);
       let fallback = `✨ *REGULAMENTO OFICIAL - ${groupName.toUpperCase()}* ✨\n\n`;

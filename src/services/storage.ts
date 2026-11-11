@@ -57,7 +57,7 @@ export const DEFAULT_GROUP_SECURITY_CONFIG: GroupSecurityConfig = {
   activeGroupIds: undefined,
   presentation: {
     enabled: true,
-    deadlineHours: 12,
+    deadlineHours: 24,
     welcomeTemplate: `👋 Olá @{membro}, seja muito bem-vindo(a) ao grupo *{grupo}*!\n\n📌 *APRESENTAÇÃO OBRIGATÓRIA DE NOVO MEMBRO*\nPara mantermos a ordem, segurança e acolhimento na nossa comunidade, solicitamos que faça sua breve apresentação enviando:\n\n👤 *Nome:*\n🎂 *Idade:*\n📍 *Cidade e Estado:*\n🔮 *Vertente / O que você segue ou estuda:*\n📖 *Confirmação de leitura das Regras do Grupo*\n\n⏳ *ATENÇÃO AO PRAZO:* Você tem até *{prazo} horas* para realizar sua apresentação aqui no grupo.\n⚠️ *Caso não se apresente dentro de {prazo}h, o sistema de moderação automática efetuará a sua remoção.*\n\nFique à vontade e participe com respeito! ✨`,
     alreadyPresentedWelcomeTemplate: `👋 Seja muito bem-vinda(o) @{membro} ao grupo *{grupo}*!\n\nVocê já faz parte da nossa comunidade e sua apresentação já foi registrada anteriormente em outro grupo nosso. Não é necessário se apresentar novamente!\n\nMas caso queira compartilhar algo novo, fique à vontade. Por favor, leia as regras deste grupo e tenha uma ótima convivência! ✨`,
     autoKickOnTimeout: true,
@@ -1030,7 +1030,9 @@ export class StorageService {
         presentation: {
           ...DEFAULT_GROUP_SECURITY_CONFIG.presentation,
           ...parsed.presentation,
-          deadlineHours: savedPresentationHours === 24 ? 12 : Math.min(168, Math.max(1, savedPresentationHours || 12)),
+          deadlineHours: !isNaN(savedPresentationHours) && savedPresentationHours > 0
+            ? Math.min(168, Math.max(1, savedPresentationHours))
+            : (DEFAULT_GROUP_SECURITY_CONFIG.presentation?.deadlineHours || 24),
         },
         humanizedChat: {
           ...(DEFAULT_GROUP_SECURITY_CONFIG.humanizedChat || {}),

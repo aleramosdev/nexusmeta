@@ -49,9 +49,26 @@ export class WhatsAppService {
   private isInitializing = false;
   private static recentSenderMessages: Map<string, { count: number; windowStart: number; lastText: string; dupeCount: number }> = new Map();
   private static recentSenderStickers: Map<string, { count: number; windowStart: number }> = new Map();
+  private recentGroupMessages = new Map<string, Array<{ senderName: string; text: string; timestamp: number }>>();
   private presentationInterval: NodeJS.Timeout | null = null;
   private isProcessingPresentations: boolean = false;
   private welcomedParticipantsLock = new Map<string, number>();
+
+  public addRecentGroupMessage(groupId: string, senderName: string, text: string): void {
+    if (!groupId || !text) return;
+    const cleanText = text.trim().replace(/\s+/g, ' ');
+    if (!cleanText) return;
+    const list = this.recentGroupMessages.get(groupId) || [];
+    list.push({ senderName: senderName || 'Membro', text: cleanText.slice(0, 160), timestamp: Date.now() });
+    if (list.length > 8) list.shift();
+    this.recentGroupMessages.set(groupId, list);
+  }
+
+  public getGroupRecentMessagesFormatted(groupId: string): string | null {
+    const list = this.recentGroupMessages.get(groupId);
+    if (!list || list.length === 0) return null;
+    return list.map((item, idx) => `${idx + 1}. *${item.senderName}*: "${item.text}"`).join('\n');
+  }
 
   constructor() {
     this.ensureAuthDir();
@@ -950,23 +967,37 @@ export class WhatsAppService {
             (communityId && storage.hasMemberPresentedInCommunity(phone, communityId))
           );
 
+          // Recupera histórico recente de mensagens do grupo para situar o membro que acabou de entrar
+          const recentHistory = this.getGroupRecentMessagesFormatted(groupId);
+          const historyAppend = recentHistory ? `\n\n📜 *ÚLTIMAS CONVERSAS DO GRUPO (para você se situar):*\n${recentHistory}` : '';
+
           if (isAlreadyKnownInCommunity) {
             const originText = originGroupName || 'outro grupo da nossa rede';
             console.log(`[Apresentação] Membro +${phone} já reconhecido na comunidade (origem: "${originText}"). Enviando boas-vindas sem exigir nova apresentação.`);
             const alreadyTemplate = secConfig.presentation?.alreadyPresentedWelcomeTemplate ||
               `👋 Seja muito bem-vindo(a) @{membro} ao grupo *{grupo}*!\n\nComo você já fazia parte do grupo *{grupo_origem}*, você já está verificado(a) na nossa comunidade e *não precisa se apresentar aqui*. Fique à vontade e participe com respeito! ✨`;
 
-            const welcomeMsg = alreadyTemplate
+            let welcomeMsg = alreadyTemplate
               .replace(/@{?membro}?/g, `@${phone}`)
               .replace(/{nome}/g, `@${phone}`)
               .replace(/{telefone}/g, `+${phone}`)
               .replace(/{grupo}/g, groupName)
               .replace(/{grupo_origem}/g, originText);
 
+            if (historyAppend) {
+              welcomeMsg += historyAppend;
+            }
+
             try {
               await this.sock.sendMessage(groupId, { text: welcomeMsg, mentions: [participant] });
             } catch (wErr) {
               console.warn('[Apresentação] Falha ao enviar saudação de membro existente na comunidade:', wErr);
+            }
+
+            // Envia histórico em privado para o membro novato se aplicável
+            if (participant && !participant.includes('@g.us') && recentHistory) {
+              const pvMsg = `👋 Olá! Seja muito bem-vindo(a) ao grupo *${groupName}*!\n\n📜 *Aqui está o histórico das conversas recentes para você já ficar por dentro:*\n\n${recentHistory}\n\nFique à vontade e participe com respeito! ✨`;
+              this.sock.sendMessage(participant, { text: pvMsg }).catch(() => {});
             }
 
             storage.addGroupSecurityEvent({
@@ -976,7 +1007,7 @@ export class WhatsAppService {
               participantPhone: phone,
               action: 'join',
               flag: 'normal',
-              details: `Membro já faz parte de "${originText}". Boas-vindas enviadas com isenção de nova apresentação.`,
+              details: `Membro já faz parte de "${originText}". Boas-vindas e histórico enviados.`,
               automatedActionTaken: `Reconhecido como membro ativo (Origem: ${originText})`,
             });
           } else if (isPresentationRequiredInGroup) {
@@ -986,17 +1017,27 @@ export class WhatsAppService {
             const presTemplate = secConfig.presentation?.welcomeTemplate ||
               `👋 Olá @{membro}, seja muito bem-vindo(a) ao grupo *{grupo}*!\n\n📌 *APRESENTAÇÃO OBRIGATÓRIA DE NOVO MEMBRO*\nPara mantermos a ordem, segurança e acolhimento na nossa comunidade, solicitamos que faça sua breve apresentação enviando:\n\n👤 *Nome:*\n🎂 *Idade:*\n📍 *Cidade e Estado:*\n🔮 *Vertente / O que você segue ou estuda:*\n📖 *Confirmação de leitura das Regras do Grupo*\n\n⏳ *ATENÇÃO AO PRAZO:* Você tem até *{prazo} horas* para realizar sua apresentação aqui no grupo.\n⚠️ *Caso não se apresente dentro de {prazo}h, o sistema de moderação automática efetuará a sua remoção.*\n\nFique à vontade e participe com respeito! ✨`;
 
-            const welcomeMsg = presTemplate
+            let welcomeMsg = presTemplate
               .replace(/@{?membro}?/g, `@${phone}`)
               .replace(/{nome}/g, `@${phone}`)
               .replace(/{telefone}/g, `+${phone}`)
               .replace(/{grupo}/g, groupName)
               .replace(/{prazo}/g, String(deadlineHours));
 
+            if (historyAppend) {
+              welcomeMsg += historyAppend;
+            }
+
             try {
               await this.sock.sendMessage(groupId, { text: welcomeMsg, mentions: [participant] });
             } catch (wErr) {
               console.warn('[Apresentação] Falha ao enviar texto de apresentação obrigatória:', wErr);
+            }
+
+            // Envia histórico em privado para o novo membro
+            if (participant && !participant.includes('@g.us') && recentHistory) {
+              const pvMsg = `👋 Olá! Seja muito bem-vindo(a) ao grupo *${groupName}*!\n\n📌 *Lembre-se de fazer sua breve apresentação em até ${deadlineHours} horas.*\n\n📜 *Aqui está o histórico das conversas recentes para você se situar:*\n\n${recentHistory}`;
+              this.sock.sendMessage(participant, { text: pvMsg }).catch(() => {});
             }
 
             storage.addGroupSecurityEvent({
@@ -1010,15 +1051,24 @@ export class WhatsAppService {
               automatedActionTaken: `Aguardando apresentação (${deadlineHours}h)`,
             });
           } else if (secConfig.welcome.enabled && secConfig.welcome.message) {
-            const msg = secConfig.welcome.message
+            let msg = secConfig.welcome.message
               .replace(/{nome}/g, `+${phone}`)
               .replace(/{telefone}/g, `+${phone}`)
               .replace(/{grupo}/g, groupName);
+
+            if (historyAppend) {
+              msg += historyAppend;
+            }
 
             try {
               await this.sock.sendMessage(groupId, { text: msg, mentions: [participant] });
             } catch (wErr) {
               // Silencioso
+            }
+
+            if (participant && !participant.includes('@g.us') && recentHistory) {
+              const pvMsg = `👋 Olá! Seja muito bem-vindo(a) ao grupo *${groupName}*!\n\n📜 *Aqui está o histórico recente para você se situar:*\n\n${recentHistory}`;
+              this.sock.sendMessage(participant, { text: pvMsg }).catch(() => {});
             }
           }
         } else if (action === 'remove') {
@@ -1439,6 +1489,12 @@ export class WhatsAppService {
         const rawText = m.message.conversation || m.message.extendedTextMessage?.text || m.message.imageMessage?.caption || m.message.videoMessage?.caption || '';
         const text = rawText.trim();
         if (!text) continue;
+
+        // Registra histórico recente de mensagens do grupo para contextualizar novos membros ao entrarem
+        if (!isFromMe && groupId.endsWith('@g.us')) {
+          const authorName = m.pushName || (senderPhone ? `+${senderPhone}` : 'Membro');
+          this.addRecentGroupMessage(groupId, authorName, text);
+        }
 
         // ---------------------------------------------------------
         // 1. COMANDOS MARCANDO O BOT COM MENÇÃO (@fulano / @bot) OU PREFIXO
@@ -2329,12 +2385,17 @@ export class WhatsAppService {
             (myPhone && quotedParticipant.includes(myPhone));
 
           const textLower = text.toLowerCase();
-          const sensitiveKeywords = chatCfg.deflectionRules?.sensitiveKeywords || [
-            'ritual de destruição', 'ritual de destruicao', 'destruir inimigo', 'magia de destruição',
-            'feitiço de destruição', 'fazer o mal', 'matar com magia', 'amarracao forte', 'vingança espiritual',
-            'separar casal', 'prejudicar alguém', 'fazer alguém se ferrar', 'pacto de destruição'
+          const rawCleanChat = textLower.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+          const defaultSensitives = [
+            'ritual de destruicao', 'destruir inimigo', 'magia de destruicao',
+            'feitico de destruicao', 'fazer o mal', 'matar com magia', 'amarracao forte', 'amarracao destrutiva',
+            'vinganca espiritual', 'separar casal', 'prejudicar alguem', 'fazer alguem se ferrar', 'pacto de destruicao'
           ];
-          const hasSensitiveKeyword = sensitiveKeywords.some((kw) => textLower.includes(kw.toLowerCase().trim()));
+          const customSensitives = (chatCfg.deflectionRules?.sensitiveKeywords || []).map((k: string) =>
+            k.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim()
+          );
+          const allSensitives = [...new Set([...defaultSensitives, ...customSensitives])];
+          const hasSensitiveKeyword = allSensitives.some((kw) => kw && rawCleanChat.includes(kw));
 
           // Detecta perguntas ou saudações comuns direcionadas ao chat para conversa natural
           const isQuestionOrGreeting =
@@ -2503,10 +2564,25 @@ export class WhatsAppService {
         finalReply = `@${senderPhone} ${finalReply}`;
       }
 
-      // 3. Se for tema sensível e a opção de marcar adms estiver ligada:
-      if (hasSensitiveKeyword && chatCfg.deflectionRules?.tagAdminsOnDeflection) {
-        const groupAdmins = (target.admins || []).map((a) => a.id).filter(Boolean);
-        const customAdmins = (chatCfg.deflectionRules.customAdminPhones || [])
+      // 3. Se for tema sensível, ritual de destruição ou sinalizado para chamar administradores:
+      const shouldTagAdmins = hasSensitiveKeyword || (res as any).shouldTagAdmins || (chatCfg.deflectionRules?.tagAdminsOnDeflection && res.isSensitive);
+      if (shouldTagAdmins && groupId.endsWith('@g.us')) {
+        let groupAdmins: string[] = [];
+        try {
+          const meta = await this.sock.groupMetadata(groupId).catch(() => null);
+          if (meta && meta.participants) {
+            groupAdmins = meta.participants
+              .filter((p: any) => p.admin === 'admin' || p.admin === 'superadmin')
+              .map((p: any) => p.id || p.jid)
+              .filter(Boolean);
+          }
+        } catch {}
+
+        if (groupAdmins.length === 0) {
+          groupAdmins = (target.admins || []).map((a) => a.id).filter(Boolean);
+        }
+
+        const customAdmins = (chatCfg.deflectionRules?.customAdminPhones || [])
           .filter(Boolean)
           .map((p) => (p.includes('@') ? p : `${p.replace(/\D/g, '')}@s.whatsapp.net`));
 
@@ -2517,7 +2593,7 @@ export class WhatsAppService {
             if (!mentions.includes(adm)) mentions.push(adm);
           }
           const adminMentionsStr = pickedAdmins.map((jid) => `@${jid.split('@')[0]}`).join(' ');
-          finalReply += `\n\n📌 Chamando a moderação pra te dar uma força: ${adminMentionsStr}`;
+          finalReply += `\n\n📌 Chamando os administradores da moderação para conversar com você: ${adminMentionsStr}`;
         }
       }
 
@@ -3203,6 +3279,13 @@ export class WhatsAppService {
     const target = targets.find((t) => t.id === groupId);
     const groupName = target?.name || 'Grupo WhatsApp';
 
+    // Envia o histórico recente de conversas para situar o membro aceito
+    const recentHistory = this.getGroupRecentMessagesFormatted(groupId);
+    if (recentHistory) {
+      const pvHistory = `🎉 *Sua entrada no grupo "${groupName}" foi aprovada!*\n\n📜 *Últimas conversas recentes do grupo para você já se situar:*\n\n${recentHistory}\n\nSeja muito bem-vindo(a)! Participe com respeito e confira as regras! ✨`;
+      this.sock.sendMessage(participantJid, { text: pvHistory }).catch(() => {});
+    }
+
     storage.addGroupSecurityEvent({
       groupId,
       groupName,
@@ -3392,6 +3475,11 @@ export class WhatsAppService {
 
     try {
       await this.sock.groupRequestParticipantsUpdate(groupId, [participantJid], 'approve');
+      const recentHistory = this.getGroupRecentMessagesFormatted(groupId);
+      if (recentHistory) {
+        const pvHistory = `🎉 *Sua entrada no grupo "${groupName}" foi aprovada com sucesso!*\n\n📜 *Últimas conversas recentes do grupo para você já se situar:*\n\n${recentHistory}\n\nSeja muito bem-vindo(a)! Fique à vontade para interagir no grupo! ✨`;
+        this.sock.sendMessage(participantJid, { text: pvHistory }).catch(() => {});
+      }
     } catch (err: any) {
       console.error('[Defesa de Grupos] Erro ao aprovar participante:', err?.message);
       return { action: 'ignored', reason: err?.message, phone };

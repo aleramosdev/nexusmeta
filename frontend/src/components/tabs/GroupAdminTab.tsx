@@ -475,78 +475,41 @@ export const GroupAdminTab: React.FC = () => {
     }
   }, [groupSecurityConfig]);
 
-  // Join Requests (Solicitações de Entrada) State
-  const [pendingRequests, setPendingRequests] = useState<any[]>([]);
-  const [isLoadingRequests, setIsLoadingRequests] = useState(false);
-  const [isSyncingRequests, setIsSyncingRequests] = useState(false);
-
   // Security Events Logs Filter
   const [eventSearch, setEventSearch] = useState('');
   const [eventActionFilter, setEventActionFilter] = useState<
     'all' | 'join' | 'leave' | 'remove' | 'msg_deleted' | 'chat' | 'presentation' | 'admin_commands'
   >('all');
 
-  const loadJoinRequests = async () => {
-    setIsLoadingRequests(true);
+  const handleUpdateDeadline = async (hours: number) => {
+    const validHours = Math.max(1, Math.min(168, hours));
+    setPresDeadlineHours(validHours);
     try {
-      const res = await api.getJoinRequests();
-      if (res.success) {
-        setPendingRequests(res.requests || []);
-      }
-    } catch {
-      // Silencioso
-    } finally {
-      setIsLoadingRequests(false);
-    }
-  };
-
-  const handleSyncJoinRequests = async () => {
-    setIsSyncingRequests(true);
-    try {
-      const res = await api.syncJoinRequests();
-      if (res.success) {
-        addToast({
-          type: 'success',
-          title: 'Varredura Concluída',
-          message: `${res.totalChecked} pedidos analisados: ${res.approved} aprovados, ${res.rejected} recusados.`,
-        });
-        await loadJoinRequests();
-        await refreshGroupAdmin();
-      }
-    } catch (e: any) {
-      addToast({ type: 'error', title: 'Falha na Sincronização', message: e.message });
-    } finally {
-      setIsSyncingRequests(false);
-    }
-  };
-
-  const handleApproveRequest = async (groupId: string, participantJid: string, phone: string) => {
-    try {
-      await api.approveJoinRequest(groupId, participantJid);
+      await api.saveGroupSecuritySettings({
+        ...groupSecurityConfig,
+        presentation: {
+          ...(groupSecurityConfig?.presentation || {}),
+          enabled: presEnabled,
+          deadlineHours: validHours,
+          welcomeTemplate: presWelcomeTemplate,
+          alreadyPresentedWelcomeTemplate: presAlreadyPresentedTemplate,
+          autoKickOnTimeout: presAutoKick,
+          notifyOnTimeout: presNotifyOnTimeout,
+          timeoutKickMessage: presTimeoutKickMsg,
+          confirmOnPresentation: presConfirmOnDone,
+          confirmMessage: presConfirmMsg,
+          pvWarningTemplate: presPvWarningTemplate,
+          managedGroupIds: presManagedGroupIds,
+        },
+      });
       addToast({
         type: 'success',
-        title: 'Entrada Aprovada',
-        message: `Membro +${phone} foi aprovado com sucesso no grupo.`,
+        title: 'Prazo Salvo',
+        message: `Prazo de apresentação atualizado para ${validHours} horas com sucesso!`,
       });
-      await loadJoinRequests();
       await refreshGroupAdmin();
-    } catch (e: any) {
-      addToast({ type: 'error', title: 'Erro ao Aprovar', message: e.message });
-    }
-  };
-
-  const handleRejectRequest = async (groupId: string, participantJid: string, phone: string) => {
-    try {
-      await api.rejectJoinRequest(groupId, participantJid);
-      addToast({
-        type: 'info',
-        title: 'Entrada Recusada',
-        message: `Solicitação de +${phone} foi recusada.`,
-      });
-      await loadJoinRequests();
-      await refreshGroupAdmin();
-    } catch (e: any) {
-      addToast({ type: 'error', title: 'Erro ao Recusar', message: e.message });
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Erro ao Salvar Prazo', message: err.message });
     }
   };
 
@@ -569,10 +532,8 @@ export const GroupAdminTab: React.FC = () => {
   };
 
   useEffect(() => {
-    loadJoinRequests();
     loadPresentations();
     const interval = setInterval(() => {
-      loadJoinRequests();
       loadPresentations();
     }, 12000);
     return () => clearInterval(interval);
@@ -1647,7 +1608,7 @@ export const GroupAdminTab: React.FC = () => {
             Comunidades sob Minha Administração
           </h1>
           <p className="text-xs text-[var(--text-secondary)] mt-1 max-w-2xl">
-            Monitore suas comunidades, configure a apresentação com auto-kick em 24h, aprove pedidos de entrada e blinde seus grupos com inteligência.
+            Monitore suas comunidades, configure a apresentação obrigatória com auto-kick, ative atendimento humanizado por IA e blinde seus grupos com inteligência.
           </p>
         </div>
 
@@ -1690,15 +1651,15 @@ export const GroupAdminTab: React.FC = () => {
             },
             {
               number: 2,
-              title: 'Apresentação Obrigatória (24h)',
+              title: 'Apresentação Obrigatória Personalizável',
               description:
                 'O bot cobra automaticamente Nome, Idade, Cidade/Estado, Vertente e leitura das regras. Membros que já se apresentaram em outro grupo da comunidade são acolhidos sem cobrança repetida.',
             },
             {
               number: 3,
-              title: 'Pedidos de Entrada & Defesa',
+              title: 'Blindagem & Moderação Inteligente',
               description:
-                'Monitore solicitações de entrada de grupos fechados e configure filtros contra DDI internacional, links e spam.',
+                'Configure filtros contra DDI internacional, links proibidos, spam e proteção contra ataques aos grupos.',
             },
           ]}
           tip="Comandos no WhatsApp: Digite !status, !fechar, !abrir, !ban @usuario ou !regras diretamente no chat do grupo pelo celular."
@@ -3909,16 +3870,24 @@ export const GroupAdminTab: React.FC = () => {
                 <input
                   type="number"
                   min={1}
-                  max={72}
+                  max={168}
                   value={presDeadlineHours}
                   onChange={(e) => setPresDeadlineHours(Math.max(1, parseInt(e.target.value) || 24))}
-                  className="w-20 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)] font-bold text-center"
+                  className="w-16 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs text-[var(--text-primary)] font-bold text-center"
                 />
-                <span className="text-xs text-[var(--text-secondary)] font-medium">horas (Padrão: 24h)</span>
+                <span className="text-xs text-[var(--text-secondary)] font-medium">horas</span>
+                <button
+                  type="button"
+                  onClick={() => handleUpdateDeadline(presDeadlineHours)}
+                  className="px-2.5 py-1.5 rounded-xl bg-[var(--accent)] text-white text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer shadow-sm"
+                  title="Salvar prazo personalizado agora"
+                >
+                  Salvar
+                </button>
                 <div className="flex gap-1 ml-auto">
                   <button
                     type="button"
-                    onClick={() => setPresDeadlineHours(12)}
+                    onClick={() => handleUpdateDeadline(12)}
                     className={`px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer transition-colors ${
                       presDeadlineHours === 12
                         ? 'bg-[var(--accent)] text-white'
@@ -3929,7 +3898,7 @@ export const GroupAdminTab: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setPresDeadlineHours(24)}
+                    onClick={() => handleUpdateDeadline(24)}
                     className={`px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer transition-colors ${
                       presDeadlineHours === 24
                         ? 'bg-[var(--accent)] text-white'
@@ -3940,7 +3909,7 @@ export const GroupAdminTab: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setPresDeadlineHours(48)}
+                    onClick={() => handleUpdateDeadline(48)}
                     className={`px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer transition-colors ${
                       presDeadlineHours === 48
                         ? 'bg-[var(--accent)] text-white'
