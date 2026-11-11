@@ -764,10 +764,12 @@ export class WhatsAppService {
               const threatReason = intelCheck.reason || 'Numero em Lista Negra';
               console.log(`[Defesa] Participante +${phone} ingressou mas consta na Lista Negra (${threatReason})!`);
               let actionTaken = 'Alerta emitido';
-              if (secConfig.blacklist.action === 'kick_only') {
+              const blacklistAct = secConfig.blacklist.action as string;
+              const shouldKick = blacklistAct === 'kick_only' || blacklistAct === 'kick_and_delete' || blacklistAct === 'kick';
+              if (shouldKick) {
                 try {
                   await this.removeParticipant(groupId, participant);
-                  actionTaken = 'Expulso imediatamente do grupo';
+                  actionTaken = 'Expulso imediatamente do grupo por constar na Lista Negra';
                 } catch (kErr: any) {
                   actionTaken = `Falha ao expulsar: ${kErr.message}`;
                 }
@@ -790,7 +792,9 @@ export class WhatsAppService {
                 `O numero +${phone} ingressou no grupo "${groupName}" e foi neutralizado (${threatReason}). Acao: ${actionTaken}.`,
                 { groupId, phone, action: 'blacklist_kick' }
               );
-              continue;
+              if (shouldKick) {
+                continue;
+              }
             }
           }
 
@@ -917,20 +921,47 @@ export class WhatsAppService {
           }
           this.welcomedParticipantsLock.set(lockKey, Date.now());
 
-          // 5. Apresentação Obrigatória de Membro OU Boas-Vindas de Membro já cadastrado na Comunidade
+          // 5. Apresentação Obrigatória de Membro OU Boas-Vindas de Membro já cadastrado na Rede de Grupos / Comunidade
           const communityId = target.communityId || target.linkedParent || null;
-          const hasAlreadyPresentedInCommunity = Boolean(communityId && storage.hasMemberPresentedInCommunity(phone, communityId));
+          const groupSpecific = secConfig.perGroupConfig?.[groupId];
+          const isPresentationRequiredInGroup = (groupSpecific?.requirePresentation !== false) && Boolean(secConfig.presentation?.enabled);
 
-          if (hasAlreadyPresentedInCommunity) {
-            console.log(`[Apresentação] Membro +${phone} já se apresentou na comunidade ${communityId}. Enviando mensagem amigável sem cobrança de apresentação.`);
+          // Verifica se o participante já se apresentou em qualquer grupo OU se já é participante de outro grupo gerenciado
+          const existingPresentation = storage.hasMemberPresentedAnywhere(phone, groupId);
+          let originGroupName: string | null = (existingPresentation as any)?.groupOriginName || (existingPresentation as any)?.groupName || null;
+
+          if (!originGroupName) {
+            for (const other of targets) {
+              if (other.id === groupId) continue;
+              if (!other.iAmAdmin && !other.isOwner && !storage.isGroupBotActive(other.id)) continue;
+              const hasParticipant = ((other as any).participants || []).some((p: any) => {
+                const pPhone = (p.id || p.phone || '').replace(/\D/g, '');
+                return pPhone === phone || (phone.length >= 8 && pPhone.endsWith(phone.slice(-8)));
+              });
+              if (hasParticipant) {
+                originGroupName = other.name || 'outro grupo da comunidade';
+                break;
+              }
+            }
+          }
+
+          const isAlreadyKnownInCommunity = Boolean(
+            originGroupName ||
+            (communityId && storage.hasMemberPresentedInCommunity(phone, communityId))
+          );
+
+          if (isAlreadyKnownInCommunity) {
+            const originText = originGroupName || 'outro grupo da nossa rede';
+            console.log(`[Apresentação] Membro +${phone} já reconhecido na comunidade (origem: "${originText}"). Enviando boas-vindas sem exigir nova apresentação.`);
             const alreadyTemplate = secConfig.presentation?.alreadyPresentedWelcomeTemplate ||
-              `👋 Seja muito bem-vinda(o) @{membro} ao grupo *{grupo}*!\n\nVocê já faz parte da nossa comunidade e sua apresentação já foi registrada anteriormente em outro grupo nosso. Não é necessário se apresentar novamente!\n\nMas caso queira compartilhar algo novo, fique à vontade. Por favor, leia as regras deste grupo e tenha uma ótima convivência! ✨`;
+              `👋 Seja muito bem-vindo(a) @{membro} ao grupo *{grupo}*!\n\nComo você já fazia parte do grupo *{grupo_origem}*, você já está verificado(a) na nossa comunidade e *não precisa se apresentar aqui*. Fique à vontade e participe com respeito! ✨`;
 
             const welcomeMsg = alreadyTemplate
               .replace(/@{?membro}?/g, `@${phone}`)
               .replace(/{nome}/g, `@${phone}`)
               .replace(/{telefone}/g, `+${phone}`)
-              .replace(/{grupo}/g, groupName);
+              .replace(/{grupo}/g, groupName)
+              .replace(/{grupo_origem}/g, originText);
 
             try {
               await this.sock.sendMessage(groupId, { text: welcomeMsg, mentions: [participant] });
@@ -945,14 +976,14 @@ export class WhatsAppService {
               participantPhone: phone,
               action: 'join',
               flag: 'normal',
-              details: `Membro já possui apresentação aprovada na comunidade. Boas-vindas amigáveis enviadas sem exigência de nova apresentação.`,
-              automatedActionTaken: 'Reconhecido como membro ativo da comunidade',
+              details: `Membro já faz parte de "${originText}". Boas-vindas enviadas com isenção de nova apresentação.`,
+              automatedActionTaken: `Reconhecido como membro ativo (Origem: ${originText})`,
             });
-          } else if (secConfig.presentation?.enabled) {
-            const deadlineHours = secConfig.presentation.deadlineHours || 24;
+          } else if (isPresentationRequiredInGroup) {
+            const deadlineHours = secConfig.presentation?.deadlineHours || 24;
             storage.addPendingPresentation(groupId, groupName, participant, phone, deadlineHours, communityId);
 
-            const presTemplate = secConfig.presentation.welcomeTemplate ||
+            const presTemplate = secConfig.presentation?.welcomeTemplate ||
               `👋 Olá @{membro}, seja muito bem-vindo(a) ao grupo *{grupo}*!\n\n📌 *APRESENTAÇÃO OBRIGATÓRIA DE NOVO MEMBRO*\nPara mantermos a ordem, segurança e acolhimento na nossa comunidade, solicitamos que faça sua breve apresentação enviando:\n\n👤 *Nome:*\n🎂 *Idade:*\n📍 *Cidade e Estado:*\n🔮 *Vertente / O que você segue ou estuda:*\n📖 *Confirmação de leitura das Regras do Grupo*\n\n⏳ *ATENÇÃO AO PRAZO:* Você tem até *{prazo} horas* para realizar sua apresentação aqui no grupo.\n⚠️ *Caso não se apresente dentro de {prazo}h, o sistema de moderação automática efetuará a sua remoção.*\n\nFique à vontade e participe com respeito! ✨`;
 
             const welcomeMsg = presTemplate
@@ -1121,7 +1152,10 @@ export class WhatsAppService {
         // ---------------------------------------------------------
         if (!isAdmin && secConfig.blacklist.enabled) {
           const isManualBlocked = (secConfig.blacklist.blockedNumbers || []).some(
-            (b) => senderPhone === b || senderPhone.startsWith(b)
+            (b) => {
+              const cleanB = b.replace(/\D/g, '');
+              return cleanB && (senderPhone === cleanB || senderPhone.startsWith(cleanB) || (cleanB.length >= 8 && senderPhone.endsWith(cleanB)));
+            }
           );
           const intelCheck = secConfig.blacklist.enableThreatIntelFeeds !== false
             ? BlacklistManager.checkPhone(senderPhone)
@@ -1134,10 +1168,12 @@ export class WhatsAppService {
             } catch (e) {}
 
             let actionTaken = 'Mensagem de numero bloqueado apagada';
-            if (secConfig.blacklist.action === 'kick_only') {
+            const blacklistAct = secConfig.blacklist.action as string;
+            const shouldKick = blacklistAct === 'kick_only' || blacklistAct === 'kick_and_delete' || blacklistAct === 'kick';
+            if (shouldKick) {
               try {
                 await this.removeParticipant(groupId, sender);
-                actionTaken = 'Mensagem apagada e membro expulso por constar na Lista Negra';
+                actionTaken = 'Mensagem apagada e membro expulso imediatamente por constar na Lista Negra';
               } catch (e) {}
             }
 
@@ -1146,7 +1182,7 @@ export class WhatsAppService {
               groupName,
               participantId: sender,
               participantPhone: senderPhone,
-              action: secConfig.blacklist.action === 'kick_only' ? 'remove' : 'msg_deleted',
+              action: shouldKick ? 'remove' : 'msg_deleted',
               flag: 'blacklist',
               details: `Tentativa de envio de mensagem por numero na lista negra (${threatReason}).`,
               automatedActionTaken: actionTaken,
@@ -2348,32 +2384,48 @@ export class WhatsAppService {
 
   /**
    * Valida se a mensagem enviada pelo participante qualifica como uma apresentação real.
-   * Evita que mensagens vazias, cumprimentos simples ("oi") ou reações concluam a apresentação.
+   * Evita que mensagens vazias, cumprimentos simples ("oi") ou reações concluam a apresentação,
+   * mas aceita saudações com nome, idade, cidade, interesse ou formulários de apresentação.
    */
   private isValidPresentationText(rawText: string): boolean {
     if (!rawText) return false;
     const text = rawText.trim();
-    if (text.length < 12) return false;
+    if (text.length < 8) return false;
 
     const lower = text.toLowerCase();
+
+    // Padrões diretos inequívocos de apresentação pessoal
+    const strongPatterns = [
+      /\b(me\s+chamo|meu\s+nome\s+[eé]|sou\s+(o|a)?\s+[a-zà-ú]+)/i,
+      /\b(apresenta[cç][aã]o|apresentando|me\s+apresentar)\b/i,
+      /\b(moro\s+em|sou\s+de)\s+[a-zà-ú]+/i,
+      /\b\d{1,2}\s*anos\b/i,
+      /\b(regras?\s+(lidas?|aceitas?|ciente)|estou\s+ciente)\b/i,
+      /\b(vertente|sigo|pratico|estudo|estudante)\b/i,
+    ];
+
+    const strongMatches = strongPatterns.filter((pattern) => pattern.test(lower)).length;
+    if (strongMatches >= 1 && text.length >= 12) return true;
+
     const keywords = [
       'nome', 'idade', 'anos', 'cidade', 'estado', 'moro', 'sou de',
-      'vertente', 'estudo', 'pratico', 'prática', 'sigo', 'regras',
-      'apresenta', 'apresentação', 'apresentacao',
+      'vertente', 'estudo', 'estudante', 'pratico', 'prática', 'sigo', 'regras',
+      'apresenta', 'apresentação', 'apresentacao', 'apresentando',
       'ola', 'olá', 'boa tarde', 'bom dia', 'boa noite', 'prazer',
-      'me chamo', 'sou o', 'sou a'
+      'me chamo', 'sou o', 'sou a', 'sou novo', 'sou nova', 'chegando',
+      'ciente', 'aceito', 'concordo', 'lido'
     ];
 
     const matchedCount = keywords.filter((k) => lower.includes(k)).length;
     const lines = text.split('\n').filter((l) => l.trim().length > 0);
 
     // Válido se:
-    // 1) Tem 2 ou mais termos-chave de apresentação (ex: "Nome: Carlos, Idade: 28")
-    // 2) Ou possui formato de formulário com 2+ linhas, pelo menos 20 caracteres e pelo menos 1 termo-chave
-    // 3) Ou possui pelo menos 1 termo-chave com texto explicativo de pelo menos 35 caracteres
+    // 1) Tem 2 ou mais termos-chave de apresentação
+    // 2) Ou possui formulário de 2+ linhas e pelo menos 1 termo-chave
+    // 3) Ou possui pelo menos 1 termo-chave com texto explicativo de pelo menos 18 caracteres
     if (matchedCount >= 2) return true;
-    if (lines.length >= 2 && text.length >= 20 && matchedCount >= 1) return true;
-    if (matchedCount >= 1 && text.length >= 35) return true;
+    if (lines.length >= 2 && text.length >= 14 && matchedCount >= 1) return true;
+    if (matchedCount >= 1 && text.length >= 18) return true;
 
     return false;
   }
@@ -2658,20 +2710,23 @@ export class WhatsAppService {
       }
     } catch {}
 
-    const currentTimeKey = `${now.toISOString().slice(0, 10)}_${currentHour}:${currentMinute}`;
-    if (this.lastNightModeActionDate === currentTimeKey) return;
-
     const closeHour = secConfig.nightMode.closeHour ?? 22;
     const closeMinute = secConfig.nightMode.closeMinute ?? 0;
     const openHour = secConfig.nightMode.openHour ?? 7;
     const openMinute = secConfig.nightMode.openMinute ?? 0;
 
-    const isCloseTime = currentHour === closeHour && currentMinute === closeMinute;
-    const isOpenTime = currentHour === openHour && currentMinute === openMinute;
+    const nowTotalMinutes = currentHour * 60 + currentMinute;
+    const closeTotalMinutes = closeHour * 60 + closeMinute;
+    const openTotalMinutes = openHour * 60 + openMinute;
 
-    if (!isCloseTime && !isOpenTime) return;
-
-    this.lastNightModeActionDate = currentTimeKey;
+    let shouldBeClosed = false;
+    if (closeTotalMinutes > openTotalMinutes) {
+      // Exemplo padrão: fecha às 22:00 e abre às 07:00 da manhã seguinte
+      shouldBeClosed = nowTotalMinutes >= closeTotalMinutes || nowTotalMinutes < openTotalMinutes;
+    } else if (closeTotalMinutes < openTotalMinutes) {
+      // Exemplo inverso: fecha às 12:00 e abre às 14:00
+      shouldBeClosed = nowTotalMinutes >= closeTotalMinutes && nowTotalMinutes < openTotalMinutes;
+    }
 
     const targets = storage.getTargets();
     const managedIds = Array.isArray(secConfig.nightMode.managedGroupIds) && secConfig.nightMode.managedGroupIds.length > 0
@@ -2680,24 +2735,30 @@ export class WhatsAppService {
           ? secConfig.activeGroupIds
           : targets.filter(t => t.iAmAdmin || t.isOwner).map(t => t.id));
 
+    let targetsChanged = false;
+
     for (const groupId of managedIds) {
       if (!storage.isGroupBotActive(groupId)) continue;
+      // Checa se este grupo desabilitou individualmente o modo noturno
+      if (secConfig.perGroupConfig?.[groupId]?.nightModeEnabled === false) continue;
+
       const target = targets.find((t) => t.id === groupId);
       if (!target || (!target.iAmAdmin && !target.isOwner)) continue;
 
       const groupName = target.name || 'Grupo';
 
-      if (isCloseTime && !target.isReadOnly) {
+      if (shouldBeClosed && !target.isReadOnly) {
         try {
-          console.log(`[NightMode] Fechando automaticamente "${groupName}" (${closeHour}:${String(closeMinute).padStart(2, '0')})...`);
+          console.log(`[NightMode] Janela noturna ativa. Fechando grupo "${groupName}" (${closeHour}:${String(closeMinute).padStart(2, '0')})...`);
+          await this.setGroupAnnounce(groupId, true);
+          target.isReadOnly = true;
+          targetsChanged = true;
+
           if (secConfig.nightMode.sendAnnouncements !== false) {
-            const msg = (secConfig.nightMode.closeMessage || 'Aviso aos membros: O grupo {grupo} esta temporariamente fechado para mensagens. Desejamos uma excelente noite e descanso a todos! Amanha retornaremos com nossas atividades normalmente.')
+            const msg = (secConfig.nightMode.closeMessage || 'Aviso aos membros: O grupo {grupo} está temporariamente fechado para mensagens. Desejamos uma excelente noite e descanso a todos! Amanhã retornaremos com nossas atividades normalmente.')
               .replace(/\{grupo\}/g, groupName);
             await this.sock.sendMessage(groupId, { text: msg }).catch(() => {});
           }
-          await this.setGroupAnnounce(groupId, true);
-          target.isReadOnly = true;
-          storage.saveTargets(targets);
 
           storage.addGroupSecurityEvent({
             groupId,
@@ -2706,23 +2767,24 @@ export class WhatsAppService {
             participantPhone: 'sistema',
             action: 'group_closed',
             flag: 'normal',
-            details: `Horario noturno programado atingido (${closeHour}:${String(closeMinute).padStart(2, '0')}). Grupo fechado automaticamente.`,
-            automatedActionTaken: 'Grupo silenciado por horario programado',
+            details: `Horário noturno em vigor (${closeHour}:${String(closeMinute).padStart(2, '0')} até ${openHour}:${String(openMinute).padStart(2, '0')}). Grupo silenciado automaticamente.`,
+            automatedActionTaken: 'Grupo silenciado por horário programado',
           });
         } catch (err: any) {
           console.error(`[NightMode] Falha ao fechar grupo ${groupName}:`, err.message);
         }
-      } else if (isOpenTime && target.isReadOnly) {
+      } else if (!shouldBeClosed && target.isReadOnly) {
         try {
-          console.log(`[NightMode] Abrindo automaticamente "${groupName}" (${openHour}:${String(openMinute).padStart(2, '0')})...`);
+          console.log(`[NightMode] Horário de funcionamento regular ativo. Abrindo grupo "${groupName}" (${openHour}:${String(openMinute).padStart(2, '0')})...`);
           await this.setGroupAnnounce(groupId, false);
+          target.isReadOnly = false;
+          targetsChanged = true;
+
           if (secConfig.nightMode.sendAnnouncements !== false) {
-            const msg = (secConfig.nightMode.openMessage || 'Bom dia a todos! O grupo {grupo} esta aberto. O envio de mensagens esta liberado para conversas e interacoes. Respeitem as regras e tenham um excelente dia!')
+            const msg = (secConfig.nightMode.openMessage || 'Bom dia a todos! O grupo {grupo} está aberto. O envio de mensagens está liberado para conversas e interações. Respeitem as regras e tenham um excelente dia!')
               .replace(/\{grupo\}/g, groupName);
             await this.sock.sendMessage(groupId, { text: msg }).catch(() => {});
           }
-          target.isReadOnly = false;
-          storage.saveTargets(targets);
 
           storage.addGroupSecurityEvent({
             groupId,
@@ -2731,13 +2793,17 @@ export class WhatsAppService {
             participantPhone: 'sistema',
             action: 'group_opened',
             flag: 'normal',
-            details: `Horario matutino programado atingido (${openHour}:${String(openMinute).padStart(2, '0')}). Grupo aberto automaticamente.`,
-            automatedActionTaken: 'Grupo reaberto por horario programado',
+            details: `Horário matutino atingido (${openHour}:${String(openMinute).padStart(2, '0')}). Grupo aberto automaticamente.`,
+            automatedActionTaken: 'Grupo reaberto por horário programado',
           });
         } catch (err: any) {
           console.error(`[NightMode] Falha ao abrir grupo ${groupName}:`, err.message);
         }
       }
+    }
+
+    if (targetsChanged) {
+      storage.saveTargets(targets);
     }
   }
 
@@ -2902,14 +2968,59 @@ export class WhatsAppService {
 
     try {
       const secConfig = storage.getGroupSecurityConfig();
-      if (!secConfig.enabled || !secConfig.presentation?.enabled || !secConfig.presentation?.autoKickOnTimeout) {
+      if (!secConfig.enabled || !secConfig.presentation?.enabled) {
+        return;
+      }
+
+      const targets = storage.getTargets();
+
+      // 1. Envio de aviso preventivo no número privado (PV) 1 hora antes de vencer o prazo
+      try {
+        const needingPvWarning = storage.getPresentationsNeedingPvWarning();
+        for (const item of needingPvWarning) {
+          const target = targets.find((t) => t.id === item.groupId);
+          if (!target || !storage.isGroupBotActive(item.groupId)) continue;
+
+          const groupName = target.name || item.groupName || 'Comunidade';
+          const defaultPvMsg = `⚠️ *AVISO DE APRESENTAÇÃO - ${groupName}*\n\nOlá @{membro}! Identificamos que você ingressou recentemente no grupo *{grupo}*, mas ainda não realizou sua apresentação obrigatória.\n\n⏳ *Falta menos de 1 hora para o encerramento do seu prazo!*\nCaso não faça sua breve apresentação no grupo dentro dos próximos minutos, nosso sistema efetuará sua remoção automática para preservar a ordem e segurança da comunidade.\n\n👉 Por favor, envie sua apresentação no grupo *{grupo}* para continuar participando!`;
+          const pvTemplate = secConfig.presentation.pvWarningTemplate || defaultPvMsg;
+          const pvMsg = pvTemplate
+            .replace(/@{?membro}?/g, `@${item.phone}`)
+            .replace(/{nome}/g, `@${item.phone}`)
+            .replace(/{telefone}/g, `+${item.phone}`)
+            .replace(/{grupo}/g, groupName);
+
+          const pvJid = `${item.phone}@s.whatsapp.net`;
+          try {
+            await this.sock.sendMessage(pvJid, { text: pvMsg });
+            storage.markPvWarningSent(item.id);
+            console.log(`[Apresentação] Aviso de 1h restante enviado no PV para +${item.phone} (grupo: "${groupName}").`);
+
+            storage.addGroupSecurityEvent({
+              groupId: item.groupId,
+              groupName,
+              participantId: item.participantJid,
+              participantPhone: item.phone,
+              action: 'presentation_pv_warning',
+              flag: 'normal',
+              details: `Aviso privado (PV) enviado ao membro +${item.phone} notificando que resta menos de 1h para a apresentação.`,
+              automatedActionTaken: 'Aviso 1h enviado no WhatsApp privado (PV)',
+            });
+          } catch (pvErr: any) {
+            console.warn(`[Apresentação] Falha ao enviar aviso no PV para +${item.phone}:`, pvErr?.message || pvErr);
+          }
+          await new Promise((r) => setTimeout(r, 1200));
+        }
+      } catch (warnErr: any) {
+        console.warn('[Apresentação] Erro ao enviar avisos preventivos no PV:', warnErr?.message || warnErr);
+      }
+
+      if (!secConfig.presentation?.autoKickOnTimeout) {
         return;
       }
 
       const expiredList = storage.getExpiredPendingPresentations();
       if (!Array.isArray(expiredList) || expiredList.length === 0) return;
-
-      const targets = storage.getTargets();
 
       for (const item of expiredList) {
         const target = targets.find((t) => t.id === item.groupId);
@@ -2921,9 +3032,17 @@ export class WhatsAppService {
         const groupName = target.name || item.groupName || 'Comunidade';
         const deadlineHours = item.deadlineHours || secConfig.presentation.deadlineHours || 24;
 
+        // Verifica se este grupo específico desabilitou a expulsão automática por falta de apresentação
+        const groupSpecific = secConfig.perGroupConfig?.[item.groupId];
+        if (groupSpecific?.autoKickNoPresentation === false) {
+          console.log(`[Apresentação] Prazo expirou para +${item.phone} em "${groupName}", mas expulsão está desativada para este grupo.`);
+          storage.markMemberPresented(item.groupId, item.phone); // Marca como concluído para não reprocessar
+          continue;
+        }
+
         console.log(`[Apresentação] Prazo de ${deadlineHours}h expirou para +${item.phone} no grupo "${groupName}". Executando remoção automática...`);
 
-        // 1. Mensagem de aviso de expiração antes da expulsão se configurado
+        // 2. Mensagem de aviso de expiração antes da expulsão se configurado
         if (secConfig.presentation.notifyOnTimeout !== false && secConfig.presentation.timeoutKickMessage) {
           const kickMsg = secConfig.presentation.timeoutKickMessage
             .replace(/@{?membro}?/g, `@${item.phone}`)
@@ -2943,7 +3062,7 @@ export class WhatsAppService {
           }
         }
 
-        // 2. Executa a remoção do participante
+        // 3. Executa a remoção do participante
         try {
           await this.sock.groupParticipantsUpdate(item.groupId, [item.participantJid], 'remove');
           console.log(`[Apresentação] Membro +${item.phone} removido com sucesso de "${groupName}".`);
@@ -2983,6 +3102,94 @@ export class WhatsAppService {
     } finally {
       this.isProcessingPresentations = false;
     }
+  }
+
+  /**
+   * Executa uma varredura ativa de Lista Negra em todos os grupos onde o bot é admin,
+   * removendo imediatamente qualquer usuário bloqueado.
+   */
+  public async enforceBlacklistNow(specificPatternOrPhone?: string): Promise<{ kicked: number; checked: number }> {
+    if (this.status !== 'connected' || !this.sock) {
+      return { kicked: 0, checked: 0 };
+    }
+
+    const secConfig = storage.getGroupSecurityConfig();
+    const targets = storage.getTargets();
+    const adminGroups = targets.filter((t) => (t.iAmAdmin || t.isOwner) && storage.isGroupBotActive(t.id));
+
+    let totalChecked = 0;
+    let totalKicked = 0;
+
+    const blockedList = (secConfig.blacklist?.blockedNumbers || []).map((b) => b.replace(/\D/g, ''));
+    const singlePattern = specificPatternOrPhone ? specificPatternOrPhone.replace(/\D/g, '') : null;
+
+    for (const group of adminGroups) {
+      try {
+        let meta: any = null;
+        try {
+          meta = await this.sock.groupMetadata(group.id);
+        } catch {
+          continue;
+        }
+
+        const participants = meta?.participants || [];
+        for (const p of participants) {
+          totalChecked++;
+          const pJid = p.id || '';
+          const pPhone = pJid.split('@')[0].replace(/\D/g, '');
+          if (!pPhone || p.admin) continue; // Não remove administradores
+
+          let isMatch = false;
+          let matchReason = '';
+
+          if (singlePattern) {
+            if (pPhone === singlePattern || pPhone.startsWith(singlePattern) || (singlePattern.length >= 8 && pPhone.endsWith(singlePattern))) {
+              isMatch = true;
+              matchReason = 'Entrada recém-adicionada à Lista Negra';
+            }
+          } else {
+            const manualMatch = blockedList.some((b) => b && (pPhone === b || pPhone.startsWith(b) || (b.length >= 8 && pPhone.endsWith(b))));
+            if (manualMatch) {
+              isMatch = true;
+              matchReason = 'Lista Negra Manual';
+            } else if (secConfig.blacklist?.enableThreatIntelFeeds !== false) {
+              const intel = BlacklistManager.checkPhone(pPhone);
+              if (intel.isBlocked) {
+                isMatch = true;
+                matchReason = intel.reason || 'Base Global de Ameaças';
+              }
+            }
+          }
+
+          if (isMatch) {
+            try {
+              console.log(`[Blacklist Enforcement] Expulsando membro bloqueado +${pPhone} do grupo "${group.name}" (${matchReason})...`);
+              await this.sock.groupParticipantsUpdate(group.id, [pJid], 'remove');
+              totalKicked++;
+
+              storage.addGroupSecurityEvent({
+                groupId: group.id,
+                groupName: group.name,
+                participantId: pJid,
+                participantPhone: pPhone,
+                action: 'remove',
+                flag: 'blacklist',
+                details: `Membro detectado em varredura ativa de Lista Negra: ${matchReason}.`,
+                automatedActionTaken: 'Expulso imediatamente do grupo pela Lista Negra',
+              });
+
+              await new Promise((r) => setTimeout(r, 1000));
+            } catch (err: any) {
+              console.warn(`[Blacklist Enforcement] Falha ao expulsar +${pPhone} de "${group.name}":`, err?.message || err);
+            }
+          }
+        }
+      } catch (grpErr: any) {
+        console.warn(`[Blacklist Enforcement] Erro ao varrer grupo "${group.name}":`, grpErr?.message || grpErr);
+      }
+    }
+
+    return { kicked: totalKicked, checked: totalChecked };
   }
 
   public async approveJoinRequest(groupId: string, participantJid: string): Promise<boolean> {

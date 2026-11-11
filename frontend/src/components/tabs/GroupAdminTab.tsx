@@ -4,7 +4,7 @@ import { api } from '../../services/api';
 import { StepGuide } from '../common/StepGuide';
 import { DeepGroupAuditModal } from '../common/DeepGroupAuditModal';
 import { HeroCard, HeroButton, HeroBadge, HeroSwitch } from '../ui';
-import type { WhatsAppGroupTarget, BlacklistEntry, PendingMemberPresentation, GroupSecurityEvent } from '../../types';
+import type { WhatsAppGroupTarget, BlacklistEntry, PendingMemberPresentation, GroupSecurityEvent, GroupSpecificSecurityConfig } from '../../types';
 import {
   ShieldCheckAnimated,
   ClockAnimated,
@@ -65,6 +65,9 @@ import {
   Bot,
   MessageCircle,
   Megaphone,
+  Settings2,
+  Copy,
+  ExternalLink,
 } from 'lucide-react';
 
 export const GroupAdminTab: React.FC = () => {
@@ -82,13 +85,16 @@ export const GroupAdminTab: React.FC = () => {
 
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<'all' | 'active' | 'inactive'>('all');
-  type GroupAdminSection = 'communities' | 'description-ai' | 'humanized-chat' | 'presentation' | 'join-requests' | 'security' | 'blacklist' | 'logs';
+  type GroupAdminSection = 'communities' | 'description-ai' | 'humanized-chat' | 'presentation' | 'security' | 'blacklist' | 'logs';
   const [currentSection, setCurrentSection] = useState<GroupAdminSection>('communities');
   const [isSavingPolicies, setIsSavingPolicies] = useState(false);
   const [isSavingNightMode, setIsSavingNightMode] = useState(false);
   const [isApplyingPreset, setIsApplyingPreset] = useState(false);
   const [showGuideAccordion, setShowGuideAccordion] = useState(false);
   const [showDeepAuditModal, setShowDeepAuditModal] = useState(false);
+  const [selectedGroupForConfig, setSelectedGroupForConfig] = useState<WhatsAppGroupTarget | null>(null);
+  const [selectedLogEvent, setSelectedLogEvent] = useState<GroupSecurityEvent | null>(null);
+  const [isScanningBlacklist, setIsScanningBlacklist] = useState(false);
 
   // Blacklist Management State
   const [blacklistEntries, setBlacklistEntries] = useState<BlacklistEntry[]>([]);
@@ -257,6 +263,13 @@ export const GroupAdminTab: React.FC = () => {
   const [presConfirmMsg, setPresConfirmMsg] = useState(
     groupSecurityConfig?.presentation?.confirmMessage ||
       '✅ Olá @{membro}, sua apresentação foi registrada com sucesso! Seja muito bem-vindo(a) ao grupo *{grupo}*! 🎉'
+  );
+  const [presPvWarningTemplate, setPresPvWarningTemplate] = useState(
+    groupSecurityConfig?.presentation?.pvWarningTemplate ||
+      '⚠️ *AVISO IMPORTANTE - {grupo}*\n\nOlá @{membro}! Identificamos que você ingressou recentemente no grupo *{grupo}*, mas ainda não realizou sua apresentação obrigatória.\n\n⏳ *Falta menos de 1 hora para o encerramento do seu prazo!*\nCaso não faça sua breve apresentação no grupo dentro dos próximos minutos, nosso sistema efetuará sua remoção automática para preservar a ordem e segurança da comunidade.\n\n👉 Por favor, envie sua apresentação no grupo *{grupo}* para continuar participando!'
+  );
+  const [presManagedGroupIds, setPresManagedGroupIds] = useState<string[]>(
+    groupSecurityConfig?.presentation?.managedGroupIds || []
   );
   const [isSavingPresentation, setIsSavingPresentation] = useState(false);
 
@@ -432,6 +445,12 @@ export const GroupAdminTab: React.FC = () => {
         if (groupSecurityConfig.presentation.confirmMessage) {
           setPresConfirmMsg(groupSecurityConfig.presentation.confirmMessage);
         }
+        if (groupSecurityConfig.presentation.pvWarningTemplate) {
+          setPresPvWarningTemplate(groupSecurityConfig.presentation.pvWarningTemplate);
+        }
+        if (groupSecurityConfig.presentation.managedGroupIds) {
+          setPresManagedGroupIds(groupSecurityConfig.presentation.managedGroupIds);
+        }
       }
       if (groupSecurityConfig.humanizedChat) {
         setChatEnabled(groupSecurityConfig.humanizedChat.enabled ?? true);
@@ -589,6 +608,8 @@ export const GroupAdminTab: React.FC = () => {
           timeoutKickMessage: presTimeoutKickMsg,
           confirmOnPresentation: presConfirmOnDone,
           confirmMessage: presConfirmMsg,
+          pvWarningTemplate: presPvWarningTemplate,
+          managedGroupIds: presManagedGroupIds,
         },
       });
       addToast({
@@ -1253,8 +1274,12 @@ export const GroupAdminTab: React.FC = () => {
     setIsSavingPolicies(true);
     try {
       await api.saveGroupSecuritySettings({
+        ...groupSecurityConfig,
         mode: configMode,
         suppressSyncNotifications,
+        perGroupConfig: groupSecurityConfig?.perGroupConfig || {},
+        nightMode: groupSecurityConfig?.nightMode,
+        humanizedChat: groupSecurityConfig?.humanizedChat,
         antiInternational: {
           enabled: antiIntl,
           action: antiIntlAction as any,
@@ -1338,6 +1363,8 @@ export const GroupAdminTab: React.FC = () => {
           timeoutKickMessage: presTimeoutKickMsg,
           confirmOnPresentation: presConfirmOnDone,
           confirmMessage: presConfirmMsg,
+          pvWarningTemplate: presPvWarningTemplate,
+          managedGroupIds: presManagedGroupIds,
         },
       });
       addToast({
@@ -1353,21 +1380,45 @@ export const GroupAdminTab: React.FC = () => {
     }
   };
 
-  // Simulate Attack Scenario
-  const handleSimulate = async (type: string, desc: string) => {
+  // Salvar configurações específicas de um grupo individual
+  const handleSaveGroupSpecificConfig = async (groupId: string, specificCfg: GroupSpecificSecurityConfig) => {
     try {
-      addToast({ type: 'info', title: 'Simulacao', message: `Testando cenario: ${desc}...` });
-      const res = await api.simulateSecurityEvent(type);
-      if (res.success) {
-        addToast({
-          type: 'success',
-          title: 'Teste Executado',
-          message: `Evento registrado no radar: ${res.event.automatedActionTaken || 'Concluido'}`,
-        });
-        await refreshGroupAdmin();
-      }
+      const existingPerGroup = groupSecurityConfig?.perGroupConfig || {};
+      const updatedPerGroup = {
+        ...existingPerGroup,
+        [groupId]: specificCfg,
+      };
+      await api.saveGroupSecuritySettings({
+        ...groupSecurityConfig,
+        perGroupConfig: updatedPerGroup,
+      });
+      addToast({
+        type: 'success',
+        title: 'Regras do Grupo Salvas',
+        message: 'Configurações personalizadas deste grupo foram atualizadas com sucesso.',
+      });
+      setSelectedGroupForConfig(null);
+      await refreshGroupAdmin();
     } catch (err: any) {
-      addToast({ type: 'error', title: 'Falha no Teste', message: err.message });
+      addToast({ type: 'error', title: 'Erro ao Salvar Grupo', message: err.message });
+    }
+  };
+
+  // Varredura Ativa e Imediata de Lista Negra em todos os grupos
+  const handleScanBlacklist = async () => {
+    setIsScanningBlacklist(true);
+    try {
+      const res = await api.scanAndEnforceBlacklist();
+      addToast({
+        type: 'success',
+        title: 'Varredura da Lista Negra Concluída',
+        message: res.message || `${res.checked} participantes verificados, ${res.kicked} expulsos.`,
+      });
+      await refreshGroupAdmin();
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Erro na Varredura', message: err.message });
+    } finally {
+      setIsScanningBlacklist(false);
     }
   };
 
@@ -1725,24 +1776,6 @@ export const GroupAdminTab: React.FC = () => {
           ) : (
             <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-black/20 text-white">
               {presentations.length}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setCurrentSection('join-requests')}
-          className={`shrink-0 px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
-            currentSection === 'join-requests'
-              ? 'bg-[var(--accent)] text-white shadow-sm'
-              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-canvas)]'
-          }`}
-        >
-          <UserCheck className="h-4 w-4" />
-          <span>Pedidos de Entrada</span>
-          {pendingRequests.length > 0 && (
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-amber-500 text-white animate-pulse">
-              {pendingRequests.length}
             </span>
           )}
         </button>
@@ -2661,6 +2694,19 @@ export const GroupAdminTab: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2.5">
             <HeroButton
               type="button"
+              variant="outline"
+              size="sm"
+              loading={isScanningBlacklist}
+              onClick={handleScanBlacklist}
+              className="border-rose-500/40 text-rose-500 hover:bg-rose-500/10 cursor-pointer"
+              title="Faz uma varredura em todos os grupos onde o bot é admin e expulsa imediatamente qualquer participante na lista negra"
+            >
+              <UserX className="h-3.5 w-3.5" />
+              <span>{isScanningBlacklist ? 'Varrendo Grupos...' : 'Escanear e Expulsar dos Grupos'}</span>
+            </HeroButton>
+
+            <HeroButton
+              type="button"
               variant="secondary"
               size="sm"
               onClick={handleSyncThreatFeeds}
@@ -3233,6 +3279,16 @@ export const GroupAdminTab: React.FC = () => {
                           >
                             <Sparkles className="h-3.5 w-3.5" />
                             <span>Regras &amp; IA</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setSelectedGroupForConfig(g)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 transition-colors cursor-pointer"
+                            title="Configurar regras individuais (Apresentação, Auto-Kick, Modo Noturno, Anti-Link)"
+                          >
+                            <Settings2 className="h-3.5 w-3.5" />
+                            <span>Regras do Grupo</span>
                           </button>
                         </div>
                       </td>
@@ -4090,6 +4146,108 @@ export const GroupAdminTab: React.FC = () => {
             </div>
           </div>
 
+          {/* Mensagem de Aviso Preventivo no Privado (PV) 1h Antes da Remoção */}
+          <div className="rounded-2xl border border-amber-500/20 bg-amber-500/5 p-5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <strong className="block text-sm text-[var(--text-primary)] font-bold flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 text-amber-500" />
+                  <span>Mensagem Preventiva no Privado (PV) - 1 Hora Antes da Remoção</span>
+                </strong>
+                <span className="text-[11px] text-[var(--text-secondary)]">
+                  O bot envia uma notificação direta no privado do membro faltando 1 hora para o término do prazo, alertando sobre a remoção iminente se não se apresentar.
+                </span>
+              </div>
+            </div>
+
+            <textarea
+              rows={4}
+              value={presPvWarningTemplate}
+              onChange={(e) => setPresPvWarningTemplate(e.target.value)}
+              className="w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 font-mono text-xs text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-amber-500 leading-relaxed"
+              placeholder="Digite o texto de alerta privado para o membro antes do auto-kick..."
+            />
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <span className="text-[11px] font-semibold text-[var(--text-tertiary)]">Tags dinâmicas:</span>
+              <button
+                type="button"
+                onClick={() => setPresPvWarningTemplate((prev) => prev + ' @{membro}')}
+                className="px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-500 font-mono text-[10px] cursor-pointer hover:bg-amber-500/20 transition-colors"
+              >
+                @{'{membro}'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPresPvWarningTemplate((prev) => prev + ' {grupo}')}
+                className="px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-500 font-mono text-[10px] cursor-pointer hover:bg-amber-500/20 transition-colors"
+              >
+                {'{grupo}'}
+              </button>
+            </div>
+          </div>
+
+          {/* Seleção de Grupos para Apresentação Obrigatória */}
+          <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <strong className="block text-sm text-[var(--text-primary)] font-bold flex items-center gap-2">
+                  <Users className="h-4 w-4 text-[var(--accent)]" />
+                  <span>Comunidades com Apresentação Obrigatória</span>
+                </strong>
+                <span className="text-[11px] text-[var(--text-secondary)]">
+                  Deixe vazio para aplicar a todos os grupos administrados ou selecione grupos específicos.
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPresManagedGroupIds(adminGroups.map((g) => g.id))}
+                  className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-subtle)] hover:bg-[var(--border-subtle)] cursor-pointer"
+                >
+                  Selecionar Todos
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPresManagedGroupIds([])}
+                  className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] hover:bg-[var(--border-subtle)] cursor-pointer"
+                >
+                  Limpar Seleção
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 pt-2 max-h-48 overflow-y-auto">
+              {adminGroups.map((grp) => {
+                const isSelected = presManagedGroupIds.length === 0 || presManagedGroupIds.includes(grp.id);
+                return (
+                  <label
+                    key={grp.id}
+                    className={`flex items-center gap-2 p-2.5 rounded-xl border text-xs cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'border-[var(--accent)]/40 bg-[var(--accent)]/5 text-[var(--text-primary)] font-medium'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] opacity-60'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setPresManagedGroupIds((prev) => [...prev, grp.id]);
+                        } else {
+                          setPresManagedGroupIds((prev) => prev.filter((id) => id !== grp.id));
+                        }
+                      }}
+                      className="rounded accent-[var(--accent)]"
+                    />
+                    <span className="truncate">{grp.name}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Barra de Ação Inferior: Salvar Todas as Configurações */}
           <div className="pt-4 border-t border-[var(--border-subtle)] flex flex-col sm:flex-row items-center justify-between gap-3 bg-[var(--bg-canvas)] -mx-6 -mb-6 p-6 rounded-b-3xl">
             <span className="text-xs text-[var(--text-secondary)]">
@@ -4343,147 +4501,6 @@ export const GroupAdminTab: React.FC = () => {
         </div>
       )}
 
-      {/* SEÇÃO 3: SOLICITAÇÕES DE ENTRADA PENDENTES */}
-      {currentSection === 'join-requests' && (
-      <HeroCard className="overflow-hidden p-0 rounded-3xl border border-[var(--border-subtle)]">
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 border-b border-[var(--border-subtle)] p-6 bg-[var(--bg-surface)]">
-          <div>
-            <div className="flex items-center gap-2.5">
-              <h3 className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2">
-                <UserCheck className="h-5 w-5 text-emerald-500" />
-                <span>Solicitações de Entrada Pendentes ({pendingRequests.length})</span>
-              </h3>
-              {pendingRequests.length > 0 && (
-                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/10 text-amber-500 border border-amber-500/20 animate-pulse">
-                  Requer Atenção
-                </span>
-              )}
-            </div>
-            <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-              O bot analisa pedidos de entrada de grupos protegidos e aplica filtros contra Lista Negra e DDI internacional
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <HeroButton
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={handleSyncJoinRequests}
-              isLoading={isSyncingRequests}
-              className="flex items-center gap-1.5 cursor-pointer"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${isSyncingRequests ? 'animate-spin' : ''}`} />
-              <span>{isSyncingRequests ? 'Varrendo Grupos...' : 'Varredura e Aprovação Automática'}</span>
-            </HeroButton>
-
-            <HeroButton
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={loadJoinRequests}
-              isLoading={isLoadingRequests}
-              className="flex items-center gap-1.5 cursor-pointer"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${isLoadingRequests ? 'animate-spin' : ''}`} />
-              <span>Atualizar</span>
-            </HeroButton>
-          </div>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs min-w-[760px]">
-            <thead>
-              <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]">
-                <th className="p-4 font-semibold">Grupo Alvo</th>
-                <th className="p-4 font-semibold">Solicitante</th>
-                <th className="p-4 font-semibold">Auditoria de Segurança</th>
-                <th className="p-4 font-semibold">Horário do Pedido</th>
-                <th className="p-4 font-semibold text-right">Decisão do Administrador</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--border-subtle)] text-[var(--text-primary)]">
-              {pendingRequests.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="p-8 text-center text-[var(--text-secondary)]">
-                    <div className="flex flex-col items-center justify-center space-y-2">
-                      <CheckCircle2 className="h-8 w-8 text-emerald-500/60" />
-                      <span className="font-semibold text-sm text-[var(--text-primary)]">Fila de Entrada Limpa</span>
-                      <p className="text-xs text-[var(--text-tertiary)] max-w-sm">
-                        Nenhum pedido de entrada aguardando aprovação no momento. Os novos pedidos são capturados e analisados automaticamente pelo bot em tempo real.
-                      </p>
-                    </div>
-                  </td>
-                </tr>
-              ) : (
-                pendingRequests.map((req) => (
-                  <tr key={`${req.groupId}_${req.participantJid}`} className="hover:bg-[var(--bg-canvas)] transition-colors">
-                    <td className="p-4 font-medium">
-                      <div className="flex flex-col">
-                        <span className="font-semibold text-sm text-[var(--text-primary)]">{req.groupName}</span>
-                        <span className="text-[11px] text-[var(--text-tertiary)] font-mono">{req.groupId}</span>
-                      </div>
-                    </td>
-
-                    <td className="p-4">
-                      <div className="flex flex-col">
-                        <span className="font-semibold font-mono text-[var(--accent)]">+{req.phone}</span>
-                        <span className="text-[11px] text-[var(--text-tertiary)] font-mono truncate max-w-[150px]">{req.participantJid}</span>
-                      </div>
-                    </td>
-
-                    <td className="p-4">
-                      {req.isSafe ? (
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                          <span>Seguro (Liberado)</span>
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20">
-                          <AlertTriangle className="h-3.5 w-3.5 text-rose-500" />
-                          <span>{req.threatReason || 'Risco Detectado'}</span>
-                        </span>
-                      )}
-                    </td>
-
-                    <td className="p-4 text-[var(--text-secondary)]">
-                      {new Date(req.requestTime).toLocaleString('pt-BR')}
-                    </td>
-
-                    <td className="p-4 text-right">
-                      <div className="flex items-center justify-end gap-2">
-                        <HeroButton
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => handleApproveRequest(req.groupId, req.participantJid, req.phone)}
-                          className="bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 gap-1.5 cursor-pointer text-xs"
-                        >
-                          <Check className="h-3.5 w-3.5 text-emerald-500" />
-                          <span>Aprovar</span>
-                        </HeroButton>
-
-                        <HeroButton
-                          type="button"
-                          variant="danger"
-                          size="sm"
-                          onClick={() => handleRejectRequest(req.groupId, req.participantJid, req.phone)}
-                          className="gap-1.5 cursor-pointer text-xs"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                          <span>Recusar</span>
-                        </HeroButton>
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </HeroCard>
-      )}
-
       {/* SEÇÃO 6: LOGS DE MODERAÇÃO & AUDITORIA */}
       {currentSection === 'logs' && (
       <HeroCard className="overflow-hidden p-0 rounded-3xl border border-[var(--border-subtle)]">
@@ -4633,7 +4650,12 @@ export const GroupAdminTab: React.FC = () => {
                   }
 
                   return (
-                    <tr key={evt.id} className="hover:bg-[var(--bg-canvas)] transition-colors">
+                    <tr
+                      key={evt.id}
+                      onClick={() => setSelectedLogEvent(evt)}
+                      className="hover:bg-[var(--accent)]/10 transition-colors cursor-pointer group"
+                      title="Clique para inspecionar os detalhes e auditoria completa deste evento"
+                    >
                       <td className="p-4 text-[var(--text-tertiary)] font-mono whitespace-nowrap">
                         {evt.timestamp ? new Date(evt.timestamp).toLocaleString('pt-BR') : '-'}
                       </td>
@@ -4812,6 +4834,295 @@ export const GroupAdminTab: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Modal de Configuração Individual por Grupo (Regras e Exceções Granulares) */}
+      {selectedGroupForConfig && (
+        <GroupSettingsModal
+          group={selectedGroupForConfig}
+          initialConfig={groupSecurityConfig?.perGroupConfig?.[selectedGroupForConfig.id] || {}}
+          onClose={() => setSelectedGroupForConfig(null)}
+          onSave={(cfg) => handleSaveGroupSpecificConfig(selectedGroupForConfig.id, cfg)}
+        />
+      )}
+
+      {/* Modal de Inspeção Completa e Auditoria de Log */}
+      {selectedLogEvent && (
+        <LogInspectionModal
+          event={selectedLogEvent}
+          onClose={() => setSelectedLogEvent(null)}
+          onAddToBlacklist={(phone) => {
+            setNewPattern(phone);
+            setShowAddBlacklist(true);
+            setCurrentSection('blacklist');
+            setSelectedLogEvent(null);
+          }}
+          onCopyJson={(jsonText) => {
+            navigator.clipboard.writeText(jsonText);
+            addToast({ type: 'success', title: 'Copiado', message: 'Payload do evento copiado para a área de transferência.' });
+          }}
+        />
+      )}
+    </div>
+  );
+};
+
+/* =========================================================================
+   COMPONENTES MODAIS AUXILIARES: REGRAS POR GRUPO & INSPEÇÃO DE LOG
+   ========================================================================= */
+
+interface GroupSettingsModalProps {
+  group: WhatsAppGroupTarget;
+  initialConfig: GroupSpecificSecurityConfig;
+  onClose: () => void;
+  onSave: (config: GroupSpecificSecurityConfig) => void;
+}
+
+const GroupSettingsModal: React.FC<GroupSettingsModalProps> = ({
+  group,
+  initialConfig,
+  onClose,
+  onSave,
+}) => {
+  const [requirePres, setRequirePres] = useState(initialConfig.requirePresentation ?? true);
+  const [autoKickNoPres, setAutoKickNoPres] = useState(initialConfig.autoKickNoPresentation ?? true);
+  const [nightEnabled, setNightEnabled] = useState(initialConfig.nightModeEnabled ?? true);
+  const [antiLink, setAntiLink] = useState(initialConfig.antiLinkEnabled ?? true);
+  const [antiSpam, setAntiSpam] = useState(initialConfig.antiSpamEnabled ?? true);
+
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSave({
+      requirePresentation: requirePres,
+      autoKickNoPresentation: autoKickNoPres,
+      nightModeEnabled: nightEnabled,
+      antiLinkEnabled: antiLink,
+      antiSpamEnabled: antiSpam,
+    });
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto animate-fadeIn">
+      <div className="w-full max-w-lg rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 shadow-2xl space-y-5">
+        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
+              <Settings2 className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-[var(--text-primary)]">Regras Individuais do Grupo</h3>
+              <p className="text-xs text-[var(--text-secondary)] font-medium truncate max-w-xs">{group.name}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1 rounded-xl text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--border-subtle)]"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSave} className="space-y-4 text-xs">
+          {/* Exigir Apresentação */}
+          <div className="flex items-center justify-between p-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+            <div className="space-y-0.5 pr-3">
+              <strong className="block text-[var(--text-primary)] font-semibold text-xs">Exigir Apresentação Obrigatória</strong>
+              <p className="text-[11px] text-[var(--text-secondary)]">
+                Se desativado, novatos entram neste grupo sem ser cobrada a apresentação de 24h.
+              </p>
+            </div>
+            <HeroSwitch checked={requirePres} onChange={setRequirePres} />
+          </div>
+
+          {/* Auto-Kick por Falta de Apresentação */}
+          <div className="flex items-center justify-between p-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+            <div className="space-y-0.5 pr-3">
+              <strong className="block text-[var(--text-primary)] font-semibold text-xs">Expulsar se Não se Apresentar</strong>
+              <p className="text-[11px] text-[var(--text-secondary)]">
+                Se desativado, o bot não expulsará membros que deixarem de se apresentar neste grupo (ex: grupo aberto/comunidade 1).
+              </p>
+            </div>
+            <HeroSwitch checked={autoKickNoPres} onChange={setAutoKickNoPres} />
+          </div>
+
+          {/* Modo Noturno */}
+          <div className="flex items-center justify-between p-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+            <div className="space-y-0.5 pr-3">
+              <strong className="block text-[var(--text-primary)] font-semibold text-xs">Modo Noturno (Fechar 22h / Abrir 07h)</strong>
+              <p className="text-[11px] text-[var(--text-secondary)]">
+                Se ativado, este grupo obedecerá ao agendamento de silêncio noturno automático.
+              </p>
+            </div>
+            <HeroSwitch checked={nightEnabled} onChange={setNightEnabled} />
+          </div>
+
+          {/* Anti-Link */}
+          <div className="flex items-center justify-between p-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+            <div className="space-y-0.5 pr-3">
+              <strong className="block text-[var(--text-primary)] font-semibold text-xs">Anti-Link &amp; Proteção de Convites</strong>
+              <p className="text-[11px] text-[var(--text-secondary)]">
+                Bloqueia e apaga links não autorizados postados por membros comuns neste grupo.
+              </p>
+            </div>
+            <HeroSwitch checked={antiLink} onChange={setAntiLink} />
+          </div>
+
+          {/* Anti-Spam */}
+          <div className="flex items-center justify-between p-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+            <div className="space-y-0.5 pr-3">
+              <strong className="block text-[var(--text-primary)] font-semibold text-xs">Anti-Spam &amp; Flood</strong>
+              <p className="text-[11px] text-[var(--text-secondary)]">
+                Aplica limite de mensagens repetitivas em sequência neste grupo.
+              </p>
+            </div>
+            <HeroSwitch checked={antiSpam} onChange={setAntiSpam} />
+          </div>
+
+          <div className="flex items-center justify-end gap-3 pt-3 border-t border-[var(--border-subtle)]">
+            <HeroButton type="button" variant="ghost" size="sm" onClick={onClose}>
+              Cancelar
+            </HeroButton>
+            <HeroButton type="submit" variant="primary" size="sm" className="px-5">
+              Salvar Regras deste Grupo
+            </HeroButton>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+interface LogInspectionModalProps {
+  event: GroupSecurityEvent;
+  onClose: () => void;
+  onAddToBlacklist: (phone: string) => void;
+  onCopyJson: (text: string) => void;
+}
+
+const LogInspectionModal: React.FC<LogInspectionModalProps> = ({
+  event,
+  onClose,
+  onAddToBlacklist,
+  onCopyJson,
+}) => {
+  const jsonPayload = JSON.stringify(event, null, 2);
+  const hasPhone = Boolean(event.participantPhone && event.participantPhone.length >= 8);
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto animate-fadeIn">
+      <div className="w-full max-w-2xl rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 shadow-2xl space-y-5">
+        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-cyan-500/10 text-cyan-500 border border-cyan-500/20">
+              <ShieldAlert className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-[var(--text-primary)]">Inspeção Detalhada de Evento de Auditoria</h3>
+              <p className="text-xs text-[var(--text-secondary)] font-mono">ID: {event.id}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1 rounded-xl text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--border-subtle)]"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="space-y-4 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="p-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+              <span className="text-[10px] text-[var(--text-tertiary)] uppercase font-bold tracking-wider block">Data &amp; Hora</span>
+              <span className="text-sm font-semibold text-[var(--text-primary)] font-mono">
+                {event.timestamp ? new Date(event.timestamp).toLocaleString('pt-BR') : '-'}
+              </span>
+            </div>
+
+            <div className="p-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+              <span className="text-[10px] text-[var(--text-tertiary)] uppercase font-bold tracking-wider block">Grupo / Comunidade</span>
+              <span className="text-sm font-semibold text-[var(--text-primary)] truncate block">
+                {event.groupName || 'Grupo Geral'}
+              </span>
+              <span className="text-[10px] text-[var(--text-tertiary)] font-mono truncate block">{event.groupId}</span>
+            </div>
+
+            <div className="p-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+              <span className="text-[10px] text-[var(--text-tertiary)] uppercase font-bold tracking-wider block">Ação Executada</span>
+              <span className="text-sm font-bold text-[var(--accent)] font-mono uppercase block">{event.action}</span>
+              <span className="text-[11px] text-[var(--text-secondary)]">Flag: {event.flag}</span>
+            </div>
+
+            <div className="p-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+              <span className="text-[10px] text-[var(--text-tertiary)] uppercase font-bold tracking-wider block">Participante Envolvido</span>
+              <span className="text-sm font-bold text-emerald-600 dark:text-emerald-400 font-mono block">
+                {event.participantPhone ? `+${event.participantPhone}` : (event.participantId || 'Sistema / Bot')}
+              </span>
+              {event.participantId && (
+                <span className="text-[10px] text-[var(--text-tertiary)] font-mono truncate block">{event.participantId}</span>
+              )}
+            </div>
+          </div>
+
+          <div className="p-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2">
+            <span className="text-[10px] text-[var(--text-tertiary)] uppercase font-bold tracking-wider block">
+              Descrição &amp; Motivo do Incidente
+            </span>
+            <p className="text-xs text-[var(--text-primary)] font-medium leading-relaxed">
+              {event.details || 'Sem detalhes adicionais registrados.'}
+            </p>
+          </div>
+
+          <div className="p-4 rounded-2xl border border-emerald-500/20 bg-emerald-500/5 space-y-1">
+            <span className="text-[10px] text-emerald-600 dark:text-emerald-400 uppercase font-bold tracking-wider block">
+              Ação Automatizada do Bot
+            </span>
+            <p className="text-xs text-emerald-700 dark:text-emerald-300 font-semibold">
+              {event.automatedActionTaken || 'Processado normalmente.'}
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] text-[var(--text-tertiary)] uppercase font-bold tracking-wider">
+                Payload Completo do Evento (JSON Técnico)
+              </span>
+              <button
+                type="button"
+                onClick={() => onCopyJson(jsonPayload)}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent)] hover:underline cursor-pointer"
+              >
+                <Copy className="h-3 w-3" />
+                <span>Copiar JSON</span>
+              </button>
+            </div>
+            <pre className="p-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] font-mono text-[11px] text-[var(--text-secondary)] max-h-40 overflow-y-auto leading-normal">
+              {jsonPayload}
+            </pre>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between pt-3 border-t border-[var(--border-subtle)]">
+          <div>
+            {hasPhone && (
+              <HeroButton
+                type="button"
+                variant="danger"
+                size="sm"
+                onClick={() => onAddToBlacklist(event.participantPhone!)}
+                className="gap-1.5"
+              >
+                <UserX className="h-3.5 w-3.5" />
+                <span>Bloquear na Lista Negra</span>
+              </HeroButton>
+            )}
+          </div>
+
+          <HeroButton type="button" variant="secondary" size="sm" onClick={onClose}>
+            Fechar
+          </HeroButton>
+        </div>
+      </div>
     </div>
   );
 };

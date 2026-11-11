@@ -255,7 +255,7 @@ export interface PerformanceMetrics {
 // ========================================================
 // GESTÃO & DEFESA DE GRUPOS (BOT DE ADMINISTRAÇÃO)
 // ========================================================
-export type GroupEventAction = 'join' | 'leave' | 'remove' | 'warn' | 'link_revoked' | 'msg_deleted' | 'group_closed' | 'group_opened' | 'promote' | 'demote' | 'request_approved' | 'request_rejected' | 'presentation_welcome' | 'presentation_done' | 'presentation_kick' | 'humanized_chat_reply' | 'description_updated';
+export type GroupEventAction = 'join' | 'leave' | 'remove' | 'warn' | 'link_revoked' | 'msg_deleted' | 'group_closed' | 'group_opened' | 'promote' | 'demote' | 'request_approved' | 'request_rejected' | 'presentation_welcome' | 'presentation_done' | 'presentation_kick' | 'presentation_pv_warning' | 'humanized_chat_reply' | 'description_updated';
 export type GroupSecurityFlag = 'blacklist' | 'international' | 'bot_detected' | 'anti_link' | 'malicious_link' | 'anti_flood' | 'anti_crash' | 'bad_words' | 'media_blocked' | 'admin_command' | 'presentation_timeout' | 'presentation_completed' | 'sensitive_deflection' | 'ai_conversation' | 'normal';
 
 export interface GroupSecurityEvent {
@@ -325,6 +325,8 @@ export interface MemberPresentationConfig {
   confirmOnPresentation?: boolean;
   confirmMessage?: string;
   alreadyPresentedWelcomeTemplate?: string; // Mensagem para membros que já se apresentaram na mesma comunidade
+  pvWarningTemplate?: string; // Mensagem no PV enviada 1h antes da expulsao
+  managedGroupIds?: string[]; // IDs dos grupos com apresentacao obrigatoria
 }
 
 export interface HumanizedChatConfig {
@@ -356,6 +358,8 @@ export interface PendingMemberPresentation {
   deadlineAt: string; // ISO string (joinedAt + deadlineHours)
   deadlineHours: number;
   welcomeSent: boolean;
+  warningSent?: boolean; // Aviso no privado 1h antes
+  warningSentAt?: string | null;
   presented: boolean;
   presentedAt?: string | null;
   removed: boolean;
@@ -363,11 +367,23 @@ export interface PendingMemberPresentation {
   notes?: string;
 }
 
+export interface GroupSpecificSecurityConfig {
+  groupId: string;
+  requirePresentation?: boolean;
+  presentationDeadlineHours?: number;
+  autoKickNoPresentation?: boolean;
+  nightModeEnabled?: boolean;
+  antiLinkEnabled?: boolean;
+  antiSpamEnabled?: boolean;
+  humanizedChatEnabled?: boolean;
+}
+
 export interface GroupSecurityConfig {
   enabled: boolean;
   mode?: 'recommended' | 'strict' | 'custom';
   suppressSyncNotifications?: boolean;
   activeGroupIds?: string[]; // IDs dos grupos administrados onde o bot esta autorizado a atuar
+  perGroupConfig?: Record<string, GroupSpecificSecurityConfig>; // Configuracoes granulares por grupo
   presentation?: MemberPresentationConfig; // Apresentacao obrigatoria de novos membros (com remocao automatica no prazo configurado)
   humanizedChat?: HumanizedChatConfig; // Atendimento humanizado conversacional por IA com desvio seguro e marcacao de adms
   joinRequests?: {

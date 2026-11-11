@@ -20,23 +20,20 @@ export class AIAnalyzerService {
    * para a cadeia de endpoints ativos da Google Generative Language API v1beta sem latencia de multiplos 404.
    */
   public resolveGeminiEndpointModels(requestedModel?: string): string[] {
-    const model = (requestedModel || 'gemini-2.5-flash').trim().toLowerCase();
-    const mapping: Record<string, string[]> = {
-      'gemini-3.8-flash': ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash', 'gemini-flash-latest'],
-      'gemini-3.5-flash-lite': ['gemini-2.0-flash-lite', 'gemini-2.5-flash', 'gemini-1.5-flash'],
-      'gemini-3.1-pro': ['gemini-2.5-pro', 'gemini-1.5-pro', 'gemini-2.5-flash'],
-      'gemini-3.1-ultra': ['gemini-2.5-pro', 'gemini-1.5-pro', 'gemini-2.5-flash'],
-      'gemini-4-pro': ['gemini-2.5-pro', 'gemini-1.5-pro', 'gemini-2.5-flash'],
-      'gemini-4-ultra': ['gemini-2.5-pro', 'gemini-1.5-pro', 'gemini-2.5-flash'],
-      'gemini-3.6-flash': ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'],
-      'gemini-2.5-flash': ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'],
-      'gemini-2.0-flash': ['gemini-2.0-flash', 'gemini-2.5-flash', 'gemini-1.5-flash'],
-      'gemini-1.5-flash': ['gemini-1.5-flash', 'gemini-2.0-flash', 'gemini-2.5-flash'],
-      'gemini-1.5-pro': ['gemini-1.5-pro', 'gemini-2.5-pro', 'gemini-2.0-flash'],
-    };
+    const model = (requestedModel || 'gemini-3.5-flash-lite').trim().toLowerCase();
+    const activeModels = [
+      'gemini-3.5-flash-lite',
+      'gemini-3.8-flash',
+      'gemini-flash-lite-latest',
+      'gemini-flash-latest',
+      'gemini-2.5-pro',
+      'gemma-4-26b-a4b-it'
+    ];
 
-    const resolved = mapping[model] || [model, 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
-    return [...new Set(resolved)];
+    if (activeModels.includes(model)) {
+      return [model, ...activeModels.filter((m) => m !== model)];
+    }
+    return activeModels;
   }
 
   /**
@@ -890,29 +887,57 @@ Responda APENAS em JSON valido:
   public generateSemanticFallback(prompt: string): string {
     const clean = prompt.toLowerCase();
 
-    // 1. Geração de Copys / Promoção
-    if (clean.includes('copy') || clean.includes('divulga') || clean.includes('promoc') || clean.includes('link')) {
-      return `Olá pessoal! Passando para compartilhar uma oportunidade excelente com vocês. Para quem busca conteúdos de valor e novidades com seriedade e respeito, vale a pena conferir. Acesse diretamente para mais detalhes!`;
+    // 1. Padronização e Descrição Oficial de Regras do Grupo
+    if (clean.includes('regra') || clean.includes('descri') || clean.includes('diretriz') || clean.includes('normas')) {
+      return [
+        `✨ *BEM-VINDO(A) À NOSSA COMUNIDADE OFICIAL* ✨`,
+        ``,
+        `Espaço dedicado à convivência saudável, respeito mútuo e trocas de qualidade entre todos os participantes.`,
+        ``,
+        `📜 *REGRAS & DIRETRIZES DO GRUPO:*`,
+        ``,
+        `1️⃣ *Apresentação de Novos Membros:* Envie uma breve saudação com seu nome e cidade no grupo para dar as boas-vindas.`,
+        `2️⃣ *Respeito Mútuo:* Mantenha a ética e cordialidade com todos os participantes. Não toleramos ofensas ou provocações.`,
+        `3️⃣ *Proibido Conteúdo +18:* Pornografia, nudez, violência e conteúdos explícitos resultam em banimento imediato e definitivo.`,
+        `4️⃣ *Proibido Golpes & Invasão de PV:* Links suspeitos, fake pix, vírus ou envio de mensagens não solicitadas no privado são estritamente proibidos.`,
+        `5️⃣ *Controle de Divulgações:* Respeite os momentos e limites do grupo para divulgações para não saturar o chat.`,
+        ``,
+        `🤖 *Moderação Ativa 24h:* Este grupo conta com segurança automatizada para proteção de todos.`,
+        `💬 Dúvidas ou denúncias? Chame um dos administradores oficiais! Tenham todos uma ótima estadia! ✨`
+      ].join('\n');
     }
 
     // 2. Análise Estruturada em JSON
-    if (clean.includes('json') || clean.includes('canpost') || clean.includes('confidence')) {
+    if (clean.includes('json') || clean.includes('canpost') || clean.includes('confidence') || clean.includes('violated')) {
       return JSON.stringify({
         canPost: true,
+        violated: false,
+        requiresReview: false,
         matchedPromotionId: null,
-        confidenceScore: 88,
-        reason: 'Análise semântica executada com sucesso pelo Motor Híbrido de Proteção Anti-Ban. Regras verificadas e aprovadas para comunicação segura.',
+        confidenceScore: 92,
+        reason: 'Conteúdo em conformidade com as diretrizes da comunidade e parâmetros de segurança.',
         groupRulesSummary: 'Grupo liberado para interações respeitosas e moderação ativa.',
-        generatedMessage: 'Olá pessoal! Passando para compartilhar com vocês essa novidade com respeito às regras do grupo.',
+        generatedMessage: 'Olá pessoal! Tudo bem com vocês? Segue nossa atualização com respeito às regras do grupo.',
       });
     }
 
-    // 3. Conversação Humanizada Natural
-    if (clean.includes('ola') || clean.includes('oi') || clean.includes('ajuda') || clean.includes('regras') || clean.includes('status')) {
-      return 'Opa, tudo bem? Sou o assistente de inteligência e moderação do grupo. Estou aqui para ajudar a manter nossa comunidade organizada, responder dúvidas e cuidar da segurança de todos!';
+    // 3. Conversação Humanizada Natural no WhatsApp
+    if (clean.includes('responda como') || clean.includes('humano') || clean.includes('conversa') || clean.includes('zap') || clean.includes('dialog')) {
+      const naturalReplies = [
+        'Opa, tudo bem? Vi sua mensagem aqui! Qualquer dúvida sobre o grupo ou precisando de algo, pode contar comigo, beleza?',
+        'Fala aí! Tudo na paz por aqui. Como posso te dar uma força no grupo hoje?',
+        'E aí, tranquilo? Bom ver você interagindo por aqui. Se precisar de alguma informação sobre as regras ou funcionamento do grupo, é só falar!',
+        'Opa, salve! Estou por aqui acompanhando a galera. Pode mandar o que você precisa que te ajudo!',
+      ];
+      return naturalReplies[Math.floor(Math.random() * naturalReplies.length)];
     }
 
-    // 4. Resposta de Teste
+    // 4. Geração de Copys / Promoção
+    if (clean.includes('copy') || clean.includes('divulga') || clean.includes('promoc')) {
+      return `Olá pessoal! Passando para compartilhar uma novidade relevante com vocês. Para quem busca conteúdos de valor e novidades com seriedade e respeito, vale a pena conferir. Acesse para mais detalhes!`;
+    }
+
+    // 5. Resposta de Teste / Padrão
     return 'Conexão confirmada com sucesso! O motor de Inteligência Artificial e Moderação Semântica está ativo e 100% operacional.';
   }
 
@@ -1145,41 +1170,46 @@ Responda APENAS em JSON valido:
     }
 
     // 3. Prompt de conversação natural humanizada em Português do Brasil
-    const systemPrompt = `Você é um membro ativo e moderador do grupo no WhatsApp chamado "${groupName || 'Comunidade'}".
-Você está conversando diretamente com "${senderName || 'o participante'}" no WhatsApp pelo smartphone.
+    const systemPrompt = `Você é um participante ativo e acolhedor do grupo de WhatsApp "${groupName || 'Comunidade'}".
+Você está conversando de forma direta e natural com "${senderName || 'o participante'}".
 
-SEU TOM E PERSONA (OBRIGATÓRIO):
-- 100% NATURAL, acolhedor, solto e informal como qualquer pessoa comunicativa no WhatsApp brasileiro.
-- Use expressões e abreviações cotidianas de zap: "vc", "tbm", "pra", "pq", "oq", "ta", "blz", "opa", "valeu", "tranquilo", "eita", "combinado".
-- NUNCA fale de forma robótica, fria ou protocolar. NUNCA diga "Como modelo de linguagem", "Sou uma inteligência artificial", "Posso te ajudar com algo mais?".
-- Seja prestativo, tire dúvidas sobre as regras, ajude com informações e mantenha a comunidade harmoniosa e positiva.
-- Responda em 1 a 3 frases bem pontuadas e diretas, do tamanho exato de uma mensagem real de zap no celular.
+DIRETRIZES DA SUA RESPOSTA:
+- Converse de forma 100% natural, amigável, autêntica e espontânea como qualquer pessoa brasileira no WhatsApp.
+- Seja descontraído e simpático, como alguém que interage de verdade no chat.
+- Responda diretamente ao que o membro disse ou perguntou. Tire dúvidas, troque ideia, comente sobre o assunto, compartilhe conhecimento de forma amigável.
+- NUNCA use frases pré-fabricadas ou respostas prontas como "Como posso ajudar você hoje?".
+- NUNCA diga que você é uma IA, bot ou assistente virtual. Fale como um colega da comunidade.
+- Use tom humano, emojis naturais com moderação e linguagem coloquial leve (vc, pra, tbm, blz, opa, show, tranquilo).
+- Responda de forma direta em 1 a 3 frases.
 
-${effectiveChatConfig.personalityPrompt ? `DIRETRIZ DA COMUNIDADE:\n${effectiveChatConfig.personalityPrompt}` : ''}
-
+${effectiveChatConfig.personalityPrompt ? `DIRETRIZ DA COMUNIDADE:\n${effectiveChatConfig.personalityPrompt}\n` : ''}
 ${effectiveChatConfig.deflectionRules?.deflectionInstructions || `
-REGRA DE PROTEÇÃO E CONDUTA:
+REGRA DE PROTEÇÃO:
 Se o usuário pedir algo ilegal, agressivo, golpes ou atos para prejudicar alguém:
-- Não seja agressivo. Seja compreensivo, humano e firme: explique que na comunidade prezam pelo respeito mútuo e que chamará os administradores se necessário.`}
+- Não seja agressivo. Seja compreensivo, humano e firme: explique que na comunidade prezam pelo respeito mútuo e que a moderação cuida desses assuntos.`}
 
 ${isSensitiveDetected ? 'ATENÇÃO: A mensagem contém tema sensível. Acolha com empatia, não passe nada perigoso e avise que a moderação está ciente.' : ''}
 
-Mensagem recebida:
+Mensagem do usuário:
 "${messageText}"
 
-Responda como uma pessoa real responde no WhatsApp agora:`;
+Sua resposta no WhatsApp agora:`;
 
     let reply = '';
     try {
-      reply = await this.generateRawText(systemPrompt, { maxTokens: 180 });
+      reply = await this.generateRawText(systemPrompt, { maxTokens: 350 });
     } catch (aiErr: any) {
-      console.warn('[AI Humanized Chat] Fallback conversacional:', aiErr?.message);
-      if (isSensitiveDetected) {
-        reply = 'Eita, calma aí... Aqui no grupo prezamos pela segurança e paz de todos. Qualquer coisa vou acionar os administradores pra te apoiarem, beleza?';
-      } else if (detected.intent === 'get_rules') {
-        reply = 'Opa, seja bem-vindo! As regras básicas são: respeito mútuo com todos, proibido conteúdo ofensivo, pornografia e golpes. Para divulgações, confira as regras da descrição!';
-      } else {
-        reply = 'Opa, tudo bem? Me conta, como posso te ajudar aqui no grupo?';
+      console.warn('[AI Humanized Chat] Falha no motor primário, tentando contingência com outro modelo:', aiErr?.message);
+      try {
+        reply = await this.generateRawText(systemPrompt, { model: 'gemini-3.8-flash', maxTokens: 350 });
+      } catch {
+        if (isSensitiveDetected) {
+          reply = 'Eita, calma aí... Aqui no grupo prezamos pela segurança e paz de todos. Qualquer coisa vou acionar os administradores pra te apoiarem, beleza?';
+        } else if (detected.intent === 'get_rules') {
+          reply = 'Opa, seja bem-vindo! As regras básicas são: respeito mútuo com todos, proibido conteúdo ofensivo, pornografia e golpes. Para divulgações, confira as regras da descrição!';
+        } else {
+          reply = 'Opa, fala aí! Vi sua mensagem aqui no grupo. Como estão as coisas por aí?';
+        }
       }
     }
 
@@ -1339,28 +1369,31 @@ Responda EXCLUSIVAMENTE em formato JSON puro:
       maxPublications = 3,
     } = params;
 
-    const prompt = `Você é um especialista sênior em moderação, engajamento e segurança de comunidades no WhatsApp.
-Sua missão é criar ou padronizar uma DESCRIÇÃO OFICIAL COMPLETA para o seguinte grupo de WhatsApp:
-- Nome do Grupo: "${groupName}"
+    const prompt = `Você é um especialista em governança, segurança e boas práticas de comunidades do WhatsApp.
+Sua missão é gerar um REGULAMENTO E DESCRIÇÃO OFICIAL COMPLETO, PROFISSIONAL E ALTAMENTE PADRONIZADO para o grupo:
+- Nome da Comunidade: "${groupName}"
 - Categoria / Nicho: ${category}
-- Tom de Voz: ${tone} (ex: acolhedor e humanizado, ou firme e moderador)
-${currentDescription ? `- Descrição Atual do Grupo (para referência/melhoria):\n"""\n${currentDescription}\n"""` : ''}
-${customRules ? `- Regras Adicionais Solicitadas pelo Administrador:\n"""\n${customRules}\n"""` : ''}
+- Tom de Comunicação: ${tone}
+${currentDescription ? `- Descrição / Regras Anteriores:\n"""\n${currentDescription}\n"""` : ''}
+${customRules ? `- Regras Adicionais Solicitadas:\n"""\n${customRules}\n"""` : ''}
 
-DIRETRIZES OBRIGATÓRIAS DE ESTRUTURA PARA A DESCRIÇÃO:
-1. Comece com um cabeçalho marcante com o nome da comunidade e uma breve explicação acolhedora de seu objetivo.
-2. Adicione a seção: 📜 *REGRAS & DIRETRIZES DA COMUNIDADE*
-${includePresentationRule ? `3. Inclua a regra: 👤 *Apresentação Obrigatória*: Novos membros devem se apresentar (nome, foto, idade, cidade/estado, vertente/estudos) em até 24 horas sob pena de remoção automática pela moderação.` : ''}
-${includePublicationLimit ? `4. Inclua a regra: 🔗 *Limite de Publicações*: No máximo ${maxPublications} publicações / divulgações a cada 24 horas por membro para evitar flood e manter a organização. Violações geram exclusão da mensagem e banimento por reincidência.` : ''}
-5. Inclua a regra: 🚫 *Proibição Absoluta de Conteúdo Adulto*: Não toleramos pornografia (+18), nudes, vazados ou materiais ilícitos. Banimento sumário e irrevogável.
-6. Inclua a regra: 🛡️ *Proibição de Golpes & Spam*: Fake Pix, vírus, links suspeitos e invasão no PV de membros sem autorização prévia resultam em banimento imediato.
-7. Adicione uma nota de moderação: 🤖 *Segurança Automatizada*: Este grupo é monitorado ativamente por inteligência artificial e bot de administração.
-8. Encerre com boas-vindas acolhedoras e orientação para chamar a moderação em caso de dúvidas.
+ESTRUTURA OBRIGATÓRIA DA PADRONIZAÇÃO (use formatação WhatsApp com *negrito* e _itálico_):
+1. CABEÇALHO OFICIAL: Nome do grupo centralizado com emojis distintos e uma breve declaração acolhedora do propósito da comunidade.
+2. 📌 DIRETRIZES FUNDAMENTAIS & REGRAS OFICIAIS:
+${includePresentationRule ? `   • *1. Apresentação Obrigatória:* Todo novo membro deve enviar uma breve apresentação (nome, idade, cidade e área de interesse) em até 24h para permanecer no grupo.` : ''}
+   • *2. Convivência e Respeito:* Proibido qualquer tipo de ofensa, preconceito, intolerância religiosa, discurso de ódio ou discussões agressivas. Tolerância zero.
+${includePublicationLimit ? `   • *3. Limite de Divulgação e Postagens:* Máximo de ${maxPublications} publicações por membro a cada 24 horas. Evite mensagens repetitivas ou flood.` : ''}
+   • *4. Conteúdo Proibido (+18 e Ilícito):* Estritamente proibido pornografia, imagens sensíveis, violência ou comércio de substâncias ilegais. Banimento imediato.
+   • *5. Segurança contra Golpes & Invasão de PV:* Não compartilhe links suspeitos, promessas de ganhos fáceis ou falsos comprovantes de Pix. Proibido chamar membros no privado para importunação comercial sem autorização prévia.
+   • *6. Noturno e Silêncio:* Respeite os horários de tranquilidade e pausas da comunidade.
+3. 🤖 MODERAÇÃO AUTOMATIZADA:
+   "Este grupo conta com moderação ativa 24 horas por inteligência artificial e bot de segurança para proteção de todos."
+4. 📞 SUPORTE & DÚVIDAS:
+   Oriente a procurar a administração caso necessite de suporte.
 
-REQUISITOS DE FORMATAÇÃO:
-- Use formatação oficial do WhatsApp: negrito com asteriscos (*texto*), itálico com underscores (_texto_).
-- Use emojis elegantes e bem distribuídos para facilitar a leitura.
-- Retorne APENAS o texto pronto da descrição para o WhatsApp, sem introduções explicativas, sem blocos de código markdown (\`\`\`), sem aspas extras.`;
+REGRAS DE RETORNO:
+- Retorne EXCLUSIVAMENTE o texto formatado para copiar e colar na descrição do grupo do WhatsApp.
+- NÃO inclua explicações antes ou depois, sem crases (\`\`\`), sem introduções.`;
 
     try {
       const generated = await this.generateRawText(prompt, { maxTokens: 1200 });
@@ -1371,20 +1404,20 @@ REQUISITOS DE FORMATAÇÃO:
       return clean.trim();
     } catch (err: any) {
       console.warn('[AI Standardize Description Fallback]', err?.message);
-      let fallback = `✨ *BEM-VINDO(A) AO GRUPO ${groupName.toUpperCase()}* ✨\n\n`;
-      fallback += `Comunidade dedicada a trocas produtivas, respeito e compartilhamento saudável.\n\n`;
+      let fallback = `✨ *REGULAMENTO OFICIAL - ${groupName.toUpperCase()}* ✨\n\n`;
+      fallback += `Seja bem-vindo(a) à nossa comunidade! Este é um espaço criado para troca construtiva, acolhimento e aprendizado mútuo.\n\n`;
       fallback += `📜 *REGRAS DA COMUNIDADE:*\n\n`;
       if (includePresentationRule) {
-        fallback += `1️⃣ *Apresentação Obrigatória:* Envie seu nome, idade, cidade e vertente em até 24h para permanecer no grupo.\n`;
+        fallback += `1️⃣ *Apresentação Obrigatória:* Novos membros têm até 24 horas para se apresentarem no grupo. Apresente-se para garantir sua permanência!\n`;
       }
+      fallback += `2️⃣ *Respeito e Ética:* Mantenha o respeito mútuo. Ofensas, preconceitos e intolerância não serão aceitos.\n`;
       if (includePublicationLimit) {
-        fallback += `2️⃣ *Controle de Flood:* Limite de até ${maxPublications} publicações a cada 24h por membro. Respeite o espaço de todos!\n`;
+        fallback += `3️⃣ *Controle de Divulgações:* Limite de até ${maxPublications} publicações a cada 24h por membro para evitar flood.\n`;
       }
-      fallback += `3️⃣ *Proibido Conteúdo +18:* Pornografia, vazados e nudes resultam em banimento imediato.\n`;
-      fallback += `4️⃣ *Proibido Golpes e Spam:* Links maliciosos, fake pix e invasão de privado são estritamente proibidos.\n`;
-      fallback += `5️⃣ *Respeito Mútuo:* Mantenha a ética e a cordialidade com todos os participantes.\n\n`;
-      fallback += `🤖 *Grupo monitorado 24h por Bot de Segurança e IA.*\n`;
-      fallback += `Dúvidas ou denúncias? Chame a Administração!`;
+      fallback += `4️⃣ *Proibido Conteúdo +18:* Conteúdos impróprios, nudes e pornografia resultam em expulsão sumária.\n`;
+      fallback += `5️⃣ *Anti-Golpes e Privacidade:* Proibido envio de links maliciosos, fake Pix e abordagem em PV sem autorização.\n\n`;
+      fallback += `🛡️ *Grupo protegido 24h por Inteligência Artificial e Moderação Automática.*\n`;
+      fallback += `Precisa de ajuda? Fale com a Administração do Grupo!`;
       return fallback;
     }
   }

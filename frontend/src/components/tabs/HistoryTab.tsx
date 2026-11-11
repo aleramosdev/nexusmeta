@@ -5,6 +5,7 @@ import { StepGuide } from '../common/StepGuide';
 import { HeroCard, HeroButton, HeroBadge, HeroSegmentedControl } from '../ui';
 import type { PostingHistoryEntry } from '../../types';
 import { SearchNormal1, Trash, Refresh } from 'iconsax-react';
+import { FileText, X, Copy } from 'lucide-react';
 
 export const HistoryTab: React.FC = () => {
   const { addToast, showConfirm } = useApp();
@@ -12,6 +13,7 @@ export const HistoryTab: React.FC = () => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'sent' | 'simulated' | 'rejected'>('all');
   const [isLoading, setIsLoading] = useState(false);
+  const [selectedItem, setSelectedItem] = useState<PostingHistoryEntry | null>(null);
 
   const loadHistoryData = async () => {
     setIsLoading(true);
@@ -178,7 +180,12 @@ export const HistoryTab: React.FC = () => {
                   }
 
                   return (
-                    <tr key={h.id} className="hover:bg-[var(--bg-canvas)] transition-colors">
+                    <tr
+                      key={h.id}
+                      onClick={() => setSelectedItem(h)}
+                      className="hover:bg-[var(--accent)]/10 transition-colors cursor-pointer"
+                      title="Clique para ver detalhes completos da postagem"
+                    >
                       <td className="p-4 font-mono text-[11px] text-[var(--text-secondary)] whitespace-nowrap">
                         {new Date(h.timestamp).toLocaleString()}
                       </td>
@@ -202,6 +209,88 @@ export const HistoryTab: React.FC = () => {
           </table>
         </div>
       </HeroCard>
+
+      {/* Modal de Detalhes da Postagem */}
+      {selectedItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto animate-fadeIn">
+          <div className="w-full max-w-lg rounded-3xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 shadow-2xl space-y-5">
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-4">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-purple-500/10 text-purple-500 border border-purple-500/20">
+                  <FileText className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-[var(--text-primary)]">Detalhes da Postagem</h3>
+                  <p className="text-xs text-[var(--text-secondary)] font-mono">ID: {selectedItem.id}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedItem(null)}
+                className="p-1 rounded-xl text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--border-subtle)] cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3.5 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="p-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+                  <span className="text-[10px] text-[var(--text-tertiary)] uppercase font-bold block">Horário</span>
+                  <span className="text-xs font-semibold text-[var(--text-primary)] font-mono">
+                    {new Date(selectedItem.timestamp).toLocaleString()}
+                  </span>
+                </div>
+                <div className="p-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+                  <span className="text-[10px] text-[var(--text-tertiary)] uppercase font-bold block">Status</span>
+                  <span className="text-xs font-bold text-[var(--accent)] uppercase font-mono">
+                    {selectedItem.status}
+                  </span>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1">
+                <span className="text-[10px] text-[var(--text-tertiary)] uppercase font-bold block">Comunidade Alvo</span>
+                <span className="text-sm font-bold text-[var(--text-primary)] block">{selectedItem.groupName}</span>
+                <span className="text-[10px] text-[var(--text-tertiary)] font-mono block">{selectedItem.groupId}</span>
+              </div>
+
+              <div className="p-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1">
+                <span className="text-[10px] text-[var(--text-tertiary)] uppercase font-bold block">Conteúdo / Campanha</span>
+                <span className="text-xs font-semibold text-purple-600 dark:text-purple-400 block">
+                  {selectedItem.promotionTitle || 'Divulgação Geral'}
+                </span>
+                {selectedItem.promotionId && (
+                  <span className="text-[10px] text-[var(--text-tertiary)] font-mono block">Promoção ID: {selectedItem.promotionId}</span>
+                )}
+              </div>
+
+              <div className="p-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1">
+                <span className="text-[10px] text-[var(--text-tertiary)] uppercase font-bold block">Parecer da Moderação &amp; Logs</span>
+                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">{selectedItem.reason || 'Sem observações adicionais.'}</p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between pt-3 border-t border-[var(--border-subtle)]">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(JSON.stringify(selectedItem, null, 2));
+                  addToast({ type: 'success', title: 'Copiado', message: 'Dados da postagem copiados em JSON.' });
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--accent)] hover:underline cursor-pointer"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                <span>Copiar JSON</span>
+              </button>
+
+              <HeroButton type="button" variant="secondary" size="sm" onClick={() => setSelectedItem(null)}>
+                Fechar
+              </HeroButton>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

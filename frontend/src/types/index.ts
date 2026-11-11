@@ -179,6 +179,8 @@ export interface MemberPresentationConfig {
   confirmOnPresentation?: boolean;
   confirmMessage?: string;
   alreadyPresentedWelcomeTemplate?: string;
+  pvWarningTemplate?: string;
+  managedGroupIds?: string[];
 }
 
 export interface PendingMemberPresentation {
@@ -192,11 +194,24 @@ export interface PendingMemberPresentation {
   deadlineAt: string;
   deadlineHours: number;
   welcomeSent: boolean;
+  warningSent?: boolean;
+  warningSentAt?: string | null;
   presented: boolean;
   presentedAt?: string | null;
   removed: boolean;
   removedAt?: string | null;
   notes?: string;
+}
+
+export interface GroupSpecificSecurityConfig {
+  groupId: string;
+  requirePresentation?: boolean;
+  presentationDeadlineHours?: number;
+  autoKickNoPresentation?: boolean;
+  nightModeEnabled?: boolean;
+  antiLinkEnabled?: boolean;
+  antiSpamEnabled?: boolean;
+  humanizedChatEnabled?: boolean;
 }
 
 export interface HumanizedChatConfig {
@@ -222,6 +237,7 @@ export interface GroupSecurityConfig {
   mode?: 'recommended' | 'strict' | 'custom';
   suppressSyncNotifications?: boolean;
   activeGroupIds?: string[];
+  perGroupConfig?: Record<string, GroupSpecificSecurityConfig>;
   presentation?: MemberPresentationConfig;
   humanizedChat?: HumanizedChatConfig;
   joinRequests?: {
@@ -371,7 +387,7 @@ export interface GroupSecurityEvent {
   groupName: string;
   participantId: string;
   participantPhone: string;
-  action: 'join' | 'leave' | 'remove' | 'warn' | 'link_revoked' | 'msg_deleted' | 'group_closed' | 'group_opened' | 'promote' | 'demote' | 'request_approved' | 'request_rejected' | 'presentation_welcome' | 'presentation_done' | 'presentation_kick' | 'humanized_chat_reply' | 'description_updated';
+  action: 'join' | 'leave' | 'remove' | 'warn' | 'link_revoked' | 'msg_deleted' | 'group_closed' | 'group_opened' | 'promote' | 'demote' | 'request_approved' | 'request_rejected' | 'presentation_welcome' | 'presentation_done' | 'presentation_kick' | 'presentation_pv_warning' | 'humanized_chat_reply' | 'description_updated';
   details: string;
   flag?: 'blacklist' | 'international' | 'bot_detected' | 'anti_link' | 'malicious_link' | 'anti_flood' | 'anti_crash' | 'bad_words' | 'admin_command' | 'presentation_timeout' | 'presentation_completed' | 'sensitive_deflection' | 'normal' | string;
   automatedActionTaken?: string;

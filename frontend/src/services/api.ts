@@ -518,6 +518,10 @@ export const api = {
     request<{ success: boolean; message: string; synced: number; total: number }>('/group-admin/blacklist/sync-feeds', {
       method: 'POST',
     }),
+  scanAndEnforceBlacklist: () =>
+    request<{ success: boolean; message: string; kicked: number; checked: number }>('/group-admin/blacklist/scan', {
+      method: 'POST',
+    }),
   applyGroupSecurityPreset: (preset: 'recommended' | 'strict') =>
     request<{ success: boolean; message: string; config: GroupSecurityConfig }>('/group-admin/preset/apply', {
       method: 'POST',

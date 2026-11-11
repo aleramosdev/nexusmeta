@@ -1120,12 +1120,15 @@ export class StorageService {
     const config = this.getGroupSecurityConfig(userId);
     if (!config.enabled) return false;
 
-    if (Array.isArray(config.activeGroupIds)) {
+    // Se houver lista explícita de grupos selecionados com pelo menos 1 grupo ativo:
+    if (Array.isArray(config.activeGroupIds) && config.activeGroupIds.length > 0) {
       return config.activeGroupIds.includes(groupId);
     }
 
     const target = this.getTargets(userId).find((t) => t.id === groupId);
     if (target) {
+      if ((target as any).isBotActive !== undefined) return Boolean((target as any).isBotActive);
+      if ((target as any).botActive !== undefined) return Boolean((target as any).botActive);
       return Boolean(target.iAmAdmin || target.isOwner);
     }
 
@@ -1478,6 +1481,46 @@ export class StorageService {
         p.presented === true &&
         (p.phone === cleanPhone || (p.phone && p.phone.includes(cleanPhone)) || (p.participantJid && p.participantJid.includes(cleanPhone)))
     );
+  }
+
+  public hasMemberPresentedAnywhere(phoneOrJid: string, currentGroupId: string, userId?: string): { presented: boolean; groupOriginName?: string } {
+    const cleanPhone = (phoneOrJid || '').replace(/\D/g, '');
+    if (!cleanPhone || cleanPhone.length < 8) return { presented: false };
+    const list = this.getPendingPresentations(userId);
+    const found = list.find(
+      (p) =>
+        p.groupId !== currentGroupId &&
+        p.presented === true &&
+        (p.phone === cleanPhone || (p.phone && p.phone.includes(cleanPhone)) || (p.participantJid && p.participantJid.includes(cleanPhone)))
+    );
+    if (found) {
+      return { presented: true, groupOriginName: found.groupName };
+    }
+    return { presented: false };
+  }
+
+  public getPresentationsNeedingPvWarning(userId?: string): PendingMemberPresentation[] {
+    const list = this.getPendingPresentations(userId);
+    const nowTime = Date.now();
+    const oneHourMs = 60 * 60 * 1000;
+
+    return list.filter((p) => {
+      if (p.presented || p.removed || p.warningSent) return false;
+      const deadlineTime = new Date(p.deadlineAt).getTime();
+      const remaining = deadlineTime - nowTime;
+      // Resta 1 hora ou menos para expirar, mas ainda não expirou
+      return remaining > 0 && remaining <= oneHourMs;
+    });
+  }
+
+  public markPvWarningSent(id: string, userId?: string): void {
+    const list = this.getPendingPresentations(userId);
+    const item = list.find((p) => p.id === id);
+    if (item) {
+      item.warningSent = true;
+      item.warningSentAt = new Date().toISOString();
+      this.savePendingPresentations(list, userId);
+    }
   }
 
   public markMemberPresented(groupId: string, phoneOrJid: string, userId?: string): PendingMemberPresentation | null {

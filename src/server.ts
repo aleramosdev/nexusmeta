@@ -1782,11 +1782,31 @@ RETORNE APENAS O TEXTO FINAL DA MENSAGEM DO WHATSAPP, PRONTO PARA COPIAR E COLAR
       });
 
       storage.addBlacklistNumber(targetPattern);
+
+      // Dispara varredura e expulsão imediata dos grupos onde o bot é admin
+      whatsapp.enforceBlacklistNow(targetPattern).catch((e) => {
+        console.warn('[Blacklist] Falha na expulsão ativa imediata:', e?.message || e);
+      });
+
       res.json({
         success: true,
-        message: 'Entrada cadastrada com sucesso na Lista Negra Global.',
+        message: 'Entrada cadastrada com sucesso na Lista Negra Global e aplicada aos grupos.',
         entry,
         total: BlacklistManager.getAllEntries().length,
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/group-admin/blacklist/scan', async (_req, res) => {
+    try {
+      const result = await whatsapp.enforceBlacklistNow();
+      res.json({
+        success: true,
+        message: `Varredura concluída: ${result.checked} participantes verificados, ${result.kicked} membros bloqueados expulsos.`,
+        kicked: result.kicked,
+        checked: result.checked,
       });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
