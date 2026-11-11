@@ -73,6 +73,28 @@ export class WhatsAppService {
     }
   }
 
+  public clearAuthFiles() {
+    try {
+      this.ensureAuthDir();
+      if (fs.existsSync(AUTH_DIR)) {
+        const items = fs.readdirSync(AUTH_DIR);
+        for (const item of items) {
+          if (item === 'data' || item === 'instances' || item === 'backups' || item === '.gitkeep') {
+            continue;
+          }
+          const itemPath = path.join(AUTH_DIR, item);
+          try {
+            fs.rmSync(itemPath, { recursive: true, force: true });
+          } catch (e: any) {
+            console.warn(`[WhatsApp] Falha ao remover ${item}:`, e?.message);
+          }
+        }
+      }
+    } catch (err: any) {
+      console.warn('[WhatsApp] Erro ao limpar arquivos de autenticacao:', err?.message);
+    }
+  }
+
   public getStatus(): WhatsAppServiceStatus {
     return {
       status: this.status,
@@ -120,15 +142,14 @@ export class WhatsAppService {
       this.qrCodeDataUrl = null;
       this.pairingCode = null;
       if (this.sock) {
-        try { this.sock.end(undefined); } catch {}
+        try {
+          this.sock.ev.removeAllListeners('connection.update');
+          this.sock.ev.removeAllListeners('creds.update');
+          this.sock.end(undefined);
+        } catch {}
         this.sock = null;
       }
-      try {
-        fs.rmSync(AUTH_DIR, { recursive: true, force: true });
-        this.ensureAuthDir();
-      } catch (err: any) {
-        console.warn('[WhatsApp] Erro ao limpar AUTH_DIR:', err?.message);
-      }
+      this.clearAuthFiles();
     } else if (this.isInitializing) {
       return;
     }
@@ -140,10 +161,20 @@ export class WhatsAppService {
     try {
       this.ensureAuthDir();
       const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+
+      // Se há resíduo de chave ou credencial não registrada com 'me' desautorizado, limpa para gerar QR code
+      if (!state.creds?.registered && state.creds?.me) {
+        console.log('[WhatsApp] Credencial residual não registrada identificada. Limpando para gerar QR Code limpo...');
+        this.clearAuthFiles();
+        return this.connect({ forceFresh: true });
+      }
+
       let version: [number, number, number] = [2, 3000, 1043857760];
 
       try {
-        const fetchedVersion = await fetchLatestBaileysVersion();
+        const versionPromise = fetchLatestBaileysVersion();
+        const timeoutPromise = new Promise<null>((r) => setTimeout(() => r(null), 2500));
+        const fetchedVersion = (await Promise.race([versionPromise, timeoutPromise])) as any;
         if (fetchedVersion && fetchedVersion.version) {
           version = fetchedVersion.version;
         }
@@ -193,12 +224,20 @@ export class WhatsAppService {
         }
       });
 
+      const currentSock = this.sock;
       this.sock.ev.on('connection.update', async (update: any) => {
+        if (this.sock !== currentSock) {
+          // Socket descartado ou substituído, ignorar eventos
+          return;
+        }
+
         const { connection, lastDisconnect, qr } = update;
 
         if (qr) {
           console.log('\n[WhatsApp] Novo QR Code gerado.');
-          qrcodeTerminal.generate(qr, { small: true });
+          try {
+            qrcodeTerminal.generate(qr, { small: true });
+          } catch {}
 
           try {
             this.qrCodeDataUrl = await QRCode.toDataURL(qr, { width: 320, margin: 2 });
@@ -239,10 +278,7 @@ export class WhatsAppService {
               console.log('[WhatsApp] Limite de 4 tentativas de reconexão automática atingido. Limpando credenciais para permitir novo pareamento.');
               this.reconnectAttempts = 0;
               this.errorMessage = 'Conexão interrompida. Gere um novo QR Code ou Código de Pareamento para restabelecer a conexão.';
-              try {
-                fs.rmSync(AUTH_DIR, { recursive: true, force: true });
-                this.ensureAuthDir();
-              } catch {}
+              this.clearAuthFiles();
               return;
             }
 
@@ -252,12 +288,7 @@ export class WhatsAppService {
           } else {
             this.reconnectAttempts = 0;
             this.errorMessage = 'Sessão deslogada no aparelho. É necessário escanear novo QR Code ou gerar código de pareamento.';
-            try {
-              fs.rmSync(AUTH_DIR, { recursive: true, force: true });
-              this.ensureAuthDir();
-            } catch (err) {
-              console.error('Erro ao limpar pasta de autenticacao:', err);
-            }
+            this.clearAuthFiles();
           }
         } else if (connection === 'open') {
           console.log('[WhatsApp] Conexao estabelecida com sucesso.');
@@ -354,7 +385,10 @@ export class WhatsAppService {
   public async disconnect(): Promise<void> {
     try {
       if (this.sock) {
+        this.sock.ev?.removeAllListeners('connection.update');
+        this.sock.ev?.removeAllListeners('creds.update');
         await this.sock.logout().catch(() => {});
+        try { this.sock.end(undefined); } catch {}
       }
     } catch (e) {
       // Ignora erro no logout
@@ -368,12 +402,7 @@ export class WhatsAppService {
     this.userPhone = null;
     this.userLid = null;
     this.userName = null;
-    try {
-      fs.rmSync(AUTH_DIR, { recursive: true, force: true });
-      this.ensureAuthDir();
-    } catch (err) {
-      console.error('Erro ao limpar auth:', err);
-    }
+    this.clearAuthFiles();
   }
 
   /**

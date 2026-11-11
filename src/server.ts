@@ -927,9 +927,11 @@ export function createServer() {
 
   app.post('/api/whatsapp/connect', async (req, res) => {
     try {
-      const forceFresh = Boolean(req.body?.forceFresh || req.query?.force === 'true');
+      // Se não for explicitamente falso, inicializa limpo para garantir a emissão imediata do QR Code
+      const forceFresh = req.body?.forceFresh !== undefined ? Boolean(req.body.forceFresh) : true;
+      console.log(`[WhatsApp] Recebida solicitação de conexão (forceFresh=${forceFresh})`);
       whatsapp.connect({ forceFresh }).catch((err) => console.error('Erro na conexao WhatsApp:', err));
-      res.json({ success: true, message: 'Inicializando conexao...' });
+      res.json({ success: true, message: 'Inicializando conexao limpa...' });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }

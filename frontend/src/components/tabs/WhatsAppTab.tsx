@@ -39,16 +39,16 @@ export const WhatsAppTab: React.FC = () => {
 
   const isConnected = waStatus?.status === 'connected';
 
-  // Polling ativo a cada 2s enquanto estiver nesta aba
+  // Polling ativo a cada 1.5s enquanto estiver nesta aba
   useEffect(() => {
     refreshWhatsApp();
     const interval = setInterval(() => {
       refreshWhatsApp();
-    }, 2000);
+    }, 1500);
     return () => clearInterval(interval);
   }, [refreshWhatsApp]);
 
-  const handleConnect = async (forceFresh = false) => {
+  const handleConnect = async (forceFresh = true) => {
     setIsConnecting(true);
     setGeneratedCode(null);
     try {
@@ -375,16 +375,29 @@ export const WhatsAppTab: React.FC = () => {
                         </div>
                       </>
                     ) : isConnecting || waStatus?.status === 'connecting' ? (
-                      <div className="py-10 space-y-3">
+                      <div className="py-10 space-y-4">
                         <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/10 text-emerald-500">
                           <Refresh size="24" variant="Bulk" className="animate-spin" />
                         </div>
-                        <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                          Estabelecendo conexão segura...
-                        </h4>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm">
-                          Gerando chaves criptográficas para o novo QR Code.
-                        </p>
+                        <div className="space-y-1">
+                          <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                            Estabelecendo conexão segura...
+                          </h4>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm">
+                            Gerando chaves criptográficas para o novo QR Code.
+                          </p>
+                        </div>
+                        <div className="pt-2">
+                          <HeroButton
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => handleConnect(true)}
+                            className="gap-2 text-xs"
+                          >
+                            <Refresh size="14" variant="Bulk" />
+                            <span>Forçar Novo QR Code</span>
+                          </HeroButton>
+                        </div>
                       </div>
                     ) : (
                       <div className="py-8 space-y-4">
@@ -402,7 +415,7 @@ export const WhatsAppTab: React.FC = () => {
                         <HeroButton
                           variant="primary"
                           size="md"
-                          onClick={() => handleConnect(false)}
+                          onClick={() => handleConnect(true)}
                           isLoading={isConnecting}
                           className="gap-2 shadow-md"
                         >
