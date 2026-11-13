@@ -42,4 +42,5 @@ Thumbs.db
 # Dados locais e sessoes
 data/
 !data/.gitkeep
+.agents/
 

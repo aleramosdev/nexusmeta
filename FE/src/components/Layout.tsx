@@ -1,0 +1,608 @@
+import React, { useEffect, useState } from 'react';
+import { Button, Chip } from '@heroui/react';
+import { AnimatePresence, motion } from 'motion/react';
+import { useAuth } from '@/context/AuthContext';
+import { apiFetch } from '@/services/api';
+import { AccentColorSelector, ThemeTogglerButton } from '@/components/animate-ui/buttons/AnimatedButtons';
+import { WorkspaceSecurityModal } from '@/components/WorkspaceSecurityModal';
+import { AnimatedIconsax, type IconsaxName } from '@/components/icons/AnimatedIconsax';
+import { IconSwap, NotificationBadge, TextStatesSwap } from '@/components/transitions/TransitionsKit';
+import type { AppTab, SuperAdminTenant } from '@/types';
+
+interface LayoutProps {
+  activeTab: AppTab;
+  onSelectTab: (tab: AppTab) => void;
+  children: React.ReactNode;
+}
+
+interface NavGroup {
+  section: string;
+  items: Array<{ id: AppTab; label: string; icon: IconsaxName; badge?: string }>;
+}
+
+export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
+  const {
+    user,
+    tenant,
+    plan,
+    operational,
+    isImpersonating,
+    effectiveTenantId,
+    impersonateTenant,
+    logout,
+    darkMode,
+    toggleDarkMode,
+    accentColor,
+    setAccentColor,
+    pendingReviewCount,
+    setPendingReviewCount,
+    reviewsTick,
+  } = useAuth();
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.localStorage.getItem('nexuswa_sidebar_collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [securityModalOpen, setSecurityModalOpen] = useState(false);
+  const [adminTenants, setAdminTenants] = useState<SuperAdminTenant[]>([]);
+
+  const toggleSidebarCollapsed = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('nexuswa_sidebar_collapsed', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (user?.role === 'SUPER_ADMIN') {
+      apiFetch<{ tenants: SuperAdminTenant[] }>('/api/super-admin/tenants')
+        .then((res) => setAdminTenants(res.tenants || []))
+        .catch(() => {});
+    }
+  }, [user?.role, effectiveTenantId]);
+
+  useEffect(() => {
+    if (!user) return;
+    apiFetch<{ stats?: { pendingReviews?: number } }>('/api/moderation/stats')
+      .then((res) => setPendingReviewCount(Number(res.stats?.pendingReviews || 0)))
+      .catch(() => {});
+  }, [user, effectiveTenantId, reviewsTick, setPendingReviewCount]);
+
+  const navGroups: NavGroup[] = [
+    {
+      section: 'Operação',
+      items: [
+        { id: 'overview', label: 'Visão Geral', icon: 'cpuSetting' },
+        { id: 'multichip', label: 'Chips & OpenWA', icon: 'mobileProg' },
+        { id: 'groups', label: 'Comunidades & Grupos', icon: 'people' },
+      ],
+    },
+    {
+      section: 'Automação & Segurança',
+      items: [
+        { id: 'presentations', label: 'Apresentações', icon: 'userTick' },
+        { id: 'blacklist', label: 'Listas Universal & DDI', icon: 'shieldCross' },
+        {
+          id: 'reviews',
+          label: 'Revisão Manual & Hash',
+          icon: 'shieldSecurity',
+          badge: pendingReviewCount > 0 ? String(pendingReviewCount) : undefined,
+        },
+        { id: 'commands', label: 'Comandos WhatsApp', icon: 'setting' },
+        { id: 'ai', label: tenant?.aiName ? `IA ${tenant.aiName}` : 'Agente IA (BYOK)', icon: 'magic' },
+        { id: 'workflows', label: 'Automações n8n', icon: 'cpu', badge: 'n8n' },
+        { id: 'webhooks', label: 'Webhooks & API', icon: 'link' },
+        { id: 'logs', label: 'Logs Gerais', icon: 'activity' },
+      ],
+    },
+    {
+      section: 'Conta',
+      items: [{ id: 'billing', label: 'Assinatura & Planos', icon: 'wallet' }],
+    },
+  ];
+
+  if (user?.role === 'SUPER_ADMIN') {
+    navGroups[2].items.push({
+      id: 'superadmin',
+      label: 'Usuário Geral',
+      icon: 'crown',
+      badge: 'ADMIN',
+    });
+  }
+
+  const allItems = navGroups.flatMap((g) => g.items);
+  const currentTitle = allItems.find((i) => i.id === activeTab)?.label || 'Painel';
+
+  const handleSelect = (id: AppTab) => {
+    onSelectTab(id);
+    setMobileMenuOpen(false);
+  };
+
+  const trialDaysLeft = tenant?.trialEndsAt
+    ? Math.max(0, Math.ceil((new Date(tenant.trialEndsAt).getTime() - Date.now()) / 86400000))
+    : null;
+
+  const statusColor =
+    tenant?.subscriptionStatus === 'ACTIVE'
+      ? 'success'
+      : tenant?.subscriptionStatus === 'TRIAL'
+      ? 'warning'
+      : 'danger';
+
+  const initials = (user?.name || 'NW')
+    .split(' ')
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() || '')
+    .join('');
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileMenuOpen]);
+
+  return (
+    <div className="min-h-screen flex bg-[var(--background)] text-[var(--foreground)]">
+      <a href="#main-content" className="nwa-skip-link">
+        Pular para o conteúdo principal
+      </a>
+
+      {/* Mobile Backdrop */}
+      <AnimatePresence>
+        {mobileMenuOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+            onClick={() => setMobileMenuOpen(false)}
+            className="fixed inset-0 z-30 bg-black/60 lg:hidden"
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Studio Navigation Rail — truly fixed on all viewports with desktop retract mode */}
+      <aside
+        aria-label="Menu principal"
+        className={`fixed inset-y-0 left-0 z-40 h-[100dvh] w-[276px] sm:w-[284px] ${
+          sidebarCollapsed ? 'lg:w-[76px]' : 'lg:w-[260px]'
+        } shrink-0 flex flex-col bg-[var(--surface)] border-r border-[var(--border)] select-none t-sidebar-motion transition-[transform,width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] lg:translate-x-0 ${
+          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        {/* Brand (Pinned Top) */}
+        <div
+          className={`h-16 px-4 ${
+            sidebarCollapsed ? 'lg:px-2 lg:justify-center' : 'justify-between'
+          } flex items-center justify-between border-b border-[var(--border)] shrink-0`}
+        >
+          <button
+            type="button"
+            onClick={() => handleSelect('overview')}
+            className={`flex items-center gap-2.5 min-w-0 text-left cursor-pointer rounded-lg py-1 ${
+              sidebarCollapsed ? 'lg:justify-center' : ''
+            }`}
+            aria-label="Ir para Visão Geral"
+            title={tenant?.customBrandName || 'NexusWA'}
+          >
+            <img
+              src={tenant?.customLogoUrl || '/nexuswa-logo.png'}
+              alt={tenant?.customBrandName || 'NexusWA'}
+              className="w-9 h-9 object-contain shrink-0 select-none rounded-md"
+            />
+            <div className={`min-w-0 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
+              <div className="text-sm font-bold tracking-tight text-[var(--foreground)] leading-none truncate">
+                {tenant?.customBrandName || 'NexusWA'}
+              </div>
+              <div className="text-[11px] text-[var(--muted)] truncate mt-1">
+                {tenant?.name || 'Workspace'}
+              </div>
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-label="Fechar menu lateral"
+            className="lg:hidden m-btn w-10 h-10 flex items-center justify-center rounded-[10px] text-[var(--muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-secondary)] cursor-pointer"
+          >
+            <AnimatedIconsax name="close" size={18} />
+          </button>
+        </div>
+
+        {/* Navigation Groups (Only nav scrolls inside fixed rail if viewport is short) */}
+        <nav
+          aria-label="Navegação do painel"
+          className={`flex-1 min-h-0 px-3 ${
+            sidebarCollapsed ? 'lg:px-2' : ''
+          } py-4 space-y-5 overflow-y-auto overflow-x-hidden`}
+        >
+          {navGroups.map((group, groupIdx) => (
+            <div key={group.section} className="space-y-1">
+              <div
+                className={`px-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]/85 ${
+                  sidebarCollapsed ? 'lg:hidden' : ''
+                }`}
+              >
+                {group.section}
+              </div>
+              {sidebarCollapsed && groupIdx > 0 && (
+                <div className="hidden lg:block mx-2 my-1.5 border-t border-[var(--border)]/80" aria-hidden="true" />
+              )}
+              {group.items.map((item) => {
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-current={active ? 'page' : undefined}
+                    aria-label={item.badge ? `${item.label} (${item.badge})` : item.label}
+                    title={sidebarCollapsed ? (item.badge ? `${item.label} (${item.badge})` : item.label) : undefined}
+                    onClick={() => handleSelect(item.id)}
+                    className={`m-nav-item relative w-full min-h-[40px] flex items-center justify-between ${
+                      sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''
+                    } px-3 py-2 rounded-[10px] text-[13px] cursor-pointer ${
+                      active
+                        ? 'text-[var(--foreground)] font-semibold'
+                        : 'text-[var(--muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-secondary)]/60 font-medium'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="studio-sidebar-pill"
+                        transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                        className="absolute inset-0 rounded-[10px] bg-[var(--surface-secondary)] border border-[var(--accent)]/40"
+                      />
+                    )}
+                    <span
+                      className={`relative z-10 flex items-center gap-2.5 min-w-0 ${
+                        sidebarCollapsed ? 'lg:justify-center lg:gap-0' : ''
+                      }`}
+                    >
+                      <AnimatedIconsax
+                        name={item.icon}
+                        size={18}
+                        variant={active ? 'Bulk' : 'Linear'}
+                        className={active ? 'text-[var(--accent)] shrink-0' : 'shrink-0'}
+                      />
+                      <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{item.label}</span>
+                    </span>
+                    {item.id === 'reviews' ? (
+                      <>
+                        <NotificationBadge
+                          open={pendingReviewCount > 0}
+                          className={`relative z-10 shrink-0 ${sidebarCollapsed ? 'lg:hidden' : ''}`}
+                        >
+                          <span className="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/35">
+                            {item.badge}
+                          </span>
+                        </NotificationBadge>
+                        {sidebarCollapsed && pendingReviewCount > 0 && (
+                          <span
+                            aria-hidden="true"
+                            className="hidden lg:flex absolute top-1.5 right-2 w-2.5 h-2.5 rounded-full bg-[var(--accent)] ring-2 ring-[var(--surface)] z-20"
+                          />
+                        )}
+                      </>
+                    ) : (
+                      item.badge && (
+                        <>
+                          <span
+                            className={`relative z-10 shrink-0 px-2 py-0.5 text-[11px] font-semibold rounded-md bg-[var(--surface-tertiary)] text-[var(--foreground)] border border-[var(--border)] ${
+                              sidebarCollapsed ? 'lg:hidden' : ''
+                            }`}
+                          >
+                            {item.badge}
+                          </span>
+                          {sidebarCollapsed && (
+                            <span
+                              aria-hidden="true"
+                              className="hidden lg:block absolute top-1.5 right-2 w-2 h-2 rounded-full bg-[var(--accent)] z-20"
+                            />
+                          )}
+                        </>
+                      )
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </nav>
+
+        {/* Plan & User Footer (Pinned Fixed Bottom — never moves on scroll) */}
+        <div
+          className={`p-3 ${
+            sidebarCollapsed ? 'lg:px-2 lg:py-2.5' : ''
+          } border-t border-[var(--border)] space-y-2.5 shrink-0 mt-auto bg-[var(--surface)]`}
+        >
+          {user?.role === 'SUPER_ADMIN' && adminTenants.length > 0 && (
+            <div className="md:hidden">
+              <label className="block text-[11px] font-medium text-[var(--muted)] mb-1">Workspace ativo</label>
+              <select
+                value={isImpersonating && effectiveTenantId ? effectiveTenantId : ''}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  impersonateTenant(val ? val : null);
+                }}
+                aria-label="Selecionar workspace"
+                className="w-full px-2.5 py-2 rounded-lg bg-[var(--surface-secondary)] border border-[var(--border)] text-xs text-[var(--foreground)]"
+              >
+                <option value="">Meu Workspace (Master)</option>
+                {adminTenants
+                  .filter((t) => t.id !== user.tenantId)
+                  .map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({t.ownerName})
+                    </option>
+                  ))}
+              </select>
+            </div>
+          )}
+
+          <div
+            title={`${plan?.name || 'NexusWA SaaS'} — ${tenant?.subscriptionStatus || 'ATIVO'}`}
+            className={`p-3 ${
+              sidebarCollapsed ? 'lg:p-2 lg:flex lg:flex-col lg:items-center lg:gap-1' : ''
+            } rounded-xl bg-[var(--surface-secondary)]/70 border border-[var(--border)]`}
+          >
+            <div
+              className={`flex items-center justify-between gap-2 ${
+                sidebarCollapsed ? 'lg:justify-center lg:w-full' : ''
+              }`}
+            >
+              <span className={`text-[11px] font-medium text-[var(--muted)] ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                Plano
+              </span>
+              <Chip
+                size="sm"
+                color={statusColor}
+                variant="soft"
+                className={`text-[11px] font-semibold ${sidebarCollapsed ? 'lg:px-1.5 lg:text-[10px]' : ''}`}
+              >
+                {sidebarCollapsed ? (
+                  <>
+                    <span className="lg:hidden">{tenant?.subscriptionStatus || 'ATIVO'}</span>
+                    <span className="hidden lg:inline">
+                      {(tenant?.subscriptionStatus || 'OK').slice(0, 3)}
+                    </span>
+                  </>
+                ) : (
+                  tenant?.subscriptionStatus || 'ATIVO'
+                )}
+              </Chip>
+            </div>
+            <div
+              className={`text-xs font-semibold text-[var(--foreground)] mt-1 truncate ${
+                sidebarCollapsed ? 'lg:hidden' : ''
+              }`}
+            >
+              {plan?.name || 'NexusWA SaaS'}
+            </div>
+            {tenant?.subscriptionStatus === 'TRIAL' && trialDaysLeft !== null && (
+              <div className={`text-[11px] text-amber-500 mt-1 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                Teste expira em {trialDaysLeft} dia(s)
+              </div>
+            )}
+          </div>
+
+          <div
+            className={`flex items-center justify-between gap-2 px-1 pt-0.5 ${
+              sidebarCollapsed ? 'lg:flex-col lg:items-center lg:gap-2 lg:px-0' : ''
+            }`}
+          >
+            <div
+              title={user?.name ? `${user.name} (${user.email})` : 'Usuário'}
+              className="flex items-center gap-2.5 min-w-0"
+            >
+              <div className="w-8 h-8 rounded-full bg-[var(--surface-tertiary)] border border-[var(--border)] flex items-center justify-center text-[11px] font-bold text-[var(--foreground)] shrink-0">
+                {initials}
+              </div>
+              <div className={`min-w-0 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                <div className="text-xs font-semibold text-[var(--foreground)] truncate">
+                  {user?.name}
+                </div>
+                <div className="text-[11px] text-[var(--muted)] truncate">{user?.email}</div>
+              </div>
+            </div>
+            <div
+              className={`flex items-center gap-2 shrink-0 ${
+                sidebarCollapsed ? 'lg:flex-col lg:gap-1.5' : ''
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setSecurityModalOpen(true)}
+                aria-label="Segurança 2FA, Alertas e White-Label"
+                title="Segurança (2FA), Alertas & White-Label"
+                className="m-btn w-9 h-9 flex items-center justify-center rounded-[10px] border border-[var(--border)] bg-[var(--surface-secondary)]/60 text-[var(--muted)] hover:text-[var(--accent)] hover:border-[var(--accent)]/40 cursor-pointer"
+              >
+                <AnimatedIconsax name="shieldSecurity" size={16} />
+              </button>
+              <button
+                type="button"
+                onClick={logout}
+                aria-label="Sair da conta"
+                title="Sair da Conta"
+                className="m-btn w-9 h-9 flex items-center justify-center rounded-[10px] border border-[var(--border)] bg-[var(--surface-secondary)]/60 text-[var(--muted)] hover:text-rose-500 hover:border-rose-500/40 cursor-pointer"
+              >
+                <AnimatedIconsax name="logout" size={16} />
+              </button>
+            </div>
+          </div>
+        </div>
+      </aside>
+      <WorkspaceSecurityModal open={securityModalOpen} onClose={() => setSecurityModalOpen(false)} />
+
+      {/* Main Column — offsets cleanly beside fixed rail & stretches edge-to-edge */}
+      <div
+        className={`flex-1 flex flex-col min-w-0 w-full t-sidebar-motion transition-[padding-left] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          sidebarCollapsed ? 'lg:pl-[76px]' : 'lg:pl-[260px]'
+        }`}
+      >
+        {/* Solid Edge-Aligned Sticky Top Header (Taste Skill Nav Rule: opaque ground, 1px hairline, equal edges) */}
+        <header className="sticky top-0 z-20 h-16 bg-[var(--surface)] border-b border-[var(--border)] shrink-0">
+          <div className="h-full w-full px-3 sm:px-5 lg:px-6 xl:px-8 flex items-center justify-between gap-2 sm:gap-3">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen((v) => !v)}
+                aria-label={mobileMenuOpen ? 'Fechar navegação' : 'Abrir navegação'}
+                aria-expanded={mobileMenuOpen}
+                className="lg:hidden m-btn w-10 h-10 shrink-0 flex items-center justify-center rounded-[10px] border border-[var(--border)] bg-[var(--surface-secondary)] text-[var(--foreground)] cursor-pointer"
+              >
+                <IconSwap
+                  active={mobileMenuOpen ? 'b' : 'a'}
+                  iconA={<AnimatedIconsax name="menu" size={18} />}
+                  iconB={<AnimatedIconsax name="close" size={18} />}
+                />
+              </button>
+              <button
+                type="button"
+                onClick={toggleSidebarCollapsed}
+                aria-label={sidebarCollapsed ? 'Expandir barra lateral' : 'Retrair barra lateral'}
+                aria-expanded={!sidebarCollapsed}
+                title={sidebarCollapsed ? 'Expandir barra lateral' : 'Retrair barra lateral'}
+                className="hidden lg:flex m-btn w-9 h-9 shrink-0 items-center justify-center rounded-[10px] border border-[var(--border)] bg-[var(--surface-secondary)] text-[var(--muted)] hover:text-[var(--foreground)] hover:border-[var(--accent)]/40 cursor-pointer"
+              >
+                <IconSwap
+                  active={sidebarCollapsed ? 'b' : 'a'}
+                  iconA={<AnimatedIconsax name="sidebarLeft" size={17} />}
+                  iconB={<AnimatedIconsax name="sidebarRight" size={17} />}
+                />
+              </button>
+              <div className="flex items-center gap-2 text-xs sm:text-[13px] text-[var(--muted)] min-w-0">
+                <span className="hidden sm:inline font-medium truncate max-w-[160px]">
+                  {tenant?.customBrandName || tenant?.name || 'NexusWA'}
+                </span>
+                <span className="hidden sm:inline opacity-40" aria-hidden="true">/</span>
+                <span className="font-semibold text-[var(--foreground)] truncate">
+                  <TextStatesSwap text={currentTitle} />
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+              {user?.role === 'SUPER_ADMIN' && adminTenants.length > 0 && (
+                <div className="hidden md:flex items-center gap-2">
+                  <span className="text-xs text-[var(--muted)] font-medium">Workspace:</span>
+                  <select
+                    value={isImpersonating && effectiveTenantId ? effectiveTenantId : ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      impersonateTenant(val ? val : null);
+                    }}
+                    aria-label="Selecionar workspace de cliente"
+                    className="h-9 px-2.5 rounded-[10px] bg-[var(--surface-secondary)] border border-[var(--border)] text-xs text-[var(--foreground)] max-w-[200px] truncate cursor-pointer"
+                    title="Selecionar cliente para administrar o sistema dele (APIs privadas ocultas)"
+                  >
+                    <option value="">Meu Workspace (Master)</option>
+                    {adminTenants
+                      .filter((t) => t.id !== user.tenantId)
+                      .map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name} ({t.ownerName})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => onSelectTab(pendingReviewCount > 0 ? 'reviews' : 'overview')}
+                aria-label={
+                  pendingReviewCount > 0
+                    ? `${pendingReviewCount} revisões manuais pendentes. Abrir revisões.`
+                    : 'Sistema Online. Ir para Visão Geral.'
+                }
+                className="m-btn hidden sm:inline-flex items-center gap-2 h-9 px-3 rounded-[10px] bg-[var(--surface-secondary)] border border-[var(--border)] hover:border-[var(--accent)]/40 text-xs font-medium text-[var(--foreground)] cursor-pointer relative"
+              >
+                <span className="w-2 h-2 rounded-full bg-[var(--accent)] shrink-0" />
+                <span>{pendingReviewCount > 0 ? 'Revisões' : 'Online'}</span>
+                {pendingReviewCount > 0 && (
+                  <NotificationBadge open={pendingReviewCount > 0}>
+                    <span className="px-1.5 py-0.5 text-[11px] font-bold rounded-full bg-[var(--accent)] text-[var(--accent-foreground)] leading-none">
+                      {pendingReviewCount}
+                    </span>
+                  </NotificationBadge>
+                )}
+              </button>
+
+              <AccentColorSelector accentColor={accentColor} onSelect={setAccentColor} />
+              <ThemeTogglerButton darkMode={darkMode} onToggle={toggleDarkMode} />
+            </div>
+          </div>
+        </header>
+
+        {isImpersonating && (
+          <div className="bg-[var(--surface-secondary)] border-b border-[var(--accent)]/30 px-3 sm:px-5 lg:px-6 xl:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 font-medium text-[var(--foreground)]">
+              <AnimatedIconsax name="crown" size={16} className="text-[var(--accent)]" />
+              <span>
+                Administrando sistema de: <strong>{tenant?.name}</strong> —{' '}
+                <span className="text-[var(--muted)]">
+                  Modo Admin ativo (chaves de API privadas do cliente ocultas por segurança)
+                </span>
+              </span>
+            </div>
+            <Button
+              size="sm"
+              variant="secondary"
+              onPress={() => impersonateTenant(null)}
+              className="rounded-lg text-xs font-semibold"
+            >
+              Voltar ao Meu Workspace
+            </Button>
+          </div>
+        )}
+
+        {!operational.allowed && activeTab !== 'billing' && activeTab !== 'superadmin' && (
+          <div className="bg-rose-500/10 border-b border-rose-500/25 px-3 sm:px-5 lg:px-6 xl:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 text-rose-500 font-medium">
+              <AnimatedIconsax name="warning" size={16} />
+              <span>{operational.reason || 'Assinatura expirada ou suspensa.'}</span>
+            </div>
+            <Button
+              size="sm"
+              variant="danger"
+              onPress={() => onSelectTab('billing')}
+              className="rounded-lg text-xs font-semibold"
+            >
+              Regularizar Assinatura
+            </Button>
+          </div>
+        )}
+
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="flex-1 w-full min-w-0 px-3 py-4 sm:px-5 sm:py-5 lg:px-6 lg:py-6 xl:px-8 outline-none overflow-x-hidden"
+        >
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={`${activeTab}:${effectiveTenantId || 'self'}`}
+              initial={{ opacity: 0, y: 6, filter: 'blur(2px)' }}
+              animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+              exit={{ opacity: 0, y: -4, filter: 'blur(2px)' }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            >
+              {children}
+            </motion.div>
+          </AnimatePresence>
+        </main>
+      </div>
+    </div>
+  );
+}

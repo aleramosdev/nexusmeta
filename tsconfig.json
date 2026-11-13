@@ -5,13 +5,13 @@
     "moduleResolution": "NodeNext",
     "lib": ["ES2022"],
     "outDir": "./dist",
-    "rootDir": "./src",
+    "rootDir": ".",
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true
   },
-  "include": ["src/**/*"],
-  "exclude": ["node_modules", "dist", "auth_info_baileys", "frontend", "scripts", "data", "public"]
+  "include": ["BE/**/*", "BD/**/*"],
+  "exclude": ["node_modules", "dist", "auth_info_baileys", "FE", "frontend", "scripts", "data", "public"]
 }

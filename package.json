@@ -2,14 +2,15 @@
   "name": "botwhatsapp",
   "version": "1.0.0",
   "description": "WhatsApp Group Auto-Publisher with AI Rules Verification",
-  "main": "dist/index.js",
+  "main": "dist/BE/index.js",
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/index.ts",
-    "build": "tsc && node -e \"const fs=require('fs'); fs.mkdirSync('dist/database', {recursive:true}); fs.copyFileSync('src/database/schema.sql', 'dist/database/schema.sql');\" && npm --prefix frontend run build",
-    "build:backend": "tsc && node -e \"const fs=require('fs'); fs.mkdirSync('dist/database', {recursive:true}); fs.copyFileSync('src/database/schema.sql', 'dist/database/schema.sql');\"",
-    "build:frontend": "npm --prefix frontend run build",
-    "start": "node dist/index.js"
+    "dev": "tsx watch BE/index.ts",
+    "build": "tsc && node -e \"const fs=require('fs'); fs.mkdirSync('dist/BD', {recursive:true}); fs.copyFileSync('BD/schema.sql', 'dist/BD/schema.sql'); fs.copyFileSync('BD/universalSchema.sql', 'dist/BD/universalSchema.sql');\" && npm --prefix FE run build",
+    "build:backend": "tsc && node -e \"const fs=require('fs'); fs.mkdirSync('dist/BD', {recursive:true}); fs.copyFileSync('BD/schema.sql', 'dist/BD/schema.sql'); fs.copyFileSync('BD/universalSchema.sql', 'dist/BD/universalSchema.sql');\"",
+    "build:frontend": "npm --prefix FE run build",
+    "start": "node dist/BE/index.js",
+    "test": "vitest run"
   },
   "keywords": [
     "whatsapp",
@@ -34,6 +35,7 @@
     "firebase-functions": "^7.4.0",
     "https-proxy-agent": "^9.1.0",
     "jsonwebtoken": "^9.0.3",
+    "jsqr": "^1.4.0",
     "mysql2": "^3.24.6",
     "nodemailer": "^10.2.1",
     "openai": "^4.86.1",
@@ -54,8 +56,11 @@
     "@types/nodemailer": "^8.0.2",
     "@types/qrcode": "^1.5.6",
     "@types/qrcode-terminal": "^0.12.2",
+    "@types/supertest": "^7.2.1",
     "@types/uuid": "^10.0.0",
+    "supertest": "^7.3.2",
     "tsx": "^4.19.3",
-    "typescript": "^5.8.2"
+    "typescript": "^5.8.2",
+    "vitest": "^5.1.0"
   }
 }

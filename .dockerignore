@@ -10,8 +10,13 @@ yarn-error.log*
 .vscode
 .idea
 dist
+public
+auth_info_baileys
+FE/node_modules
+FE/dist
 frontend/dist
 frontend/node_modules
 tests
 coverage
+.agents
 .system_generated

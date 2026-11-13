@@ -1,0 +1,1563 @@
+import makeWASocket, {
+  Browsers,
+  DisconnectReason,
+  fetchLatestBaileysVersion,
+} from '@whiskeysockets/baileys';
+import pino from 'pino';
+import QRCode from 'qrcode';
+import { v4 as uuidv4 } from 'uuid';
+import { createDefaultGroupConfig } from '../../config/defaults.js';
+import { exec, query } from '../../../BD/connection.js';
+import { fridayEngine } from '../ai/fridayEngine.js';
+import { healthAlertService } from '../audit/healthAlertService.js';
+import { logService } from '../audit/logService.js';
+import { realtimeHub } from '../audit/realtimeHub.js';
+import { webhookDispatcher } from '../audit/webhookDispatcher.js';
+import { workflowEngine } from '../automation/workflowEngine.js';
+import { tenantService } from '../tenantService.js';
+import { blacklistService } from './blacklistService.js';
+import { commandRouter } from './commandRouter.js';
+import {
+  getGroupAdminJids,
+  getGroupRecord,
+  isSenderGroupAdmin,
+  notifyCommunityStaff,
+  recordMemoryMessage,
+  renderGroupTemplate,
+} from './groupHelper.js';
+import { cleanJidDigits, jidResolver } from './jidResolver.js';
+import { moderationEngine } from './moderationEngine.js';
+import { clearInstanceAuthState, useMySQLAuthState } from './mysqlAuthState.js';
+import { sendQueue } from './sendQueue.js';
+
+export interface InstanceRuntime {
+  id: string;
+  tenantId: string;
+  name: string;
+  role: 'PRIMARY' | 'WORKER';
+  sock: any;
+  status: 'disconnected' | 'connecting' | 'qr_ready' | 'connected';
+  qrCodeDataUrl: string | null;
+  pairingCode: string | null;
+  userPhone: string | null;
+  userLid: string | null;
+  userName: string | null;
+  lastConnectedAt: string | null;
+  error: string | null;
+  reconnectAttempts: number;
+  isInitializing: boolean;
+  dailyLimit: number;
+  dailySentCount: number;
+  minDelayMs: number;
+  maxDelayMs: number;
+  autoSyncOnConnect: boolean;
+  autoFailover: boolean;
+  warmupEnabled: boolean;
+  warmupStartedAt: string | null;
+  failoverPriority: number;
+  notes: string;
+}
+
+const WARMUP_DAILY_CAPS = [30, 60, 120, 200, 300, 420];
+
+class WhatsAppSessionManager {
+  private instances = new Map<string, InstanceRuntime>();
+  private aiCooldownMap = new Map<string, number>();
+
+  constructor() {
+    healthAlertService.registerSocketResolver((tenantId: string) =>
+      this.resolveSocketForGroup(tenantId, '', null)
+    );
+  }
+
+  public computeWarmupStatus(rt: Pick<InstanceRuntime, 'warmupEnabled' | 'warmupStartedAt' | 'dailyLimit'>): {
+    warmupDay: number;
+    effectiveDailyLimit: number;
+  } {
+    if (!rt.warmupEnabled || !rt.warmupStartedAt) {
+      return { warmupDay: 0, effectiveDailyLimit: rt.dailyLimit };
+    }
+    const startMs = new Date(rt.warmupStartedAt).getTime();
+    if (!Number.isFinite(startMs)) {
+      return { warmupDay: 1, effectiveDailyLimit: Math.min(rt.dailyLimit, WARMUP_DAILY_CAPS[0]) };
+    }
+    const dayIndex = Math.max(0, Math.floor((Date.now() - startMs) / (24 * 60 * 60 * 1000)));
+    const warmupDay = Math.min(7, dayIndex + 1);
+    const cap = dayIndex < WARMUP_DAILY_CAPS.length ? WARMUP_DAILY_CAPS[dayIndex] : rt.dailyLimit;
+    return {
+      warmupDay,
+      effectiveDailyLimit: Math.min(rt.dailyLimit, cap),
+    };
+  }
+
+  public async bootstrapConnectedInstances(): Promise<void> {
+    try {
+      const rows = await query<any>(
+        `SELECT DISTINCT i.*
+         FROM whatsapp_instances i
+         INNER JOIN baileys_auth_state a ON a.instance_id = i.id AND a.data_key = 'creds'
+         INNER JOIN tenants t ON t.id = i.tenant_id
+         WHERE t.subscription_status IN ('TRIAL', 'ACTIVE')`
+      );
+      console.log(`[OpenWA] Restaurando ${rows.length} instância(s) WhatsApp com sessão salva no MySQL...`);
+      for (const row of rows) {
+        this.connectInstance(row.id, { forceFresh: false }).catch((err) => {
+          console.warn(`[OpenWA] Erro ao restaurar instância ${row.id}:`, err?.message);
+        });
+      }
+    } catch (err: any) {
+      console.warn('[OpenWA] Aviso ao restaurar sessões no boot:', err?.message);
+    }
+  }
+
+  public async getRuntimeState(instanceId: string): Promise<InstanceRuntime | null> {
+    if (this.instances.has(instanceId)) {
+      return this.instances.get(instanceId)!;
+    }
+    const rows = await query<any>(`SELECT * FROM whatsapp_instances WHERE id = ? LIMIT 1`, [instanceId]);
+    if (!rows.length) return null;
+    const r = rows[0];
+    const rt: InstanceRuntime = {
+      id: r.id,
+      tenantId: r.tenant_id,
+      name: r.name,
+      role: r.role || 'WORKER',
+      sock: null,
+      status: 'disconnected',
+      qrCodeDataUrl: null,
+      pairingCode: null,
+      userPhone: r.phone_number || null,
+      userLid: r.lid || null,
+      userName: null,
+      lastConnectedAt: r.last_connected_at ? new Date(r.last_connected_at).toISOString() : null,
+      error: null,
+      reconnectAttempts: 0,
+      isInitializing: false,
+      dailyLimit: Number(r.daily_limit ?? 500),
+      dailySentCount: Number(r.daily_sent_count ?? 0),
+      minDelayMs: Number(r.min_delay_ms ?? 1800),
+      maxDelayMs: Number(r.max_delay_ms ?? 4200),
+      autoSyncOnConnect: r.auto_sync_on_connect !== undefined ? Boolean(r.auto_sync_on_connect) : true,
+      autoFailover: r.auto_failover !== undefined ? Boolean(r.auto_failover) : true,
+      warmupEnabled: Boolean(r.warmup_enabled),
+      warmupStartedAt: r.warmup_started_at ? new Date(r.warmup_started_at).toISOString() : null,
+      failoverPriority: Number(r.failover_priority ?? 1),
+      notes: r.notes || '',
+    };
+    this.instances.set(instanceId, rt);
+    return rt;
+  }
+
+  public getPublicStatus(rt: InstanceRuntime) {
+    const warmup = this.computeWarmupStatus(rt);
+    return {
+      id: rt.id,
+      tenantId: rt.tenantId,
+      name: rt.name,
+      role: rt.role,
+      status: rt.status,
+      qrCodeDataUrl: rt.qrCodeDataUrl,
+      pairingCode: rt.pairingCode,
+      userPhone: rt.userPhone,
+      userLid: rt.userLid,
+      userName: rt.userName,
+      lastConnectedAt: rt.lastConnectedAt,
+      error: rt.error,
+      dailyLimit: rt.dailyLimit,
+      dailySentCount: rt.dailySentCount,
+      effectiveDailyLimit: warmup.effectiveDailyLimit,
+      warmupEnabled: rt.warmupEnabled,
+      warmupStartedAt: rt.warmupStartedAt,
+      warmupDay: warmup.warmupDay,
+      failoverPriority: rt.failoverPriority,
+      minDelayMs: rt.minDelayMs,
+      maxDelayMs: rt.maxDelayMs,
+      autoSyncOnConnect: rt.autoSyncOnConnect,
+      autoFailover: rt.autoFailover,
+      notes: rt.notes,
+    };
+  }
+
+  public async listTenantInstances(tenantId: string) {
+    const rows = await query<any>(
+      `SELECT * FROM whatsapp_instances WHERE tenant_id = ? ORDER BY FIELD(role, 'PRIMARY', 'WORKER'), failover_priority ASC, created_at ASC`,
+      [tenantId]
+    );
+    const list = [];
+    for (const r of rows) {
+      const rt = await this.getRuntimeState(r.id);
+      if (rt) {
+        rt.name = r.name;
+        rt.role = r.role;
+        rt.dailyLimit = Number(r.daily_limit ?? 500);
+        rt.dailySentCount = Number(r.daily_sent_count ?? 0);
+        rt.minDelayMs = Number(r.min_delay_ms ?? 1800);
+        rt.maxDelayMs = Number(r.max_delay_ms ?? 4200);
+        rt.autoSyncOnConnect = r.auto_sync_on_connect !== undefined ? Boolean(r.auto_sync_on_connect) : true;
+        rt.autoFailover = r.auto_failover !== undefined ? Boolean(r.auto_failover) : true;
+        rt.warmupEnabled = Boolean(r.warmup_enabled);
+        rt.warmupStartedAt = r.warmup_started_at ? new Date(r.warmup_started_at).toISOString() : null;
+        rt.failoverPriority = Number(r.failover_priority ?? 1);
+        rt.notes = r.notes || '';
+        list.push(this.getPublicStatus(rt));
+      }
+    }
+    return list;
+  }
+
+  public resolveSocketForGroup = (
+    tenantId: string,
+    _groupJid: string,
+    preferredInstanceId?: string | null
+  ): { instanceId: string; sock: any } | null => {
+    if (preferredInstanceId) {
+      const pref = this.instances.get(preferredInstanceId);
+      if (pref && pref.tenantId === tenantId && pref.status === 'connected' && pref.sock) {
+        const cap = this.computeWarmupStatus(pref).effectiveDailyLimit;
+        if (pref.dailySentCount < cap || !pref.autoFailover) {
+          return { instanceId: pref.id, sock: pref.sock };
+        }
+      }
+    }
+    const candidates = Array.from(this.instances.values())
+      .filter((i) => i.tenantId === tenantId && i.status === 'connected' && i.sock)
+      .sort((a, b) => {
+        if (a.role !== b.role) return a.role === 'PRIMARY' ? -1 : 1;
+        if (a.failoverPriority !== b.failoverPriority) return a.failoverPriority - b.failoverPriority;
+        return a.dailySentCount - b.dailySentCount;
+      });
+    if (candidates.length === 0) return null;
+    const withinLimit = candidates.find(
+      (c) => c.dailySentCount < this.computeWarmupStatus(c).effectiveDailyLimit
+    );
+    const chosen = withinLimit || candidates[0];
+    return { instanceId: chosen.id, sock: chosen.sock };
+  };
+
+  private isResponsibleForGroup(rt: InstanceRuntime, preferredInstanceId?: string | null): boolean {
+    const chosen = this.resolveSocketForGroup(rt.tenantId, '', preferredInstanceId);
+    return Boolean(chosen && chosen.instanceId === rt.id);
+  }
+
+  private emitInstanceUpdate(rt: InstanceRuntime): void {
+    realtimeHub.emit(rt.tenantId, 'instance_update', this.getPublicStatus(rt));
+  }
+
+  public async connectInstance(instanceId: string, options?: { forceFresh?: boolean }): Promise<void> {
+    const rt = await this.getRuntimeState(instanceId);
+    if (!rt) throw new Error('Instância WhatsApp não encontrada.');
+
+    const op = await tenantService.isOperational(rt.tenantId);
+    if (!op.allowed) {
+      rt.error = op.reason || 'Assinatura inativa.';
+      this.emitInstanceUpdate(rt);
+      throw new Error(op.reason);
+    }
+
+    if (rt.status === 'connected' &&!options?.forceFresh) return;
+
+    if (options?.forceFresh) {
+      rt.isInitializing = false;
+      rt.reconnectAttempts = 0;
+      rt.qrCodeDataUrl = null;
+      rt.pairingCode = null;
+      if (rt.sock) {
+        try {
+          rt.sock.ev.removeAllListeners('connection.update');
+          rt.sock.ev.removeAllListeners('creds.update');
+          rt.sock.end(undefined);
+        } catch {}
+        rt.sock = null;
+      }
+      await clearInstanceAuthState(instanceId);
+    } else if (rt.isInitializing) {
+      return;
+    }
+
+    rt.isInitializing = true;
+    rt.status = 'connecting';
+    rt.error = null;
+    await exec(`UPDATE whatsapp_instances SET status = 'connecting' WHERE id = ?`, [instanceId]);
+    this.emitInstanceUpdate(rt);
+
+    try {
+      const { state, saveCreds } = await useMySQLAuthState(instanceId);
+
+      let version: [number, number, number] = [2, 3000, 1043857760];
+      try {
+        const fetched = (await Promise.race([
+          fetchLatestBaileysVersion(),
+          new Promise<null>((r) => setTimeout(() => r(null), 2500)),
+        ])) as any;
+        if (fetched?.version) version = fetched.version;
+      } catch {}
+
+      const sock = makeWASocket({
+        version,
+        logger: pino({ level: 'silent' }),
+        printQRInTerminal: false,
+        auth: state,
+        browser: Browsers.ubuntu('Chrome'),
+        generateHighQualityLinkPreview: true,
+        syncFullHistory: false,
+        markOnlineOnConnect: true,
+        fireInitQueries: true,
+        connectTimeoutMs: 60000,
+        defaultQueryTimeoutMs: 60000,
+        keepAliveIntervalMs: 25000,
+        retryRequestDelayMs: 250,
+        qrTimeout: 45000,
+        shouldIgnoreJid: (jid: string) =>!jid || jid.endsWith('@broadcast') || jid.endsWith('@newsletter'),
+      });
+
+      rt.sock = sock;
+
+      sock.ev.on('creds.update', async () => {
+        try {
+          await saveCreds();
+        } catch {}
+      });
+
+      sock.ev.on('connection.update', async (update: any) => {
+        if (rt.sock!== sock) return;
+        const { connection, lastDisconnect, qr } = update;
+
+        if (qr) {
+          try {
+            rt.qrCodeDataUrl = await QRCode.toDataURL(qr, { width: 320, margin: 2 });
+          } catch {}
+          rt.status = 'qr_ready';
+          rt.isInitializing = false;
+          await exec(`UPDATE whatsapp_instances SET status = 'qr_ready' WHERE id = ?`, [instanceId]);
+          this.emitInstanceUpdate(rt);
+        }
+
+        if (connection === 'close') {
+          const statusCode = (lastDisconnect?.error as any)?.output?.statusCode;
+          const isLoggedOut = statusCode === DisconnectReason.loggedOut || statusCode === 401 || statusCode === 403;
+          const isRestartRequired = statusCode === 515 || statusCode === DisconnectReason.restartRequired;
+
+          if (isRestartRequired) {
+            rt.status = 'connecting';
+            rt.reconnectAttempts = 0;
+            rt.isInitializing = false;
+            try {
+              sock.ev.removeAllListeners('connection.update');
+              sock.ev.removeAllListeners('creds.update');
+              sock.end(undefined);
+            } catch {}
+            rt.sock = null;
+            this.emitInstanceUpdate(rt);
+            setTimeout(() => this.connectInstance(instanceId, { forceFresh: false }).catch(() => {}), 500);
+            return;
+          }
+
+          rt.status = 'disconnected';
+          rt.qrCodeDataUrl = null;
+          rt.pairingCode = null;
+          rt.sock = null;
+          rt.isInitializing = false;
+          await exec(`UPDATE whatsapp_instances SET status = 'disconnected' WHERE id = ?`, [instanceId]);
+
+          if (isLoggedOut) {
+            rt.reconnectAttempts = 0;
+            rt.error = 'Sessão deslogada no aparelho. Gere novo QR Code ou Código de 8 dígitos.';
+            await clearInstanceAuthState(instanceId);
+            this.emitInstanceUpdate(rt);
+            await logService.record(
+              {
+                tenantId: rt.tenantId,
+                instanceId: rt.id,
+                category: 'connection',
+                severity: 'warn',
+                title: `Chip "${rt.name}" deslogado do WhatsApp (${statusCode})`,
+                actionTaken: 'session_logged_out_cleared',
+              },
+              { dedupeSeconds: 120 }
+            );
+            const fallback = this.resolveSocketForGroup(rt.tenantId, '', null);
+            healthAlertService
+              .notifyOwnerHealthIssue({
+                tenantId: rt.tenantId,
+                eventKey: `chip_disconnected_${rt.id}`,
+                title: `Chip "${rt.name}" desconectado`,
+                message: fallback
+                  ? `O chip "${rt.name}" foi deslogado (${statusCode}). Failover automático acionado: outro chip saudável assumiu o atendimento.`
+                  : `O chip "${rt.name}" foi deslogado (${statusCode}) e não há outro chip conectado no momento. Gere um novo QR ou código no painel.`,
+                severity: 'error',
+                cooldownMinutes: 10,
+              })
+              .catch(() => {});
+            return;
+          }
+
+          rt.reconnectAttempts++;
+          if (rt.reconnectAttempts > 4) {
+            rt.reconnectAttempts = 0;
+            rt.error = 'Conexão interrompida após 4 tentativas. Gere um novo código para parear.';
+            await clearInstanceAuthState(instanceId);
+            this.emitInstanceUpdate(rt);
+            await logService.record(
+              {
+                tenantId: rt.tenantId,
+                instanceId: rt.id,
+                category: 'connection',
+                severity: 'error',
+                title: `Chip "${rt.name}" falhou ao reconectar após 4 tentativas`,
+                actionTaken: 'reconnect_limit_reached',
+                details: { statusCode },
+              },
+              { dedupeSeconds: 180 }
+            );
+            return;
+          }
+
+          this.emitInstanceUpdate(rt);
+          setTimeout(() => this.connectInstance(instanceId, { forceFresh: false }).catch(() => {}), 3000);
+        } else if (connection === 'open') {
+          rt.status = 'connected';
+          rt.qrCodeDataUrl = null;
+          rt.pairingCode = null;
+          rt.isInitializing = false;
+          rt.reconnectAttempts = 0;
+          rt.error = null;
+          rt.lastConnectedAt = new Date().toISOString();
+
+          if (sock.user) {
+            rt.userPhone = cleanJidDigits(sock.user.id);
+            rt.userLid = sock.user.lid ? sock.user.lid.split(':')[0] : null;
+            rt.userName = sock.user.name || rt.name;
+          }
+
+          await exec(
+            `UPDATE whatsapp_instances
+             SET status = 'connected', phone_number = ?, lid = ?, last_connected_at = NOW()
+             WHERE id = ?`,
+            [rt.userPhone, rt.userLid, instanceId]
+          );
+          this.emitInstanceUpdate(rt);
+
+          await logService.record({
+            tenantId: rt.tenantId,
+            instanceId: rt.id,
+            category: 'connection',
+            severity: 'info',
+            title: `Chip "${rt.name}" (${rt.role}) conectado: +${rt.userPhone || 'N/A'}`,
+            actionTaken: 'connected',
+            details: { phone: rt.userPhone, lid: rt.userLid, role: rt.role },
+          });
+
+          // Sincroniza todas as comunidades e grupos em segundo plano ao conectar
+          setTimeout(() => {
+            this.syncGroupsForInstance(instanceId).catch(() => {});
+          }, 1500);
+        }
+      });
+
+      let groupSyncTimer: NodeJS.Timeout | null = null;
+      const scheduleGroupSync = () => {
+        if (groupSyncTimer) clearTimeout(groupSyncTimer);
+        groupSyncTimer = setTimeout(() => {
+          this.syncGroupsForInstance(instanceId).catch(() => {});
+        }, 3000);
+      };
+
+      sock.ev.on('groups.upsert', () => {
+        if (rt.sock !== sock) return;
+        scheduleGroupSync();
+      });
+
+      sock.ev.on('groups.update', () => {
+        if (rt.sock !== sock) return;
+        scheduleGroupSync();
+      });
+
+      sock.ev.on('group-participants.update', async (update: any) => {
+        if (rt.sock !== sock) return;
+        await this.handleParticipantsUpdate(rt, update);
+      });
+
+      sock.ev.on('group.join-request', async (reqUpdate: any) => {
+        if (rt.sock !== sock) return;
+        await this.handleJoinRequest(rt, reqUpdate);
+      });
+
+      sock.ev.on('messages.upsert', async (upsert: any) => {
+        if (rt.sock !== sock) return;
+        await this.handleMessagesUpsert(rt, upsert);
+      });
+    } catch (err: any) {
+      rt.status = 'disconnected';
+      rt.isInitializing = false;
+      rt.error = err?.message || 'Erro ao inicializar socket WhatsApp';
+      await exec(`UPDATE whatsapp_instances SET status = 'disconnected' WHERE id = ?`, [instanceId]);
+      this.emitInstanceUpdate(rt);
+    }
+  }
+
+  public async requestPairingCode(instanceId: string, phoneNumber: string): Promise<string> {
+    const cleanPhone = (phoneNumber || '').replace(/\D/g, '');
+    if (cleanPhone.length < 10) {
+      throw new Error('Número inválido. Informe DDI + DDD + número (ex: 5511999998888).');
+    }
+
+    await this.connectInstance(instanceId, { forceFresh: true });
+    const rt = await this.getRuntimeState(instanceId);
+    if (!rt) throw new Error('Instância não encontrada.');
+
+    let waited = 0;
+    while (!rt.sock && waited < 10000) {
+      await new Promise((r) => setTimeout(r, 250));
+      waited += 250;
+    }
+    if (!rt.sock) throw new Error('Socket demorou para inicializar.');
+
+    await new Promise((r) => setTimeout(r, 1500));
+    const code = await (rt.sock as any).requestPairingCode(cleanPhone);
+    const str = String(code || '').toUpperCase().trim();
+    const formatted = str.length === 8 ? `${str.slice(0, 4)}-${str.slice(4)}` : str;
+    rt.pairingCode = formatted;
+    rt.status = 'qr_ready';
+    this.emitInstanceUpdate(rt);
+    return formatted;
+  }
+
+  public async disconnectInstance(instanceId: string): Promise<void> {
+    const rt = await this.getRuntimeState(instanceId);
+    if (!rt) return;
+    if (rt.sock) {
+      try {
+        rt.sock.ev.removeAllListeners('connection.update');
+        rt.sock.ev.removeAllListeners('creds.update');
+        await rt.sock.logout().catch(() => {});
+        rt.sock.end(undefined);
+      } catch {}
+    }
+    rt.sock = null;
+    rt.status = 'disconnected';
+    rt.qrCodeDataUrl = null;
+    rt.pairingCode = null;
+    rt.isInitializing = false;
+    rt.reconnectAttempts = 0;
+    await clearInstanceAuthState(instanceId);
+    await exec(`UPDATE whatsapp_instances SET status = 'disconnected' WHERE id = ?`, [instanceId]);
+    this.emitInstanceUpdate(rt);
+  }
+
+  public async syncTenantConnectedInstances(tenantId: string): Promise<{ chipsSynced: number; totalGroups: number }> {
+    const instances = await this.listTenantInstances(tenantId);
+    const connected = instances.filter((i) => i.status === 'connected');
+    if (connected.length === 0) {
+      throw new Error('Nenhum chip WhatsApp conectado neste workspace no momento.');
+    }
+    let totalGroups = 0;
+    for (const inst of connected) {
+      totalGroups += await this.syncGroupsForInstance(inst.id);
+    }
+    return { chipsSynced: connected.length, totalGroups };
+  }
+
+  public async syncGroupsForInstance(instanceId: string): Promise<number> {
+    const rt = await this.getRuntimeState(instanceId);
+    if (!rt ||!rt.sock || rt.status!== 'connected') {
+      throw new Error('Este chip não está conectado no momento.');
+    }
+
+    const groupsObj = await rt.sock.groupFetchAllParticipating();
+    const groups = (Object.values(groupsObj || {}) as any[]).filter((g) => g?.id && g.id.endsWith('@g.us'));
+    const myPhone = rt.userPhone || cleanJidDigits(rt.sock.user?.id);
+    const myLid = rt.userLid || (rt.sock.user?.lid ? rt.sock.user.lid.split(':')[0] : '');
+
+    // 1. Mapeia e cria/atualiza automaticamente Comunidades reais do WhatsApp
+    const parentCommunityMap = new Map<string, string>(); // wa_parent_jid -> communities.id
+    const existingCommRows = await query<any>(
+      `SELECT id, wa_parent_jid, name FROM communities WHERE tenant_id = ?`,
+      [rt.tenantId]
+    );
+    for (const c of existingCommRows) {
+      if (c.wa_parent_jid) {
+        parentCommunityMap.set(c.wa_parent_jid, c.id);
+      }
+    }
+
+    const communityCandidates = new Map<string, { subject?: string; desc?: string }>();
+    for (const g of groups) {
+      if (g.isCommunity) {
+        communityCandidates.set(g.id, { subject: g.subject, desc: g.desc });
+      } else if (g.linkedParent && !communityCandidates.has(g.linkedParent)) {
+        communityCandidates.set(g.linkedParent, {});
+      }
+    }
+
+    for (const [waParentJid, info] of communityCandidates.entries()) {
+      const resolvedName = String(info.subject || `Comunidade ${waParentJid.split('@')[0].slice(-6)}`).slice(0, 175);
+      let commId = parentCommunityMap.get(waParentJid);
+      if (!commId) {
+        commId = uuidv4();
+        await exec(
+          `INSERT INTO communities (id, tenant_id, wa_parent_jid, name, description)
+           VALUES (?, ?, ?, ?, ?)`,
+          [commId, rt.tenantId, waParentJid, resolvedName, info.desc || null]
+        );
+        parentCommunityMap.set(waParentJid, commId);
+      } else if (info.subject) {
+        await exec(
+          `UPDATE communities SET name = ?, description = COALESCE(?, description) WHERE id = ? AND tenant_id = ?`,
+          [resolvedName, info.desc || null, commId, rt.tenantId]
+        );
+      }
+    }
+
+    // 2. Carrega participacoes previas de outros chips para consolidar multi-chip sem perder historico
+    const existingGroupRows = await query<any>(
+      `SELECT group_jid, community_id, participating_instances_json FROM whatsapp_groups WHERE tenant_id = ?`,
+      [rt.tenantId]
+    );
+    const existingByJid = new Map<string, { communityId: string | null; chips: any[] }>();
+    for (const row of existingGroupRows) {
+      let chips: any[] = [];
+      try {
+        chips = JSON.parse(row.participating_instances_json || '[]');
+      } catch {}
+      existingByJid.set(row.group_jid, {
+        communityId: row.community_id || null,
+        chips: Array.isArray(chips) ? chips : [],
+      });
+    }
+
+    let adminGroups = 0;
+    for (const g of groups) {
+      let botIsAdmin = false;
+      let botRole: 'OWNER' | 'ADMIN' | 'MEMBER' = 'MEMBER';
+      let adminsCount = 0;
+
+      for (const p of g.participants || []) {
+        const pRole = p.admin;
+        if (pRole === 'admin' || pRole === 'superadmin') adminsCount++;
+        const pDigits = cleanJidDigits(p.id);
+        const pPhone = p.phoneNumber ? String(p.phoneNumber).replace(/\D/g, '') : '';
+        if (p.id?.includes('@lid') && pPhone) {
+          jidResolver.recordMapping({
+            tenantId: rt.tenantId,
+            lid: p.id,
+            phoneNumber: pPhone,
+          }).catch(() => {});
+        }
+        const isMe =
+          (myPhone && (pDigits === myPhone || pPhone === myPhone)) ||
+          (myLid && p.id && p.id.split(':')[0] === myLid.split(':')[0]);
+        if (isMe && (pRole === 'admin' || pRole === 'superadmin')) {
+          botIsAdmin = true;
+          botRole = pRole === 'superadmin' ? 'OWNER' : 'ADMIN';
+        }
+      }
+      if (botIsAdmin) adminGroups++;
+
+      const waParentJid: string | null = g.isCommunity ? g.id : g.linkedParent || null;
+      const syncedCommId = waParentJid ? parentCommunityMap.get(waParentJid) || null : null;
+      const existingInfo = existingByJid.get(g.id);
+      const effectiveCommunityId = syncedCommId || existingInfo?.communityId || null;
+
+      const prevChips = (existingInfo?.chips || []).filter((c: any) => c.instanceId !== rt.id);
+      const nextChips = [
+        ...prevChips,
+        {
+          instanceId: rt.id,
+          instanceName: rt.name,
+          role: rt.role,
+          botRole,
+          isAdmin: botIsAdmin,
+        },
+      ];
+      const anyChipAdmin = nextChips.some((c: any) => c.isAdmin);
+      const effectiveRole: 'OWNER' | 'ADMIN' | 'MEMBER' =
+        botRole === 'OWNER' || nextChips.some((c: any) => c.botRole === 'OWNER')
+          ? 'OWNER'
+          : anyChipAdmin
+          ? 'ADMIN'
+          : 'MEMBER';
+
+      const defaultCfgJson = JSON.stringify(createDefaultGroupConfig());
+      await exec(
+        `INSERT INTO whatsapp_groups (
+          id, tenant_id, group_jid, community_id, wa_parent_jid, is_community, is_community_announce,
+          name, description, participants_count, admins_count, assigned_instance_id, bot_is_admin,
+          bot_role, is_locked, participating_instances_json, synced_at, config_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)
+        ON DUPLICATE KEY UPDATE
+          name = VALUES(name),
+          description = VALUES(description),
+          community_id = COALESCE(VALUES(community_id), community_id),
+          wa_parent_jid = COALESCE(VALUES(wa_parent_jid), wa_parent_jid),
+          is_community = VALUES(is_community),
+          is_community_announce = VALUES(is_community_announce),
+          participants_count = VALUES(participants_count),
+          admins_count = VALUES(admins_count),
+          bot_is_admin = VALUES(bot_is_admin),
+          bot_role = VALUES(bot_role),
+          is_locked = VALUES(is_locked),
+          participating_instances_json = VALUES(participating_instances_json),
+          synced_at = NOW(),
+          assigned_instance_id = COALESCE(assigned_instance_id, VALUES(assigned_instance_id))`,
+        [
+          uuidv4(),
+          rt.tenantId,
+          g.id,
+          effectiveCommunityId,
+          waParentJid,
+          Boolean(g.isCommunity),
+          Boolean(g.isCommunityAnnounce),
+          String(g.subject || 'Grupo Sem Nome').slice(0, 250),
+          g.desc || '',
+          Array.isArray(g.participants) ? g.participants.length : 0,
+          adminsCount,
+          rt.id,
+          anyChipAdmin,
+          effectiveRole,
+          Boolean(g.announce),
+          JSON.stringify(nextChips),
+          defaultCfgJson,
+        ]
+      );
+    }
+
+    realtimeHub.emit(rt.tenantId, 'groups_synced', {
+      instanceId: rt.id,
+      instanceName: rt.name,
+      count: groups.length,
+      communitiesCount: communityCandidates.size,
+      adminGroups,
+    });
+
+    await logService.record({
+      tenantId: rt.tenantId,
+      instanceId: rt.id,
+      category: 'connection',
+      severity: 'info',
+      title: `Sincronização concluída: ${groups.length} grupo(s) e ${communityCandidates.size} comunidade(s) mapeados (${adminGroups} como Admin) pelo chip "${rt.name}"`,
+      actionTaken: 'groups_synced',
+      details: { count: groups.length, communitiesCount: communityCandidates.size, adminGroups },
+    });
+
+    return groups.length;
+  }
+
+  /**
+   * AUTO-SUSTENTACAO MULTI-CHIP:
+   * O Chip Principal convida/adiciona o novo chip nos grupos onde é admin e promove ele a administrador!
+   */
+  public async syncSecondaryChipToGroups(params: {
+    tenantId: string;
+    workerInstanceId: string;
+    groupJids?: string[];
+  }): Promise<{ total: number; invited: number; promoted: number; failed: number; results: any[] }> {
+    const worker = await this.getRuntimeState(params.workerInstanceId);
+    if (!worker || worker.tenantId!== params.tenantId || worker.status!== 'connected' ||!worker.sock) {
+      throw new Error('O chip secundário precisa estar conectado antes da auto-sincronização.');
+    }
+
+    const allInstances = Array.from(this.instances.values()).filter(
+      (i) => i.tenantId === params.tenantId && i.status === 'connected' && i.sock && i.id!== worker.id
+    );
+    const primary = allInstances.find((i) => i.role === 'PRIMARY') || allInstances[0];
+    if (!primary) {
+      throw new Error('Nenhum Chip Principal (ou outro chip admin) conectado para convidar e promover este chip.');
+    }
+
+    const workerPhone = worker.userPhone || cleanJidDigits(worker.sock.user?.id);
+    if (!workerPhone) {
+      throw new Error('Não foi possível identificar o número do chip secundário.');
+    }
+    const workerJid = `${workerPhone}@s.whatsapp.net`;
+
+    const primaryGroupsObj = await primary.sock.groupFetchAllParticipating();
+    const primaryPhone = primary.userPhone || cleanJidDigits(primary.sock.user?.id);
+    const primaryLid = primary.userLid || '';
+
+    const candidateGroups = Object.values(primaryGroupsObj || {}).filter((g: any) => {
+      if (!g?.id ||!g.id.endsWith('@g.us')) return false;
+      if (params.groupJids && params.groupJids.length > 0 &&!params.groupJids.includes(g.id)) {
+        return false;
+      }
+      return (g.participants || []).some((p: any) => {
+        const isPrimary =
+          cleanJidDigits(p.id) === primaryPhone ||
+          (p.phoneNumber && String(p.phoneNumber).replace(/\D/g, '') === primaryPhone) ||
+          (primaryLid && p.id?.split(':')[0] === primaryLid.split(':')[0]);
+        return isPrimary && (p.admin === 'admin' || p.admin === 'superadmin');
+      });
+    }) as any[];
+
+    let invited = 0;
+    let promoted = 0;
+    let failed = 0;
+    const results: any[] = [];
+
+    for (let idx = 0; idx < candidateGroups.length; idx++) {
+      const g = candidateGroups[idx];
+      let stepStatus = 'ok';
+      let stepDetail = '';
+
+      try {
+        const existingParticipant = (g.participants || []).find((p: any) => {
+          const pDig = cleanJidDigits(p.id);
+          const pPh = p.phoneNumber ? String(p.phoneNumber).replace(/\D/g, '') : '';
+          return pDig === workerPhone || pPh === workerPhone || (worker.userLid && p.id?.split(':')[0] === worker.userLid.split(':')[0]);
+        });
+
+        let targetParticipantId = existingParticipant?.id || workerJid;
+
+        if (!existingParticipant) {
+          // Tenta adicionar diretamente pelo Chip Principal
+          let joined = false;
+          try {
+            const addRes = await primary.sock.groupParticipantsUpdate(g.id, [workerJid], 'add');
+            const status = Number(addRes?.[0]?.status || 200);
+            if (status < 400) {
+              joined = true;
+              invited++;
+              stepDetail = 'Adicionado diretamente pelo Chip Principal';
+            }
+          } catch {}
+
+          // Fallback inteligente: gera invite code e o novo chip aceita sozinho!
+          if (!joined) {
+            const code = await primary.sock.groupInviteCode(g.id);
+            if (code) {
+              await worker.sock.groupAcceptInvite(code);
+              joined = true;
+              invited++;
+              stepDetail = 'Entrou via link de convite gerado automaticamente';
+              await new Promise((r) => setTimeout(r, 1500));
+            }
+          }
+        }
+
+        const alreadyAdmin =
+          existingParticipant && (existingParticipant.admin === 'admin' || existingParticipant.admin === 'superadmin');
+        if (!alreadyAdmin) {
+          await primary.sock.groupParticipantsUpdate(g.id, [targetParticipantId], 'promote');
+          promoted++;
+          stepDetail += (stepDetail ? ' + ' : '') + 'Promovido a Administrador';
+        } else {
+          stepDetail = 'Já era administrador neste grupo';
+        }
+      } catch (err: any) {
+        failed++;
+        stepStatus = 'error';
+        stepDetail = err?.message || 'Erro ao adicionar/promover';
+      }
+
+      results.push({ groupJid: g.id, groupName: g.subject, status: stepStatus, detail: stepDetail });
+
+      realtimeHub.emit(params.tenantId, 'multi_chip_sync', {
+        workerId: worker.id,
+        current: idx + 1,
+        total: candidateGroups.length,
+        groupName: g.subject,
+        status: stepStatus,
+        detail: stepDetail,
+      });
+
+      // Delay anti-ban entre grupos
+      if (idx < candidateGroups.length - 1) {
+        await new Promise((r) => setTimeout(r, 2500));
+      }
+    }
+
+    await this.syncGroupsForInstance(worker.id).catch(() => {});
+
+    await logService.record({
+      tenantId: params.tenantId,
+      instanceId: worker.id,
+      category: 'multi_chip',
+      severity: failed > 0 ? 'warn' : 'action',
+      title: `Auto-Sustentação Multi-Chip: "${worker.name}" sincronizado em ${candidateGroups.length} grupo(s)`,
+      actionTaken: 'multi_chip_auto_promote',
+      details: { primaryChip: primary.name, workerChip: worker.name, invited, promoted, failed, results },
+    });
+
+    return { total: candidateGroups.length, invited, promoted, failed, results };
+  }
+
+  public async sendRecentGroupHistoryToMember(params: {
+    tenantId: string;
+    instanceId: string;
+    groupJid: string;
+    targetJid: string;
+    memberName?: string;
+    limit?: number;
+  }): Promise<number> {
+    const group = await getGroupRecord(params.tenantId, params.groupJid);
+    const conn = this.resolveSocketForGroup(params.tenantId, params.groupJid, params.instanceId);
+    if (!conn || !group) return 0;
+
+    const count = Math.max(3, Math.min(30, params.limit || group.config.historyMessagesCount || 12));
+    const rows = await query<any>(
+      `SELECT sender_name, message_text, created_at
+       FROM group_recent_messages
+       WHERE tenant_id = ? AND group_jid = ?
+       ORDER BY created_at DESC LIMIT ?`,
+      [params.tenantId, params.groupJid, count]
+    );
+    if (!rows.length) return 0;
+
+    const ordered = rows.reverse();
+    const lines = ordered.map((r) => {
+      const d = new Date(r.created_at);
+      const hh = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      return `[${hh}] *${r.sender_name || 'Membro'}:* ${String(r.message_text || '').slice(0, 180)}`;
+    });
+
+    const msgText =
+      `[HISTORICO] *Resumo das Últimas Conversas — ${group.name}*\n` +
+      `Olá ${params.memberName || 'Membro'}, para você já chegar por dentro do que o pessoal estava falando antes da sua entrada:\n\n` +
+      lines.join('\n\n');
+
+    await sendQueue.sendHumanizedText(conn.instanceId, conn.sock, params.targetJid, msgText, {
+      simulateTyping: true,
+    });
+
+    await logService.record({
+      tenantId: params.tenantId,
+      instanceId: conn.instanceId,
+      category: 'presentation',
+      severity: 'info',
+      groupJid: params.groupJid,
+      groupName: group.name,
+      targetJid: params.targetJid,
+      targetName: params.memberName || params.targetJid,
+      title: `Histórico de ${ordered.length} mensagens enviado automaticamente para ${params.memberName || params.targetJid}`,
+      actionTaken: 'auto_history_sent',
+    });
+
+    return ordered.length;
+  }
+
+  private async handleJoinRequest(rt: InstanceRuntime, reqUpdate: any): Promise<void> {
+    try {
+      const groupJid = reqUpdate?.id;
+      const rawParticipant = reqUpdate?.participant;
+      const participantJid =
+        typeof rawParticipant === 'string'
+          ? rawParticipant
+          : rawParticipant?.id || rawParticipant?.jid;
+      const action = reqUpdate?.action; // 'created' | 'revoked' | 'rejected'
+      if (!groupJid || !participantJid || action !== 'created') return;
+
+      if (typeof rawParticipant === 'object' && rawParticipant?.phoneNumber) {
+        await jidResolver
+          .recordMapping({
+            tenantId: rt.tenantId,
+            lid: participantJid,
+            phoneJid: String(rawParticipant.phoneNumber),
+            phoneNumber: String(rawParticipant.phoneNumber),
+          })
+          .catch(() => {});
+      }
+
+      const group = await getGroupRecord(rt.tenantId, groupJid);
+      if (!group || !group.config.botEnabled || !group.botIsAdmin) return;
+      if (!this.isResponsibleForGroup(rt, group.assignedInstanceId)) return;
+
+      const op = await tenantService.isOperational(rt.tenantId);
+      if (!op.allowed) return;
+
+      const bl = await blacklistService.checkMember({
+        tenantId: rt.tenantId,
+        groupJid,
+        communityId: group.communityId,
+        memberJid: participantJid,
+        groupConfig: group.config,
+      });
+
+      if (bl.blocked) {
+        await (rt.sock as any).groupRequestParticipantsUpdate(groupJid, [participantJid], 'reject').catch(() => {});
+        await logService.record({
+          tenantId: rt.tenantId,
+          instanceId: rt.id,
+          category: 'blacklist',
+          severity: 'action',
+          groupJid,
+          groupName: group.name,
+          targetJid: participantJid,
+          title: `Solicitação de entrada rejeitada automaticamente (${bl.entryType})`,
+          actionTaken: 'join_request_rejected_bl',
+          details: { reason: bl.reason, resolvedPhone: bl.resolvedPhone },
+        });
+        return;
+      }
+
+      webhookDispatcher
+        .dispatch(rt.tenantId, 'member.join_request', {
+          groupJid,
+          groupName: group.name,
+          participantJid,
+        })
+        .catch(() => {});
+
+      workflowEngine
+        .triggerEvent(rt.tenantId, 'trigger.join_request', {
+          instanceId: rt.id,
+          groupJid,
+          groupName: group.name,
+          senderJid: participantJid,
+          senderName: cleanJidDigits(participantJid),
+        })
+        .catch(() => {});
+
+      if (group.config.autoApproveJoinRequests) {
+        // Pausa humana natural antes de aceitar a solicitacao
+        await new Promise((r) => setTimeout(r, 1500 + Math.floor(Math.random() * 1500)));
+        await (rt.sock as any).groupRequestParticipantsUpdate(groupJid, [participantJid], 'approve');
+        await logService.record({
+          tenantId: rt.tenantId,
+          instanceId: rt.id,
+          category: 'presentation',
+          severity: 'action',
+          groupJid,
+          groupName: group.name,
+          targetJid: participantJid,
+          title: `Solicitação de entrada aprovada automaticamente pelo bot em ${group.name}`,
+          actionTaken: 'join_request_auto_approved',
+        });
+      }
+    } catch {}
+  }
+
+  private async handleParticipantsUpdate(rt: InstanceRuntime, update: any): Promise<void> {
+    const { id: groupJid, action, participants } = update;
+    if (!groupJid ||!groupJid.endsWith('@g.us') ||!Array.isArray(participants)) return;
+
+    const group = await getGroupRecord(rt.tenantId, groupJid);
+    if (!group ||!group.config.botEnabled) return;
+    if (!this.isResponsibleForGroup(rt, group.assignedInstanceId)) return;
+
+    const op = await tenantService.isOperational(rt.tenantId);
+    if (!op.allowed) return;
+
+    const tenantData = await tenantService.getById(rt.tenantId);
+    const globalAdminGroupJid = tenantData?.tenant.globalSettings.globalAdminGroupJid || null;
+
+    if (action === 'add') {
+      const raided = await moderationEngine.checkAntiRaidOnJoin({
+        tenantId: rt.tenantId,
+        instanceId: rt.id,
+        sock: rt.sock,
+        group,
+        globalAdminGroupJid,
+        addedCount: participants.length,
+      });
+      if (raided) return;
+
+      for (const rawParticipant of participants) {
+        const participantJid =
+          typeof rawParticipant === 'string'
+            ? rawParticipant
+            : rawParticipant?.id || rawParticipant?.jid;
+        if (!participantJid) continue;
+
+        if (typeof rawParticipant === 'object' && rawParticipant?.phoneNumber) {
+          await jidResolver
+            .recordMapping({
+              tenantId: rt.tenantId,
+              lid: participantJid,
+              phoneJid: String(rawParticipant.phoneNumber),
+              phoneNumber: String(rawParticipant.phoneNumber),
+            })
+            .catch(() => {});
+        }
+
+        const bl = await blacklistService.checkMember({
+          tenantId: rt.tenantId,
+          groupJid,
+          communityId: group.communityId,
+          memberJid: participantJid,
+          groupConfig: group.config,
+        });
+
+        if (bl.blocked) {
+          await moderationEngine.kickMemberSafely(rt.sock, groupJid, participantJid);
+          await logService.record({
+            tenantId: rt.tenantId,
+            instanceId: rt.id,
+            category: 'blacklist',
+            severity: 'action',
+            groupJid,
+            groupName: group.name,
+            targetJid: participantJid,
+            title: `Entrada barrada automaticamente (${bl.entryType})`,
+            actionTaken: 'join_blocked_kicked',
+            details: { reason: bl.reason, resolvedPhone: bl.resolvedPhone },
+          });
+          await notifyCommunityStaff({
+            tenantId: rt.tenantId,
+            instanceId: rt.id,
+            sock: rt.sock,
+            group,
+            globalAdminGroupJid,
+            text: `[BLOQUEADO] *Entrada Barrada pela Blacklist / DDI*\nGrupo: *${group.name}*\nNúmero: ${bl.resolvedPhone || participantJid}\nMotivo: ${bl.reason}`,
+          });
+          continue;
+        }
+
+        const resolved = await jidResolver.resolve(rt.tenantId, participantJid);
+        const mentionTag = `@${participantJid.split('@')[0].split(':')[0]}`;
+
+        // Checa se ja e veterano aprovado na mesma Comunidade
+        if (group.config.exemptVeteransFromCommunity && group.communityId) {
+          const veteranRows = await query<any>(
+            `SELECT id, member_name FROM community_members
+             WHERE tenant_id = ? AND community_id = ? AND presentation_status IN ('APPROVED', 'EXEMPT')
+               AND (member_jid = ? OR (? IS NOT NULL AND member_phone = ?))
+             LIMIT 1`,
+            [rt.tenantId, group.communityId, participantJid, resolved.phoneNumber, resolved.phoneNumber]
+          );
+
+          if (veteranRows.length > 0) {
+            await exec(
+              `INSERT INTO community_members (
+                id, tenant_id, community_id, group_jid, member_jid, member_phone, member_name,
+                presentation_status, joined_at, approved_at, approved_by
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, 'EXEMPT', NOW(), NOW(), 'Veterano da Comunidade')
+              ON DUPLICATE KEY UPDATE
+                presentation_status = 'EXEMPT',
+                approved_at = NOW(),
+                approved_by = 'Veterano da Comunidade'`,
+              [
+                uuidv4(),
+                rt.tenantId,
+                group.communityId,
+                groupJid,
+                participantJid,
+                resolved.phoneNumber,
+                veteranRows[0].member_name || resolved.pushName,
+              ]
+            );
+
+            const vetText = renderGroupTemplate(group.config.templates.welcomeVeteran, {
+              mentionTag,
+              name: veteranRows[0].member_name || resolved.pushName || 'Membro',
+              groupName: group.name,
+              communityName: group.communityName || group.name,
+            });
+            await sendQueue.sendHumanizedText(rt.id, rt.sock, groupJid, vetText, {
+              mentions: [participantJid],
+              simulateTyping: true,
+            });
+            if (group.config.autoSendHistoryOnJoin) {
+              const historyTarget = resolved.pvTargetJid || participantJid;
+              setTimeout(() => {
+                this.sendRecentGroupHistoryToMember({
+                  tenantId: rt.tenantId,
+                  instanceId: rt.id,
+                  groupJid,
+                  targetJid: historyTarget,
+                  memberName: veteranRows[0].member_name || resolved.pushName || 'Membro',
+                  limit: group.config.historyMessagesCount || 12,
+                }).catch(() => {});
+              }, 3500);
+            }
+            await logService.record({
+              tenantId: rt.tenantId,
+              instanceId: rt.id,
+              category: 'presentation',
+              severity: 'info',
+              groupJid,
+              groupName: group.name,
+              targetJid: participantJid,
+              targetName: veteranRows[0].member_name || resolved.phoneNumber,
+              title: `Veterano da comunidade "${group.communityName}" dispensado de apresentação`,
+              actionTaken: 'veteran_exempted',
+            });
+            continue;
+          }
+        }
+
+        if (group.config.presentationEnabled) {
+          const mins = Math.max(5, group.config.presentationMinutes || 120);
+          await exec(
+            `INSERT INTO community_members (
+              id, tenant_id, community_id, group_jid, member_jid, member_phone, member_name,
+              presentation_status, joined_at, deadline_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', NOW(), DATE_ADD(NOW(), INTERVAL ? MINUTE))
+            ON DUPLICATE KEY UPDATE
+              presentation_status = 'PENDING',
+              joined_at = NOW(),
+              deadline_at = DATE_ADD(NOW(), INTERVAL ? MINUTE),
+              pv_warning_sent_at = NULL,
+              midway_reminder_sent_at = NULL`,
+            [
+              uuidv4(),
+              rt.tenantId,
+              group.communityId,
+              groupJid,
+              participantJid,
+              resolved.phoneNumber,
+              resolved.pushName || cleanJidDigits(participantJid),
+              mins,
+              mins,
+            ]
+          );
+
+          const welcomeText = renderGroupTemplate(group.config.templates.welcomeNew, {
+            mentionTag,
+            name: resolved.pushName || 'Membro',
+            groupName: group.name,
+            communityName: group.communityName || group.name,
+            totalMinutes: mins,
+          });
+          await sendQueue.sendHumanizedText(rt.id, rt.sock, groupJid, welcomeText, {
+            mentions: [participantJid],
+            simulateTyping: true,
+          });
+
+          await logService.record({
+            tenantId: rt.tenantId,
+            instanceId: rt.id,
+            category: 'presentation',
+            severity: 'info',
+            groupJid,
+            groupName: group.name,
+            targetJid: participantJid,
+            targetName: resolved.pushName || resolved.phoneNumber,
+            title: `Novo membro entrou — prazo de apresentação iniciado (${mins} min)`,
+            actionTaken: 'presentation_timer_started',
+          });
+        }
+
+        if (group.config.autoSendHistoryOnJoin) {
+          const historyTarget = resolved.pvTargetJid || participantJid;
+          setTimeout(() => {
+            this.sendRecentGroupHistoryToMember({
+              tenantId: rt.tenantId,
+              instanceId: rt.id,
+              groupJid,
+              targetJid: historyTarget,
+              memberName: resolved.pushName || 'Membro',
+              limit: group.config.historyMessagesCount || 12,
+            }).catch(() => {});
+          }, 4000);
+        }
+
+        webhookDispatcher
+          .dispatch(rt.tenantId, 'member.joined', {
+            groupJid,
+            groupName: group.name,
+            participantJid,
+            phone: resolved.phoneNumber,
+            name: resolved.pushName,
+          })
+          .catch(() => {});
+
+        workflowEngine
+          .triggerEvent(rt.tenantId, 'trigger.member_join', {
+            instanceId: rt.id,
+            groupJid,
+            groupName: group.name,
+            senderJid: participantJid,
+            senderName: resolved.pushName || cleanJidDigits(participantJid),
+            senderPhone: resolved.phoneNumber,
+          })
+          .catch(() => {});
+      }
+    }
+  }
+
+  private async handleMessagesUpsert(rt: InstanceRuntime, upsert: any): Promise<void> {
+    if (upsert.type!== 'notify' ||!Array.isArray(upsert.messages)) return;
+
+    for (const msg of upsert.messages) {
+      try {
+        if (!msg?.message || msg.key?.fromMe) continue;
+        const remoteJid = msg.key?.remoteJid || '';
+        if (!remoteJid.endsWith('@g.us')) continue;
+
+        const senderJid = msg.key?.participant || msg.participant || '';
+        if (!senderJid) continue;
+        const senderName = msg.pushName || cleanJidDigits(senderJid);
+
+        await jidResolver.recordMapping({
+          tenantId: rt.tenantId,
+          lid: senderJid.includes('@lid') ? senderJid : null,
+          phoneJid: msg.key?.participantAlt?.includes('@s.whatsapp.net') ? msg.key.participantAlt : senderJid.includes('@s.whatsapp.net') ? senderJid : null,
+          pushName: msg.pushName || null,
+        });
+
+        const group = await getGroupRecord(rt.tenantId, remoteJid);
+        if (!group ||!group.config.botEnabled) continue;
+        if (!this.isResponsibleForGroup(rt, group.assignedInstanceId)) continue;
+
+        const op = await tenantService.isOperational(rt.tenantId);
+        if (!op.allowed) continue;
+
+        const tenantData = await tenantService.getById(rt.tenantId);
+        const globalAdminGroupJid = tenantData?.tenant.globalSettings.globalAdminGroupJid || null;
+
+        const text =
+          msg.message.conversation ||
+          msg.message.extendedTextMessage?.text ||
+          msg.message.imageMessage?.caption ||
+          msg.message.videoMessage?.caption ||
+          '';
+
+        const isAdmin = await isSenderGroupAdmin(rt.tenantId, rt.sock, remoteJid, senderJid);
+
+        // 0. Ranking de Engajamento & Atividade no Grupo
+        exec(
+          `INSERT INTO member_engagement (id, tenant_id, group_jid, member_jid, member_name, message_count, last_message_at, first_seen_at)
+           VALUES (?, ?, ?, ?, ?, 1, NOW(), NOW())
+           ON DUPLICATE KEY UPDATE
+             message_count = message_count + 1,
+             last_message_at = NOW(),
+             member_name = COALESCE(NULLIF(VALUES(member_name), ''), member_name)`,
+          [uuidv4(), rt.tenantId, remoteJid, senderJid, senderName]
+        ).catch(() => {});
+
+        // 1. Moderacao & Seguranca
+        const modResult = await moderationEngine.handleGroupMessage({
+          tenantId: rt.tenantId,
+          instanceId: rt.id,
+          sock: rt.sock,
+          group,
+          globalAdminGroupJid,
+          msg,
+          senderJid,
+          senderName,
+          text,
+          isAdmin,
+        });
+        if (modResult.blocked) continue;
+
+        // 2. Comandos (!fechar,!abrir,!ban, etc.)
+        const handledCmd = await commandRouter.tryHandle({
+          tenantId: rt.tenantId,
+          instanceId: rt.id,
+          sock: rt.sock,
+          group,
+          globalAdminGroupJid,
+          msg,
+          senderJid,
+          senderName,
+          text,
+          isAdmin,
+        });
+        if (handledCmd) continue;
+
+        if (!text.trim()) continue;
+
+        // 3. Registra na memoria contextual e no historico rolante do grupo (#13)
+        await recordMemoryMessage({
+          tenantId: rt.tenantId,
+          groupJid: remoteJid,
+          senderJid,
+          senderName,
+          role: 'user',
+          text,
+        });
+
+        await exec(
+          `INSERT INTO group_recent_messages (id, tenant_id, group_jid, sender_jid, sender_name, message_text, message_type)
+           VALUES (?, ?, ?, ?, ?, ?, 'text')`,
+          [uuidv4(), rt.tenantId, remoteJid, senderJid, senderName, text.slice(0, 1000)]
+        ).catch(() => {});
+
+        // Mantem buffer rolante de ate 50 mensagens recentes por grupo
+        exec(
+          `DELETE FROM group_recent_messages
+           WHERE tenant_id = ? AND group_jid = ?
+             AND id NOT IN (
+               SELECT id FROM (
+                 SELECT id FROM group_recent_messages
+                 WHERE tenant_id = ? AND group_jid = ?
+                 ORDER BY created_at DESC LIMIT 50
+               ) AS keep_rows
+             )`,
+          [rt.tenantId, remoteJid, rt.tenantId, remoteJid]
+        ).catch(() => {});
+
+        webhookDispatcher
+          .dispatch(rt.tenantId, 'message.received', {
+            groupJid: remoteJid,
+            groupName: group.name,
+            senderJid,
+            senderName,
+            text,
+          })
+          .catch(() => {});
+
+        workflowEngine
+          .triggerEvent(rt.tenantId, 'trigger.whatsapp_message', {
+            instanceId: rt.id,
+            groupJid: remoteJid,
+            groupName: group.name,
+            senderJid,
+            senderName,
+            text,
+          })
+          .catch(() => {});
+
+        // 4. Checa se usuario tem apresentacao pendente
+        const pendingRows = await query<any>(
+          `SELECT id FROM community_members
+           WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? AND presentation_status = 'PENDING'
+           LIMIT 1`,
+          [rt.tenantId, remoteJid, senderJid]
+        );
+        const isPending = pendingRows.length > 0;
+
+        if (isPending && group.config.presentationEnabled) {
+          const evalRes = await fridayEngine.evaluatePresentation({
+            tenantId: rt.tenantId,
+            criteriaPrompt: group.config.introCriteriaPrompt,
+            requireFields: group.config.requireIntroFields,
+            senderName,
+            messageText: text,
+          });
+          if (evalRes.isPresentation) {
+            await exec(
+              `UPDATE community_members
+               SET presentation_status = 'APPROVED', approved_at = NOW(), approved_by = 'IA Automática',
+                   member_name = COALESCE(?, member_name), presentation_text = ?
+               WHERE id = ?`,
+              [evalRes.extractedName || senderName, text.slice(0, 1000), pendingRows[0].id]
+            );
+            if (group.config.reactOnApproved && group.config.approvedEmoji?.trim()) {
+              await rt.sock.sendMessage(remoteJid, {
+                react: { text: group.config.approvedEmoji.trim(), key: msg.key },
+              }).catch(() => {});
+            }
+            const mentionTag = `@${senderJid.split('@')[0].split(':')[0]}`;
+            const approvedMsg = renderGroupTemplate(group.config.templates.presentationApproved, {
+              mentionTag,
+              name: evalRes.extractedName || senderName,
+              groupName: group.name,
+              communityName: group.communityName || group.name,
+            });
+            if (approvedMsg.trim()) {
+              await sendQueue.sendHumanizedText(rt.id, rt.sock, remoteJid, approvedMsg, {
+                mentions: [senderJid],
+                quoted: msg,
+                readKey: msg.key,
+                simulateTyping: true,
+              });
+            }
+            webhookDispatcher
+              .dispatch(rt.tenantId, 'presentation.approved', {
+                groupJid: remoteJid,
+                groupName: group.name,
+                senderJid,
+                senderName: evalRes.extractedName || senderName,
+              })
+              .catch(() => {});
+            await logService.record({
+              tenantId: rt.tenantId,
+              instanceId: rt.id,
+              category: 'presentation',
+              severity: 'action',
+              groupJid: remoteJid,
+              groupName: group.name,
+              targetJid: senderJid,
+              targetName: evalRes.extractedName || senderName,
+              title: `Apresentação aprovada pela IA: ${evalRes.extractedName || senderName}`,
+              actionTaken: 'presentation_approved_ai',
+              details: { reason: evalRes.reason, text },
+            });
+            continue;
+          }
+        }
+
+        // 5. Acionamento da IA Conversacional Humanizada (Gege)
+        if (!group.config.aiEnabled) continue;
+
+        const ctxInfo = msg.message.extendedTextMessage?.contextInfo;
+        const mentionedJids: string[] = ctxInfo?.mentionedJid || [];
+        const botPhoneDigits = rt.userPhone || '';
+        const botLidRaw = rt.userLid ? rt.userLid.split(':')[0] : '';
+
+        const isMentioned = mentionedJids.some((m) => {
+          const d = cleanJidDigits(m);
+          return (botPhoneDigits && d === botPhoneDigits) || (botLidRaw && m.split(':')[0] === botLidRaw);
+        });
+        const isReplyingBot = Boolean(
+          ctxInfo?.participant &&
+            ((botPhoneDigits && cleanJidDigits(ctxInfo.participant) === botPhoneDigits) ||
+              (botLidRaw && ctxInfo.participant.split(':')[0] === botLidRaw))
+        );
+
+        let shouldTriggerAi = false;
+        if (group.config.aiTriggerMode === 'mention_or_reply') {
+          shouldTriggerAi = isMentioned || isReplyingBot;
+        } else if (group.config.aiTriggerMode === 'keywords') {
+          const lower = text.toLowerCase();
+          shouldTriggerAi =
+            isMentioned ||
+            isReplyingBot ||
+            (group.config.aiKeywords || []).some((kw) => kw.trim() && lower.includes(kw.toLowerCase().trim()));
+        } else if (group.config.aiTriggerMode === 'active_debate') {
+          shouldTriggerAi = isMentioned || isReplyingBot || text.includes('?') || text.length >= 25;
+        }
+
+        if (!shouldTriggerAi) continue;
+
+        const cdKey = `${rt.tenantId}:${remoteJid}`;
+        const lastAiAt = this.aiCooldownMap.get(cdKey) || 0;
+        const cdMs = (group.config.aiCooldownSeconds || 4) * 1000;
+        if (!isMentioned &&!isReplyingBot && Date.now() - lastAiAt < cdMs) continue;
+        this.aiCooldownMap.set(cdKey, Date.now());
+
+        const aiResult = await fridayEngine.processConversation({
+          tenantId: rt.tenantId,
+          instanceId: rt.id,
+          group,
+          groupJid: remoteJid,
+          senderJid,
+          senderName,
+          messageText: text,
+          isPendingPresentation: isPending,
+        });
+
+        if (aiResult.approvedPresentation && isPending) {
+          await exec(
+            `UPDATE community_members SET presentation_status = 'APPROVED', approved_at = NOW(), approved_by = ?, presentation_text = ? WHERE id = ?`,
+            [tenantData?.tenant.aiName || 'Gege', text.slice(0, 1000), pendingRows[0].id]
+          );
+        }
+
+        if (aiResult.shouldMentionAdmins) {
+          const adminJids = await getGroupAdminJids(rt.sock, remoteJid);
+          const mentionLabels = adminJids.map((j) => `@${j.split('@')[0].split(':')[0]}`).join(' ');
+          const finalReply = `${aiResult.replyText}\n\n[CHAMADO] *Chamando a administração:* ${mentionLabels}`;
+
+          await sendQueue.sendHumanizedText(rt.id, rt.sock, remoteJid, finalReply, {
+            quoted: msg,
+            readKey: msg.key,
+            mentions: adminJids,
+            simulateTyping: tenantData?.tenant.aiTypingSimulation ?? true,
+            splitLongMessages: false,
+          });
+
+          await notifyCommunityStaff({
+            tenantId: rt.tenantId,
+            instanceId: rt.id,
+            sock: rt.sock,
+            group,
+            globalAdminGroupJid,
+            text: `[AVISO] *ALERTA DA IA PARA ADMINISTRAÇÃO*\n\nComunidade: *${group.communityName || 'Geral'}*\nGrupo: *${group.name}*\nMembro: ${senderName}\nMotivo: ${aiResult.adminAlertReason}\nResumo: ${aiResult.adminAlertSummary}`,
+          });
+        } else if (aiResult.replyText) {
+          await sendQueue.sendHumanizedText(rt.id, rt.sock, remoteJid, aiResult.replyText, {
+            quoted: msg,
+            readKey: msg.key,
+            simulateTyping: tenantData?.tenant.aiTypingSimulation ?? true,
+            splitLongMessages: tenantData?.tenant.aiSplitMessages ?? true,
+          });
+        }
+      } catch (err: any) {
+        console.error('[WhatsAppSessionManager] Erro ao processar mensagem:', err?.message || err);
+      }
+    }
+  }
+}
+
+export const sessionManager = new WhatsAppSessionManager();
