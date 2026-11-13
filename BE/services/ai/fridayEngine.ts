@@ -76,22 +76,22 @@ class FridayEngine {
   private readonly modelCooldownUntil = new Map<string, number>();
 
   private createClient(apiKey: string): GoogleGenAI {
-    return new GoogleGenAI({ apiKey, httpOptions: { timeout: 10000 } });
+    return new GoogleGenAI({ apiKey, httpOptions: { timeout: 14000 } });
   }
 
   private getModelName(): string {
     const configured = (process.env.GEMINI_MODEL || '').trim();
-    return configured || 'gemini-3-flash-preview';
+    return configured || 'gemini-2.5-flash';
   }
 
-  private getModelCandidates(): string[] {
+  public getModelCandidates(): string[] {
     const primary = this.getModelName();
     const all = Array.from(
       new Set([
         primary,
-        'gemini-3.8-flash',
+        'gemini-2.5-flash',
         'gemini-3-flash-preview',
-        'gemini-3.5-flash-lite',
+        'gemini-2.5-flash-lite',
       ])
     );
     const now = Date.now();
@@ -153,17 +153,21 @@ class FridayEngine {
             contents: params.contents,
             config: params.config,
           }),
-          11000
+          15000
         );
       } catch (err) {
         lastError = err;
+        const errMsg = String((err as any)?.message || err || '');
+        console.error(`[FridayEngine] Falha no modelo ${model}:`, errMsg);
         const status = this.isRetryableModelError(err);
-        if (!status.retryable) {
+        const isModelUnsupportedOrMissing =
+          /404|not found|not supported|deprecated|does not exist|unknown model|invalid argument/i.test(errMsg) &&
+          !/api.?key|permission_denied|unauthenticated/i.test(errMsg);
+        if (!status.retryable && !isModelUnsupportedOrMissing) {
           throw err;
         }
-        if (status.cooldownMs > 0) {
-          this.modelCooldownUntil.set(model, Date.now() + status.cooldownMs);
-        }
+        const cooldownMs = status.cooldownMs > 0 ? status.cooldownMs : isModelUnsupportedOrMissing ? 300_000 : 30_000;
+        this.modelCooldownUntil.set(model, Date.now() + cooldownMs);
       }
     }
 

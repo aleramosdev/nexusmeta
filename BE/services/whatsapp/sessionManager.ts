@@ -425,7 +425,9 @@ class WhatsAppSessionManager {
 
           if (sock.user) {
             rt.userPhone = cleanJidDigits(sock.user.id);
-            rt.userLid = sock.user.lid ? sock.user.lid.split(':')[0] : null;
+            const rawLid = sock.user.lid || sock.authState?.creds?.me?.lid || null;
+            const lidDigits = cleanJidDigits(rawLid);
+            rt.userLid = lidDigits ? `${lidDigits}@lid` : null;
             rt.userName = sock.user.name || rt.name;
           }
 
@@ -565,8 +567,8 @@ class WhatsAppSessionManager {
 
     const groupsObj = await rt.sock.groupFetchAllParticipating();
     const groups = (Object.values(groupsObj || {}) as any[]).filter((g) => g?.id && g.id.endsWith('@g.us'));
-    const myPhone = rt.userPhone || cleanJidDigits(rt.sock.user?.id);
-    const myLid = rt.userLid || (rt.sock.user?.lid ? rt.sock.user.lid.split(':')[0] : '');
+    const myPhone = rt.userPhone || cleanJidDigits(rt.sock.user?.id || rt.sock.authState?.creds?.me?.id);
+    const myLid = cleanJidDigits(rt.userLid || rt.sock.user?.lid || rt.sock.authState?.creds?.me?.lid);
 
     // 1. Mapeia e cria/atualiza automaticamente Comunidades reais do WhatsApp
     const parentCommunityMap = new Map<string, string>(); // wa_parent_jid -> communities.id
@@ -645,10 +647,29 @@ class WhatsAppSessionManager {
         }
         const isMe =
           (myPhone && (pDigits === myPhone || pPhone === myPhone)) ||
-          (myLid && p.id && p.id.split(':')[0] === myLid.split(':')[0]);
-        if (isMe && (pRole === 'admin' || pRole === 'superadmin')) {
-          botIsAdmin = true;
-          botRole = pRole === 'superadmin' ? 'OWNER' : 'ADMIN';
+          (myLid && pDigits === myLid);
+        if (isMe) {
+          if (!rt.userLid && p.id?.includes('@lid')) {
+            const lidDigits = cleanJidDigits(p.id);
+            if (lidDigits) {
+              rt.userLid = `${lidDigits}@lid`;
+              exec(`UPDATE whatsapp_instances SET lid = ? WHERE id = ?`, [rt.userLid, rt.id]).catch(() => {});
+            }
+          }
+          if (myPhone && p.id?.includes('@lid')) {
+            jidResolver
+              .recordMapping({
+                tenantId: rt.tenantId,
+                lid: p.id,
+                phoneJid: `${myPhone}@s.whatsapp.net`,
+                pushName: rt.userName || null,
+              })
+              .catch(() => {});
+          }
+          if (pRole === 'admin' || pRole === 'superadmin') {
+            botIsAdmin = true;
+            botRole = pRole === 'superadmin' ? 'OWNER' : 'ADMIN';
+          }
         }
       }
       if (botIsAdmin) adminGroups++;
@@ -765,6 +786,7 @@ class WhatsAppSessionManager {
     }
 
     const workerPhone = worker.userPhone || cleanJidDigits(worker.sock.user?.id);
+    const workerLidDigits = cleanJidDigits(worker.userLid || worker.sock.user?.lid || worker.sock.authState?.creds?.me?.lid);
     if (!workerPhone) {
       throw new Error('Não foi possível identificar o número do chip secundário.');
     }
@@ -772,7 +794,7 @@ class WhatsAppSessionManager {
 
     const primaryGroupsObj = await primary.sock.groupFetchAllParticipating();
     const primaryPhone = primary.userPhone || cleanJidDigits(primary.sock.user?.id);
-    const primaryLid = primary.userLid || '';
+    const primaryLidDigits = cleanJidDigits(primary.userLid || primary.sock.user?.lid || primary.sock.authState?.creds?.me?.lid);
 
     const candidateGroups = Object.values(primaryGroupsObj || {}).filter((g: any) => {
       if (!g?.id ||!g.id.endsWith('@g.us')) return false;
@@ -781,9 +803,8 @@ class WhatsAppSessionManager {
       }
       return (g.participants || []).some((p: any) => {
         const isPrimary =
-          cleanJidDigits(p.id) === primaryPhone ||
-          (p.phoneNumber && String(p.phoneNumber).replace(/\D/g, '') === primaryPhone) ||
-          (primaryLid && p.id?.split(':')[0] === primaryLid.split(':')[0]);
+          (primaryPhone && (cleanJidDigits(p.id) === primaryPhone || (p.phoneNumber && cleanJidDigits(p.phoneNumber) === primaryPhone))) ||
+          (primaryLidDigits && cleanJidDigits(p.id) === primaryLidDigits);
         return isPrimary && (p.admin === 'admin' || p.admin === 'superadmin');
       });
     }) as any[];
@@ -801,8 +822,8 @@ class WhatsAppSessionManager {
       try {
         const existingParticipant = (g.participants || []).find((p: any) => {
           const pDig = cleanJidDigits(p.id);
-          const pPh = p.phoneNumber ? String(p.phoneNumber).replace(/\D/g, '') : '';
-          return pDig === workerPhone || pPh === workerPhone || (worker.userLid && p.id?.split(':')[0] === worker.userLid.split(':')[0]);
+          const pPh = p.phoneNumber ? cleanJidDigits(p.phoneNumber) : '';
+          return pDig === workerPhone || pPh === workerPhone || (workerLidDigits && pDig === workerLidDigits);
         });
 
         let targetParticipantId = existingParticipant?.id || workerJid;
@@ -1264,8 +1285,8 @@ class WhatsAppSessionManager {
     }
   }
 
-  private async handleMessagesUpsert(rt: InstanceRuntime, upsert: any): Promise<void> {
-    if (upsert.type!== 'notify' ||!Array.isArray(upsert.messages)) return;
+  public async handleMessagesUpsert(rt: InstanceRuntime, upsert: any): Promise<void> {
+    if (upsert.type !== 'notify' || !Array.isArray(upsert.messages)) return;
 
     for (const msg of upsert.messages) {
       try {
@@ -1277,29 +1298,45 @@ class WhatsAppSessionManager {
         if (!senderJid) continue;
         const senderName = msg.pushName || cleanJidDigits(senderJid);
 
+        const phoneCandidate = msg.key?.participantAlt || msg.key?.participantPn || senderJid;
         await jidResolver.recordMapping({
           tenantId: rt.tenantId,
           lid: senderJid.includes('@lid') ? senderJid : null,
-          phoneJid: msg.key?.participantAlt?.includes('@s.whatsapp.net') ? msg.key.participantAlt : senderJid.includes('@s.whatsapp.net') ? senderJid : null,
+          phoneJid: phoneCandidate?.includes('@s.whatsapp.net') ? phoneCandidate : null,
           pushName: msg.pushName || null,
         });
 
+        const { content: unwrappedContent, text, contextInfo, mentionedJids } = extractBaileysMessageContent(msg.message);
+        const normalizedMsg = unwrappedContent && unwrappedContent !== msg.message ? { ...msg, message: unwrappedContent } : msg;
+
         const group = await getGroupRecord(rt.tenantId, remoteJid);
-        if (!group ||!group.config.botEnabled) continue;
-        if (!this.isResponsibleForGroup(rt, group.assignedInstanceId)) continue;
+        if (!group || !group.config.botEnabled) {
+          if (mentionedJids.length > 0) {
+            console.log(
+              `[WhatsAppSessionManager] Menção ignorada em ${remoteJid}: ${!group ? 'grupo não sincronizado' : 'botEnabled=false'}`
+            );
+          }
+          continue;
+        }
+        if (!this.isResponsibleForGroup(rt, group.assignedInstanceId)) {
+          if (mentionedJids.length > 0) {
+            console.log(
+              `[WhatsAppSessionManager] Menção em "${group.name}" (${remoteJid}) ignorada pela instância ${rt.id}: assigned=${group.assignedInstanceId || 'PRIMARY'}`
+            );
+          }
+          continue;
+        }
 
         const op = await tenantService.isOperational(rt.tenantId);
-        if (!op.allowed) continue;
+        if (!op.allowed) {
+          if (mentionedJids.length > 0) {
+            console.warn(`[WhatsAppSessionManager] Menção ignorada em "${group.name}" (${remoteJid}): ${op.reason}`);
+          }
+          continue;
+        }
 
         const tenantData = await tenantService.getById(rt.tenantId);
         const globalAdminGroupJid = tenantData?.tenant.globalSettings.globalAdminGroupJid || null;
-
-        const text =
-          msg.message.conversation ||
-          msg.message.extendedTextMessage?.text ||
-          msg.message.imageMessage?.caption ||
-          msg.message.videoMessage?.caption ||
-          '';
 
         const isAdmin = await isSenderGroupAdmin(rt.tenantId, rt.sock, remoteJid, senderJid);
 
@@ -1321,7 +1358,7 @@ class WhatsAppSessionManager {
           sock: rt.sock,
           group,
           globalAdminGroupJid,
-          msg,
+          msg: normalizedMsg,
           senderJid,
           senderName,
           text,
@@ -1336,7 +1373,7 @@ class WhatsAppSessionManager {
           sock: rt.sock,
           group,
           globalAdminGroupJid,
-          msg,
+          msg: normalizedMsg,
           senderJid,
           senderName,
           text,
@@ -1468,22 +1505,55 @@ class WhatsAppSessionManager {
         }
 
         // 5. Acionamento da IA Conversacional Humanizada (Gege)
-        if (!group.config.aiEnabled) continue;
+        let effectiveBotLid = rt.userLid || rt.sock?.user?.lid || rt.sock?.authState?.creds?.me?.lid || null;
+        const effectiveBotPhone = rt.userPhone || cleanJidDigits(rt.sock?.user?.id || rt.sock?.authState?.creds?.me?.id);
 
-        const ctxInfo = msg.message.extendedTextMessage?.contextInfo;
-        const mentionedJids: string[] = ctxInfo?.mentionedJid || [];
-        const botPhoneDigits = rt.userPhone || '';
-        const botLidRaw = rt.userLid ? rt.userLid.split(':')[0] : '';
+        if (
+          !cleanJidDigits(effectiveBotLid) &&
+          effectiveBotPhone &&
+          (mentionedJids.some((m) => m.includes('@lid')) || contextInfo?.participant?.includes('@lid'))
+        ) {
+          try {
+            const meta = await rt.sock?.groupMetadata?.(remoteJid);
+            const meParticipant = (meta?.participants || []).find(
+              (p: any) =>
+                cleanJidDigits(p.phoneNumber) === effectiveBotPhone ||
+                cleanJidDigits(p.id) === effectiveBotPhone
+            );
+            if (meParticipant?.id?.includes('@lid')) {
+              effectiveBotLid = `${cleanJidDigits(meParticipant.id)}@lid`;
+              rt.userLid = effectiveBotLid;
+              exec(`UPDATE whatsapp_instances SET lid = ? WHERE id = ?`, [effectiveBotLid, rt.id]).catch(() => {});
+              jidResolver
+                .recordMapping({
+                  tenantId: rt.tenantId,
+                  lid: meParticipant.id,
+                  phoneJid: `${effectiveBotPhone}@s.whatsapp.net`,
+                  pushName: rt.userName || null,
+                })
+                .catch(() => {});
+            }
+          } catch {}
+        }
 
-        const isMentioned = mentionedJids.some((m) => {
-          const d = cleanJidDigits(m);
-          return (botPhoneDigits && d === botPhoneDigits) || (botLidRaw && m.split(':')[0] === botLidRaw);
+        const { isMentioned, isReplyingBot } = await detectBotMentionOrReply({
+          tenantId: rt.tenantId,
+          text,
+          contextInfo,
+          mentionedJids,
+          botPhone: effectiveBotPhone,
+          botLid: effectiveBotLid,
+          aiName: tenantData?.tenant.aiName,
         });
-        const isReplyingBot = Boolean(
-          ctxInfo?.participant &&
-            ((botPhoneDigits && cleanJidDigits(ctxInfo.participant) === botPhoneDigits) ||
-              (botLidRaw && ctxInfo.participant.split(':')[0] === botLidRaw))
-        );
+
+        if (!group.config.aiEnabled) {
+          if (isMentioned || isReplyingBot) {
+            console.log(
+              `[WhatsAppSessionManager] Bot marcado/respondido em "${group.name}" (${remoteJid}), mas aiEnabled=false.`
+            );
+          }
+          continue;
+        }
 
         let shouldTriggerAi = false;
         if (group.config.aiTriggerMode === 'mention_or_reply') {
@@ -1503,8 +1573,12 @@ class WhatsAppSessionManager {
         const cdKey = `${rt.tenantId}:${remoteJid}`;
         const lastAiAt = this.aiCooldownMap.get(cdKey) || 0;
         const cdMs = (group.config.aiCooldownSeconds || 4) * 1000;
-        if (!isMentioned &&!isReplyingBot && Date.now() - lastAiAt < cdMs) continue;
+        if (!isMentioned && !isReplyingBot && Date.now() - lastAiAt < cdMs) continue;
         this.aiCooldownMap.set(cdKey, Date.now());
+
+        console.log(
+          `[WhatsAppSessionManager] Acionando IA "${tenantData?.tenant.aiName || 'Gege'}" em "${group.name}" (${remoteJid}) | mention=${isMentioned} reply=${isReplyingBot} mode=${group.config.aiTriggerMode}`
+        );
 
         const aiResult = await fridayEngine.processConversation({
           tenantId: rt.tenantId,
@@ -1552,12 +1626,150 @@ class WhatsAppSessionManager {
             simulateTyping: tenantData?.tenant.aiTypingSimulation ?? true,
             splitLongMessages: tenantData?.tenant.aiSplitMessages ?? true,
           });
+        } else {
+          const keyDiag = await tenantService.resolveGeminiKey(rt.tenantId).catch(() => null);
+          console.warn(
+            `[WhatsAppSessionManager] IA acionada em "${group.name}" (${remoteJid}), mas replyText veio vazio.${keyDiag?.error ? ` Motivo: ${keyDiag.error}` : ''}`
+          );
         }
       } catch (err: any) {
         console.error('[WhatsAppSessionManager] Erro ao processar mensagem:', err?.message || err);
       }
     }
   }
+}
+
+const MESSAGE_WRAPPER_KEYS = [
+  'ephemeralMessage',
+  'viewOnceMessage',
+  'viewOnceMessageV2',
+  'viewOnceMessageV2Extension',
+  'documentWithCaptionMessage',
+  'editedMessage',
+  'deviceSentMessage',
+  'groupMentionedMessage',
+  'botInvokeMessage',
+] as const;
+
+export function unwrapBaileysMessageContent(message: any): any {
+  let current = message;
+  for (let depth = 0; depth < 8 && current && typeof current === 'object'; depth++) {
+    if (current.protocolMessage?.editedMessage) {
+      current = current.protocolMessage.editedMessage;
+      continue;
+    }
+    let unwrapped: any = null;
+    for (const key of MESSAGE_WRAPPER_KEYS) {
+      if (current[key]?.message) {
+        unwrapped = current[key].message;
+        break;
+      }
+    }
+    if (!unwrapped) break;
+    current = unwrapped;
+  }
+  return current;
+}
+
+export function extractBaileysMessageContent(rawMessage: any): {
+  content: any;
+  text: string;
+  contextInfo: any;
+  mentionedJids: string[];
+} {
+  const content = unwrapBaileysMessageContent(rawMessage);
+  if (!content || typeof content !== 'object') {
+    return { content: rawMessage, text: '', contextInfo: null, mentionedJids: [] };
+  }
+
+  const text =
+    content.conversation ||
+    content.extendedTextMessage?.text ||
+    content.imageMessage?.caption ||
+    content.videoMessage?.caption ||
+    content.documentMessage?.caption ||
+    content.buttonsResponseMessage?.selectedDisplayText ||
+    content.listResponseMessage?.title ||
+    content.templateButtonReplyMessage?.selectedDisplayText ||
+    '';
+
+  const contextInfo =
+    content.extendedTextMessage?.contextInfo ||
+    content.imageMessage?.contextInfo ||
+    content.videoMessage?.contextInfo ||
+    content.documentMessage?.contextInfo ||
+    content.audioMessage?.contextInfo ||
+    content.stickerMessage?.contextInfo ||
+    content.buttonsResponseMessage?.contextInfo ||
+    content.listResponseMessage?.contextInfo ||
+    content.templateButtonReplyMessage?.contextInfo ||
+    rawMessage?.extendedTextMessage?.contextInfo ||
+    null;
+
+  const mentionedJids: string[] = Array.isArray(contextInfo?.mentionedJid)
+    ? contextInfo.mentionedJid.filter(Boolean)
+    : [];
+
+  return { content, text: String(text || ''), contextInfo, mentionedJids };
+}
+
+export async function detectBotMentionOrReply(params: {
+  tenantId: string;
+  text: string;
+  contextInfo: any;
+  mentionedJids: string[];
+  botPhone?: string | null;
+  botLid?: string | null;
+  aiName?: string | null;
+}): Promise<{ isMentioned: boolean; isReplyingBot: boolean }> {
+  const botPhoneDigits = cleanJidDigits(params.botPhone);
+  const botLidDigits = cleanJidDigits(params.botLid);
+
+  const matchesBotJid = async (jid?: string | null): Promise<boolean> => {
+    if (!jid) return false;
+    const digits = cleanJidDigits(jid);
+    if (!digits) return false;
+    if (botPhoneDigits && digits === botPhoneDigits) return true;
+    if (botLidDigits && digits === botLidDigits) return true;
+    try {
+      const resolved = await jidResolver.resolve(params.tenantId, jid);
+      const resolvedPhone = cleanJidDigits(resolved.phoneNumber || resolved.phoneJid);
+      const resolvedLid = cleanJidDigits(resolved.lid);
+      if (botPhoneDigits && resolvedPhone === botPhoneDigits) return true;
+      if (botLidDigits && resolvedLid === botLidDigits) return true;
+    } catch {}
+    return false;
+  };
+
+  let isMentioned = false;
+  for (const m of params.mentionedJids) {
+    if (await matchesBotJid(m)) {
+      isMentioned = true;
+      break;
+    }
+  }
+
+  if (!isMentioned && params.text) {
+    const lower = params.text.toLowerCase();
+    if (botPhoneDigits && lower.includes(`@${botPhoneDigits}`)) {
+      isMentioned = true;
+    } else if (botLidDigits && lower.includes(`@${botLidDigits}`)) {
+      isMentioned = true;
+    } else if (params.aiName && params.aiName.trim().length >= 2) {
+      const escaped = params.aiName.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const nameMentionRegex = new RegExp(`(?:^|\\s)@${escaped}(?:\\b|\\s|$|,|!|\\?|:)`, 'i');
+      if (nameMentionRegex.test(params.text)) {
+        isMentioned = true;
+      }
+    }
+  }
+
+  let isReplyingBot = false;
+  if (params.contextInfo?.participant) {
+    isReplyingBot = await matchesBotJid(params.contextInfo.participant);
+  }
+
+  return { isMentioned, isReplyingBot };
 }
 
 export const sessionManager = new WhatsAppSessionManager();

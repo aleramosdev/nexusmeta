@@ -241,7 +241,11 @@ import { moderationEngine } from '../BE/services/whatsapp/moderationEngine.js';
 import { blacklistService } from '../BE/services/whatsapp/blacklistService.js';
 import { commandRouter } from '../BE/services/whatsapp/commandRouter.js';
 import { commandService } from '../BE/services/whatsapp/commandService.js';
-import { sessionManager } from '../BE/services/whatsapp/sessionManager.js';
+import {
+  detectBotMentionOrReply,
+  extractBaileysMessageContent,
+  sessionManager,
+} from '../BE/services/whatsapp/sessionManager.js';
 import { fridayEngine } from '../BE/services/ai/fridayEngine.js';
 import { universalHashService } from '../BE/services/security/universalHashService.js';
 import { paymentService } from '../BE/services/billing/paymentService.js';
@@ -1225,5 +1229,167 @@ describe('Simulacao Completa do Bot WhatsApp (Ataques, N8N/Mod, DDI, NSFW, QR, I
     });
     expect(blCmd).toBe(true);
     expect(dbState.tenantBlacklist.some((b) => b.phone_or_ddi === '5511988887777')).toBe(true);
+  });
+
+  it('Cenario J — IA responde ao ser marcada via @lid (:device) em ephemeralMessage, em quote-reply e usa modelos Gemini validos', async () => {
+    const { sock, sentMessages } = createMockSock();
+    (sock.user as any) = {
+      id: '5521991155923:12@s.whatsapp.net',
+      lid: '171859576418349:42@lid',
+      name: 'Bot NexusWA',
+    };
+
+    const group = buildTestGroup({
+      configOverrides: {
+        aiEnabled: true,
+        aiTriggerMode: 'mention_or_reply',
+        presentationEnabled: false,
+      },
+    });
+    dbState.groups.set(`${TENANT_A}:${group.groupJid}`, {
+      id: group.id,
+      tenant_id: TENANT_A,
+      group_jid: group.groupJid,
+      community_id: group.communityId,
+      community_name: group.communityName,
+      admin_group_jid_override: group.adminGroupJid,
+      name: group.name,
+      description: group.description,
+      participants_count: 15,
+      assigned_instance_id: 'inst-1',
+      bot_is_admin: 1,
+      config_json: JSON.stringify(group.config),
+    });
+
+    const rt: any = {
+      id: 'inst-1',
+      tenantId: TENANT_A,
+      name: 'Chip Principal',
+      role: 'PRIMARY',
+      failoverPriority: 1,
+      status: 'connected',
+      sock,
+      qrCodeDataUrl: null,
+      pairingCode: null,
+      userPhone: '5521991155923',
+      userLid: '171859576418349:42@lid',
+      userName: 'Bot NexusWA',
+      reconnectAttempts: 0,
+      isInitializing: false,
+      error: null,
+    };
+    (sessionManager as any).instances.set('inst-1', rt);
+
+    const processSpy = vi.spyOn(fridayEngine, 'processConversation').mockResolvedValue({
+      replyText: 'Oi! Recebi sua marcação no grupo e estou aqui para ajudar.',
+      shouldMentionAdmins: false,
+      adminAlertReason: '',
+      adminAlertSummary: '',
+      approvedPresentation: false,
+      extractedName: null,
+      modelUsed: 'gemini-2.5-flash',
+    });
+
+    // 1. Mensagem temporária (ephemeralMessage) marcando o bot pelo @lid sem :device
+    await sessionManager.handleMessagesUpsert(rt, {
+      type: 'notify',
+      messages: [
+        {
+          key: {
+            id: 'msg-lid-eph-1',
+            remoteJid: group.groupJid,
+            participant: '998877665544332@lid',
+            participantAlt: '5511977776666@s.whatsapp.net',
+            fromMe: false,
+          },
+          pushName: 'Usuario Outro WA',
+          message: {
+            ephemeralMessage: {
+              message: {
+                extendedTextMessage: {
+                  text: '@171859576418349 tudo bem? Consegue me responder?',
+                  contextInfo: {
+                    mentionedJid: ['171859576418349@lid'],
+                  },
+                },
+              },
+            },
+          },
+        },
+      ],
+    });
+
+    expect(processSpy).toHaveBeenCalledTimes(1);
+    expect(processSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        groupJid: group.groupJid,
+        messageText: '@171859576418349 tudo bem? Consegue me responder?',
+      })
+    );
+    expect(
+      sentMessages.some(
+        (m) => m.jid === group.groupJid && m.text.includes('Recebi sua marcação no grupo')
+      )
+    ).toBe(true);
+
+    // 2. Mensagem respondendo (quote-reply) ao bot quando rt.userLid legado veio sem sufixo @lid
+    rt.userLid = '171859576418349';
+    await sessionManager.handleMessagesUpsert(rt, {
+      type: 'notify',
+      messages: [
+        {
+          key: {
+            id: 'msg-reply-bot-2',
+            remoteJid: group.groupJid,
+            participant: '5511977776666@s.whatsapp.net',
+            fromMe: false,
+          },
+          pushName: 'Usuario Outro WA',
+          message: {
+            extendedTextMessage: {
+              text: 'E como faço para continuar?',
+              contextInfo: {
+                stanzaId: 'msg-bot-prev-1',
+                participant: '171859576418349@lid',
+              },
+            },
+          },
+        },
+      ],
+    });
+
+    expect(processSpy).toHaveBeenCalledTimes(2);
+
+    // 3. Helper de extração + detecção por @nomeDaIA sem mentionJid explícito
+    const extracted = extractBaileysMessageContent({
+      viewOnceMessageV2: {
+        message: {
+          ephemeralMessage: {
+            message: {
+              conversation: 'Ei @NexusAI, me tira uma dúvida?',
+            },
+          },
+        },
+      },
+    });
+    expect(extracted.text).toBe('Ei @NexusAI, me tira uma dúvida?');
+    const nameMatch = await detectBotMentionOrReply({
+      tenantId: TENANT_A,
+      text: extracted.text,
+      contextInfo: extracted.contextInfo,
+      mentionedJids: extracted.mentionedJids,
+      botPhone: '5521991155923',
+      botLid: '171859576418349@lid',
+      aiName: 'NexusAI',
+    });
+    expect(nameMatch.isMentioned).toBe(true);
+
+    // 4. Valida lista oficial de modelos Gemini (sem IDs inexistentes 3.8 / 3.5)
+    const modelCandidates = fridayEngine.getModelCandidates();
+    expect(modelCandidates).toContain('gemini-2.5-flash');
+    expect(modelCandidates).toContain('gemini-3-flash-preview');
+    expect(modelCandidates).toContain('gemini-2.5-flash-lite');
+    expect(modelCandidates).not.toContain('gemini-3.8-flash');
+    expect(modelCandidates).not.toContain('gemini-3.5-flash-lite');
   });
 });
