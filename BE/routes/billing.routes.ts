@@ -147,6 +147,7 @@ router.post('/checkout/pix', requireAuth, async (req, res) => {
     });
     res.json({ success: true, checkout: result });
   } catch (err: any) {
+    console.error('[Billing/PIX] Falha no checkout PIX:', err?.message || err);
     res.status(400).json({ success: false, error: err?.message });
   }
 });
@@ -187,36 +188,18 @@ router.post('/checkout/debit', requireAuth, async (req, res) => {
   }
 });
 
-router.post('/checkout/paypal', requireAuth, async (req, res) => {
-  try {
-    const tenantId = req.effectiveTenantId!;
-    const data = await tenantService.getById(tenantId);
-    const planId = String(req.body?.planId || data?.tenant.planId || 'plan-pro');
-    const origin = sanitizeRedirectOrigin(req.headers.origin, env.publicAppUrl);
-    const result = await paymentService.createPayPalOrder({
-      tenantId,
-      planId,
-      returnUrl: `${origin}/?tab=billing&paypal=success`,
-      cancelUrl: `${origin}/?tab=billing&paypal=cancel`,
-    });
-    res.json({ success: true, checkout: result });
-  } catch (err: any) {
-    res.status(400).json({ success: false, error: err?.message });
-  }
+router.post('/checkout/paypal', requireAuth, async (_req, res) => {
+  res.status(503).json({
+    success: false,
+    error: 'Pagamento via PayPal está em construção. Utilize PIX ou Cartão via Mercado Pago.',
+  });
 });
 
-router.post('/checkout/paypal/capture', requireAuth, async (req, res) => {
-  try {
-    const orderId = String(req.body?.orderId || '').trim();
-    if (!orderId) {
-      res.status(400).json({ success: false, error: 'orderId do PayPal obrigatório.' });
-      return;
-    }
-    const result = await paymentService.capturePayPalOrder(orderId);
-    res.json(result);
-  } catch (err: any) {
-    res.status(400).json({ success: false, error: err?.message });
-  }
+router.post('/checkout/paypal/capture', requireAuth, async (_req, res) => {
+  res.status(503).json({
+    success: false,
+    error: 'Pagamento via PayPal está em construção.',
+  });
 });
 
 export default router;

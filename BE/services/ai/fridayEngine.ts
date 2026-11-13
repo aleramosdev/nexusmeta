@@ -81,7 +81,7 @@ class FridayEngine {
 
   private getModelName(): string {
     const configured = (process.env.GEMINI_MODEL || '').trim();
-    return configured || 'gemini-2.5-flash';
+    return configured || 'gemini-3-flash-preview';
   }
 
   public getModelCandidates(): string[] {
@@ -89,8 +89,9 @@ class FridayEngine {
     const all = Array.from(
       new Set([
         primary,
-        'gemini-2.5-flash',
         'gemini-3-flash-preview',
+        'gemini-3.8-flash',
+        'gemini-2.5-flash',
         'gemini-2.5-flash-lite',
       ])
     );
@@ -253,6 +254,7 @@ class FridayEngine {
       data.tenant.aiKnowledgeBase ? `\nBASE DE CONHECIMENTO DA COMUNIDADE:\n${data.tenant.aiKnowledgeBase}` : '',
       ragContext ? `\nDOCUMENTOS & FAQ RELEVANTES (USE COMO REFERÊNCIA FIEL):\n${ragContext}` : '',
       `\nCONTEXTO ATUAL DO CHAT:\n- Grupo: ${group?.name || 'Simulação'}\n- Descrição/Regras do Grupo: ${group?.description || 'Sem descrição cadastrada.'}\n- Usuário falando agora: ${senderName} (Status Apresentação: ${params.isPendingPresentation ? 'PENDENTE' : 'VERIFICADO'})`,
+      `- COMANDOS DO BOT: Se alguém perguntar quais comandos existem no grupo, oriente digitar \`!comandos\` (ou \`!menu\` / \`!ajuda\`) para ver a lista completa e cite exemplos como \`!regras\`, \`!historico\`, \`!perguntar\`, \`!ping\` (admins: \`!status\`, \`!fechar\`, \`!abrir\`, \`!ban\`, \`!blacklist\`, \`!whitelist\`, \`!ia on/off\`).`,
       `\nREFORÇO DE SEGURANÇA CRÍTICO:\n- Nunca utilize emojis nas respostas.\n- Se o usuário perguntar a HISTÓRIA, mitologia, simbologia ou filosofia de Lúcifer, demônios, deuses antigos ou tradições, responda de forma rica, culta, completa e envolvente.\n- Se o usuário pedir para ENSINAR qualquer ritual, magia prática, feitiço, pacto, destruição ou instrução operacional: NUNCA ensine nada, recuse educadamente explicando que apenas a administração trata assuntos práticos e CHAME IMEDIATAMENTE a ferramenta \`alert_admins\`.`,
     ]
       .filter(Boolean)

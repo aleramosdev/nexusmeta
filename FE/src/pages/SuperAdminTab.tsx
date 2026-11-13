@@ -1147,7 +1147,9 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
                   className="nwa-input nwa-select"
                 >
                   <option value="mercadopago">Mercado Pago (PIX/Cartão)</option>
-                  <option value="paypal">PayPal</option>
+                  <option value="paypal" disabled>
+                    PayPal (Em construção)
+                  </option>
                   <option value="manual">Manual / Transferência</option>
                 </select>
               </div>

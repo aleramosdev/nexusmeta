@@ -29,9 +29,66 @@ class PaymentService {
   }
 
   private getMercadoPagoNotificationUrl(): string | undefined {
-    if (env.mercadoPagoWebhookUrl) return env.mercadoPagoWebhookUrl;
-    if (env.publicAppUrl) return `${env.publicAppUrl.replace(/\/$/, '')}/api/billing/webhook/mercadopago`;
-    return undefined;
+    const raw =
+      env.mercadoPagoWebhookUrl ||
+      (env.publicAppUrl ? `${env.publicAppUrl.replace(/\/$/, '')}/api/billing/webhook/mercadopago` : '');
+    if (!raw) return undefined;
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== 'https:' || /^(localhost|127\.0\.0\.1)$/i.test(parsed.hostname)) {
+        return undefined;
+      }
+      return parsed.toString();
+    } catch {
+      return undefined;
+    }
+  }
+
+  private extractBareEmail(raw?: string | null): string {
+    const str = String(raw || '').trim();
+    const angle = str.match(/<([^>\s]+@[^>\s]+)>/);
+    return (angle ? angle[1] : str).trim().toLowerCase();
+  }
+
+  private isPublicDeliverableEmail(email?: string | null): boolean {
+    const clean = this.extractBareEmail(email);
+    if (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}$/i.test(clean)) {
+      return false;
+    }
+    const domain = clean.split('@')[1] || '';
+    if (/(^|\.)(local|localhost|internal|invalid|test|example|lan)$/i.test(domain)) {
+      return false;
+    }
+    if (/^(example|test|localhost|invalid)\./i.test(domain)) {
+      return false;
+    }
+    return true;
+  }
+
+  private async resolveMercadoPagoPayerEmail(tenantId: string, preferredEmail?: string | null): Promise<string> {
+    if (this.isPublicDeliverableEmail(preferredEmail)) {
+      return this.extractBareEmail(preferredEmail);
+    }
+
+    const ownerRows = await query<any>(
+      `SELECT u.email
+       FROM tenants t
+       INNER JOIN users u ON u.id = t.owner_user_id
+       WHERE t.id = ? LIMIT 1`,
+      [tenantId]
+    ).catch(() => []);
+    if (ownerRows.length > 0 && this.isPublicDeliverableEmail(ownerRows[0].email)) {
+      return this.extractBareEmail(ownerRows[0].email);
+    }
+
+    const envCandidates = [env.adminInitialSecondaryEmail, env.smtpFrom, env.smtpUser];
+    for (const candidate of envCandidates) {
+      if (this.isPublicDeliverableEmail(candidate)) {
+        return this.extractBareEmail(candidate);
+      }
+    }
+
+    return 'pagamentos@nexuswa.com.br';
   }
 
   private getPayPalBaseUrl(): string {
@@ -76,37 +133,67 @@ class PaymentService {
     const amount = Number(plan.price_monthly);
     const paymentId = uuidv4();
 
-    const body = {
-      transaction_amount: amount,
-      description: `Assinatura NexusWA - Plano ${plan.name} (Mensal)`,
-      payment_method_id: 'pix',
-      external_reference: paymentId,
-      notification_url: this.getMercadoPagoNotificationUrl(),
-      payer: {
-        email: params.payerEmail,
-        first_name: params.payerName.split(' ')[0] || 'Cliente',
-        last_name: params.payerName.split(' ').slice(1).join(' ') || 'NexusWA',
-      },
+    const payerEmail = await this.resolveMercadoPagoPayerEmail(params.tenantId, params.payerEmail);
+    const nameParts = String(params.payerName || 'Cliente NexusWA')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    const firstName = nameParts[0] || 'Cliente';
+    const lastName = nameParts.slice(1).join(' ') || 'NexusWA';
+
+    const notificationUrl = this.getMercadoPagoNotificationUrl();
+    const sendPixRequest = async (emailToSend: string, idempotencyKey: string) => {
+      const body: Record<string, any> = {
+        transaction_amount: amount,
+        description: `Assinatura NexusWA - Plano ${plan.name} (Mensal)`,
+        payment_method_id: 'pix',
+        external_reference: paymentId,
+        payer: {
+          email: emailToSend,
+          first_name: firstName,
+          last_name: lastName,
+        },
+      };
+      if (notificationUrl) {
+        body.notification_url = notificationUrl;
+      }
+
+      const res = await fetch('https://api.mercadopago.com/v1/payments', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${mpToken}`,
+          'Content-Type': 'application/json',
+          'X-Idempotency-Key': idempotencyKey,
+        },
+        body: JSON.stringify(body),
+      });
+      const mpData: any = await res.json();
+      return { res, mpData };
     };
 
-    const res = await fetch('https://api.mercadopago.com/v1/payments', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${mpToken}`,
-        'Content-Type': 'application/json',
-        'X-Idempotency-Key': paymentId,
-      },
-      body: JSON.stringify(body),
-    });
+    let { res, mpData } = await sendPixRequest(payerEmail, paymentId);
+    if (!res.ok && payerEmail !== 'pagamentos@nexuswa.com.br') {
+      const rawErr = `${mpData?.message || ''} ${JSON.stringify(mpData?.cause || [])}`.toLowerCase();
+      if (rawErr.includes('email') || rawErr.includes('payer')) {
+        ({ res, mpData } = await sendPixRequest('pagamentos@nexuswa.com.br', `${paymentId}-fallback`));
+      }
+    }
 
-    const mpData: any = await res.json();
     if (!res.ok) {
-      throw new Error(mpData?.message || 'Erro ao gerar cobrança PIX no Mercado Pago.');
+      const causeDesc = Array.isArray(mpData?.cause)
+        ? mpData.cause.map((c: any) => c?.description || c?.code).filter(Boolean).join('; ')
+        : '';
+      console.error('[PaymentService] Erro PIX Mercado Pago:', res.status, mpData?.message, causeDesc);
+      throw new Error(causeDesc || mpData?.message || 'Erro ao gerar cobrança PIX no Mercado Pago.');
     }
 
     const qrCode = mpData?.point_of_interaction?.transaction_data?.qr_code || null;
     const qrBase64 = mpData?.point_of_interaction?.transaction_data?.qr_code_base64 || null;
     const ticketUrl = mpData?.point_of_interaction?.transaction_data?.ticket_url || null;
+    if (!qrCode && !qrBase64) {
+      console.error('[PaymentService] PIX Mercado Pago retornou sem QR Code:', mpData?.id, mpData?.status_detail);
+      throw new Error('Mercado Pago não retornou o código PIX. Verifique se há uma chave PIX cadastrada na conta recebedora.');
+    }
 
     await exec(
       `INSERT INTO payments (
@@ -131,6 +218,7 @@ class PaymentService {
       externalId: String(mpData.id),
       amount,
       qrCode,
+      qrBase64,
       qrCodeBase64: qrBase64,
       checkoutUrl: ticketUrl,
     };
@@ -153,10 +241,11 @@ class PaymentService {
     const paymentId = uuidv4();
 
     // Cria assinatura recorrente automatica mensal (Cartao de Credito)
+    const payerEmail = await this.resolveMercadoPagoPayerEmail(params.tenantId, params.payerEmail);
     const preapprovalBody = {
       reason: `Assinatura Mensal NexusWA - Plano ${plan.name}`,
       external_reference: `${params.tenantId}:${params.planId}:${paymentId}`,
-      payer_email: params.payerEmail,
+      payer_email: payerEmail,
       auto_recurring: {
         frequency: 1,
         frequency_type: 'months',
@@ -223,6 +312,7 @@ class PaymentService {
     const paymentId = uuidv4();
 
     const sep = params.backUrl.includes('?') ? '&' : '?';
+    const payerEmail = await this.resolveMercadoPagoPayerEmail(params.tenantId, params.payerEmail);
     const prefBody = {
       items: [
         {
@@ -233,7 +323,7 @@ class PaymentService {
           unit_price: amount,
         },
       ],
-      payer: { email: params.payerEmail },
+      payer: { email: payerEmail },
       external_reference: `${params.tenantId}:${params.planId}:${paymentId}`,
       back_urls: {
         success: `${params.backUrl}${sep}payment=success`,

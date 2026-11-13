@@ -46,7 +46,7 @@ export function CommandsTab() {
   const [fRequiresBotAdmin, setFRequiresBotAdmin] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const [simInput, setSimInput] = useState('!regras');
+  const [simInput, setSimInput] = useState('!comandos');
   const [simRole, setSimRole] = useState<'ALL' | 'ADMINS' | 'OWNER'>('ALL');
 
   const loadCommands = async () => {
@@ -253,7 +253,7 @@ export function CommandsTab() {
 
       <GuideBanner
         title="O que são os Comandos do WhatsApp e como personalizá-los?"
-        summary="Comandos são atalhos digitados no chat (ex: !regras, !historico, !aprovar REV-1234, !perguntar). Você escolhe quem pode usar, o tempo de espera anti-flood e até se a resposta apaga sozinha."
+        summary="Comandos são atalhos digitados no chat (ex: !comandos para listar tudo, !regras, !historico, !aprovar REV-1234, !perguntar). Você escolhe quem pode usar, o tempo de espera anti-flood e até se a resposta apaga sozinha."
         steps={[
           {
             title: '1. Ajuste o Prefixo Global ou Individual',

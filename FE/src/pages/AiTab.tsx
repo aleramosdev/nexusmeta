@@ -413,7 +413,9 @@ export function AiTab() {
                 <option value="groq">Groq Cloud</option>
                 <option value="anthropic">Anthropic (Claude)</option>
                 <option value="mercadopago">Mercado Pago Token</option>
-                <option value="paypal">PayPal Client ID</option>
+                <option value="paypal" disabled>
+                  PayPal Client ID (Em construção)
+                </option>
                 <option value="other">Outra API</option>
               </select>
               <input

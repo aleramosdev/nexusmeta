@@ -38,8 +38,46 @@ class CommandRouter {
       return false;
     }
 
-    const trimmed = (ctx.text || '').trim();
-    if (!trimmed) return false;
+    const rawTrimmed = (ctx.text || '').trim();
+    if (!rawTrimmed) return false;
+
+    const withoutLeadingMention = rawTrimmed.replace(/^@\S+\s+/, '').trim();
+    const hadLeadingMention = withoutLeadingMention !== rawTrimmed;
+    const trimmed = withoutLeadingMention || rawTrimmed;
+
+    const stripAccents = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const menuTriggerWords = new Set(['comandos', 'comando', 'menu', 'ajuda', 'lista', 'opcoes', 'help', 'cmds']);
+    const legacyCommandKeyMap: Record<string, string> = {
+      ban: 'ban',
+      kick: 'kick',
+      warn: 'warn',
+      strike: 'warn',
+      unwarn: 'unwarn',
+      warns: 'warns',
+      strikes: 'warns',
+      blacklist: 'blacklist',
+      bl: 'blacklist',
+      unblacklist: 'unblacklist',
+      unbl: 'unblacklist',
+      whitelist: 'whitelist',
+      wl: 'whitelist',
+      status: 'status',
+      staff: 'staff',
+      ping: 'ping',
+      online: 'ping',
+      bot: 'ping',
+      menu: 'menu',
+      help: 'menu',
+      cmds: 'menu',
+      del: 'apagar',
+      delete: 'apagar',
+      lock: 'fechar',
+      unlock: 'abrir',
+      all: 'todos',
+      ask: 'perguntar',
+      catchup: 'historico',
+      resumo: 'historico',
+    };
 
     const allCommands = await commandService.listCommands(ctx.tenantId);
     const firstChar = trimmed.charAt(0);
@@ -53,15 +91,35 @@ class CommandRouter {
       const withoutPrefix = trimmed.slice(1).trim();
       if (withoutPrefix) {
         const parts = withoutPrefix.split(/\s+/);
-        typedCmd = parts[0].toLowerCase();
+        typedCmd = parts[0].toLowerCase().replace(/[.,!?;:]+$/g, '');
+        const normalizedCmd = stripAccents(typedCmd);
         args = parts.slice(1);
         matched = allCommands.find(
           (c) =>
             c.isEnabled &&
             (c.triggerMode || 'PREFIX') === 'PREFIX' &&
             c.prefix === firstChar &&
-            (c.triggerName === typedCmd || c.aliases.includes(typedCmd))
+            (c.triggerName === typedCmd ||
+              stripAccents(c.triggerName) === normalizedCmd ||
+              c.aliases.some((a) => a === typedCmd || stripAccents(a) === normalizedCmd))
         );
+        if (!matched && menuTriggerWords.has(normalizedCmd)) {
+          matched = allCommands.find((c) => c.isEnabled && c.commandKey === 'menu');
+        }
+        if (!matched && legacyCommandKeyMap[normalizedCmd]) {
+          const mappedKey = legacyCommandKeyMap[normalizedCmd];
+          matched = allCommands.find((c) => c.isEnabled && c.commandKey === mappedKey);
+        }
+      }
+    }
+
+    if (!matched && hadLeadingMention) {
+      const mentionParts = trimmed.split(/\s+/);
+      const firstWordNorm = stripAccents(mentionParts[0].replace(/^[!/\.#]+|[.,!?;:]+$/g, ''));
+      if (menuTriggerWords.has(firstWordNorm)) {
+        matched = allCommands.find((c) => c.isEnabled && c.commandKey === 'menu');
+        typedCmd = firstWordNorm;
+        args = mentionParts.slice(1);
       }
     }
 
@@ -276,13 +334,53 @@ class CommandRouter {
           return;
         }
         const enabled = allCommands.filter((c) => c.isEnabled);
-        const memberCmds = enabled.filter((c) => c.permission === 'ALL');
-        const adminCmds = enabled.filter((c) => c.permission !== 'ALL');
-        const fmt = (c: TenantCommand) => `• \`${c.prefix}${c.triggerName}\` — ${c.description}`;
-        await reply(
-          `[BOT] *CENTRAL DE COMANDOS — ${ctx.group.name}*\n\n` +
-            `*Para todos (${memberCmds.length}):*\n${memberCmds.map(fmt).join('\n') || 'Nenhum liberado'}\n\n` +
-            `*Administração & Grupo (${adminCmds.length}):*\n${adminCmds.map(fmt).join('\n') || 'Nenhum ativo'}`
+        if (enabled.length === 0) {
+          await reply(`[BOT] Nenhum comando ativo configurado no momento para *${ctx.group.name}*.`);
+          return;
+        }
+        const categoryTitles: Record<string, string> = {
+          geral: 'Gerais',
+          grupo: 'Grupo & Staff',
+          moderacao: 'Moderação',
+          seguranca: 'Blindagem & Listas',
+          automacao: 'IA & Apresentação',
+          personalizado: 'Personalizados',
+        };
+        const categoryOrder = ['geral', 'grupo', 'moderacao', 'seguranca', 'automacao', 'personalizado'];
+        const grouped = new Map<string, TenantCommand[]>();
+        for (const c of enabled) {
+          const cat = c.category || 'geral';
+          if (!grouped.has(cat)) grouped.set(cat, []);
+          grouped.get(cat)!.push(c);
+        }
+        const orderedCategories = [
+          ...categoryOrder.filter((k) => grouped.has(k)),
+          ...Array.from(grouped.keys()).filter((k) => !categoryOrder.includes(k)),
+        ];
+        const sections = orderedCategories.map((cat) => {
+          const cmds = grouped.get(cat)!;
+          const title = categoryTitles[cat] || cat.toUpperCase();
+          const lines = cmds.map((c) => {
+            const trigger = c.triggerMode === 'PREFIX' ? `${c.prefix}${c.triggerName}` : c.triggerName;
+            const permBadge = c.permission === 'ALL' ? '' : ' _(Admin)_';
+            return `• \`${trigger}\`${permBadge} — ${c.description}`;
+          });
+          return `*${title} (${cmds.length}):*\n${lines.join('\n')}`;
+        });
+        await sendQueue.sendHumanizedText(
+          ctx.instanceId,
+          ctx.sock,
+          ctx.group.groupJid,
+          `[BOT] *CENTRAL DE COMANDOS — ${ctx.group.name}*\n` +
+            `Total de *${enabled.length}* comandos ativos:\n\n` +
+            sections.join('\n\n') +
+            `\n\n_Dica: use !comandos, !menu ou !ajuda a qualquer momento. Comandos com (Admin) são exclusivos da administração._`,
+          {
+            quoted: ctx.msg,
+            simulateTyping: true,
+            readKey: ctx.msg.key,
+            splitLongMessages: false,
+          }
         );
         return;
       }
@@ -328,7 +426,9 @@ class CommandRouter {
           await reply('Marque um usuário (`@membro`) ou responda a mensagem dele.');
           return;
         }
-        const addToBl = cmd === 'ban' && args.some((a) => a.toLowerCase() === 'bl' || a.toLowerCase() === 'blacklist');
+        const addToBl =
+          cmd === 'ban' &&
+          args.some((a) => ['ln', 'listanegra', 'bl', 'blacklist'].includes(a.toLowerCase()));
         await moderationEngine.kickMemberSafely(ctx.sock, ctx.group.groupJid, target);
         if (addToBl) {
           const resolved = await jidResolver.resolve(ctx.tenantId, target);
@@ -338,7 +438,7 @@ class CommandRouter {
             entryType: 'PHONE',
             phoneOrDdi: resolved.phoneNumber || cleanJidDigits(target),
             lid: resolved.lid,
-            reason: `Banido via comando!ban por ${ctx.senderName}`,
+            reason: `Banido via comando !banir por ${ctx.senderName}`,
             addedBy: ctx.senderName,
           });
         }
@@ -351,7 +451,7 @@ class CommandRouter {
         const target = this.extractTargetJid(ctx, args);
         const raw = target ? (await jidResolver.resolve(ctx.tenantId, target)).phoneNumber || cleanJidDigits(target) : (args[0] || '').replace(/\D/g, '');
         if (!raw) {
-          await reply('Informe o número (ex: `!blacklist 5511999998888`) ou marque o usuário.');
+          await reply('Informe o número (ex: `!listanegra 5511999998888`) ou marque o usuário.');
           return;
         }
         await blacklistService.addEntry({
@@ -374,7 +474,7 @@ class CommandRouter {
       case 'unbl': {
         const digits = (args[0] || '').replace(/\D/g, '');
         if (!digits) {
-          await reply('Informe o número para remover da lista negra: `!unblacklist 5511999998888`');
+          await reply('Informe o número para remover da lista negra: `!removerlista 5511999998888`');
           return;
         }
         await exec(`DELETE FROM blacklist_entries WHERE tenant_id = ? AND entry_type = 'PHONE' AND phone_or_ddi = ?`, [
@@ -392,7 +492,7 @@ class CommandRouter {
           ? (await jidResolver.resolve(ctx.tenantId, target)).phoneNumber || cleanJidDigits(target)
           : (args[0] || '').replace(/\D/g, '');
         if (!digits) {
-          await reply('Informe o número internacional ou comum para liberar: `!whitelist 14155551234`');
+          await reply('Informe o número internacional ou comum para liberar: `!listabranca 14155551234`');
           return;
         }
         await blacklistService.addEntry({
@@ -400,10 +500,10 @@ class CommandRouter {
           scope: 'GLOBAL',
           entryType: 'WHITELIST_EXCEPTION',
           phoneOrDdi: digits,
-          reason: `Liberado na Whitelist por ${ctx.senderName}`,
+          reason: `Liberado na Lista Branca por ${ctx.senderName}`,
           addedBy: ctx.senderName,
         });
-        await reply(`[OK] Número *${digits}* autorizado na Whitelist de exceções!`);
+        await reply(`[OK] Número *${digits}* autorizado na Lista Branca de exceções!`);
         return;
       }
 
@@ -549,46 +649,52 @@ class CommandRouter {
       }
 
       case 'ia': {
-        const val = (args[0] || '').toLowerCase();
-        if (val!== 'on' && val!== 'off') {
-          await reply('Use `!ia on` ou `!ia off`.');
+        const raw = (args[0] || '').toLowerCase();
+        const turnOn = ['ligar', 'ativar', 'sim', 'on'].includes(raw);
+        const turnOff = ['desligar', 'desativar', 'nao', 'não', 'off'].includes(raw);
+        if (!turnOn && !turnOff) {
+          await reply('Use `!ia ligar` ou `!ia desligar`.');
           return;
         }
-        ctx.group.config.aiEnabled = val === 'on';
+        ctx.group.config.aiEnabled = turnOn;
         await this.saveConfig(ctx);
-        await reply(`[IA] IA Conversacional neste grupo: *${val === 'on' ? 'ATIVADA' : 'DESATIVADA'}*.`);
+        await reply(`[IA] Inteligência Artificial neste grupo: *${turnOn ? 'ATIVADA' : 'DESATIVADA'}*.`);
         return;
       }
 
       case 'noturno': {
-        const val = (args[0] || '').toLowerCase();
-        if (val!== 'on' && val!== 'off') {
-          await reply('Use `!noturno on [23:00] [07:00]` ou `!noturno off`.');
+        const raw = (args[0] || '').toLowerCase();
+        const turnOn = ['ligar', 'ativar', 'sim', 'on'].includes(raw);
+        const turnOff = ['desligar', 'desativar', 'nao', 'não', 'off'].includes(raw);
+        if (!turnOn && !turnOff) {
+          await reply('Use `!noturno ligar [23:00] [07:00]` ou `!noturno desligar`.');
           return;
         }
-        ctx.group.config.nightModeEnabled = val === 'on';
+        ctx.group.config.nightModeEnabled = turnOn;
         if (args[1] && /^\d{2}:\d{2}$/.test(args[1])) ctx.group.config.nightCloseTime = args[1];
         if (args[2] && /^\d{2}:\d{2}$/.test(args[2])) ctx.group.config.nightOpenTime = args[2];
         await this.saveConfig(ctx);
         await reply(
-          `[MODO NOTURNO] Modo Noturno *${val === 'on' ? 'ATIVADO' : 'DESATIVADO'}* (${ctx.group.config.nightCloseTime} → ${ctx.group.config.nightOpenTime}).`
+          `[MODO NOTURNO] Modo Noturno *${turnOn ? 'ATIVADO' : 'DESATIVADO'}* (${ctx.group.config.nightCloseTime} → ${ctx.group.config.nightOpenTime}).`
         );
         return;
       }
 
       case 'apresentacao': {
-        const val = (args[0] || '').toLowerCase();
-        if (val!== 'on' && val!== 'off') {
-          await reply('Use `!apresentacao on [minutos]` ou `!apresentacao off`.');
+        const raw = (args[0] || '').toLowerCase();
+        const turnOn = ['ligar', 'ativar', 'sim', 'on'].includes(raw);
+        const turnOff = ['desligar', 'desativar', 'nao', 'não', 'off'].includes(raw);
+        if (!turnOn && !turnOff) {
+          await reply('Use `!apresentacao ligar [minutos]` ou `!apresentacao desligar`.');
           return;
         }
-        ctx.group.config.presentationEnabled = val === 'on';
-        if (args[1] &&!isNaN(Number(args[1]))) {
+        ctx.group.config.presentationEnabled = turnOn;
+        if (args[1] && !isNaN(Number(args[1]))) {
           ctx.group.config.presentationMinutes = Math.max(5, Number(args[1]));
         }
         await this.saveConfig(ctx);
         await reply(
-          ` Apresentação obrigatória *${val === 'on' ? 'ATIVADA' : 'DESATIVADA'}* (Prazo: ${formatMinutesHuman(ctx.group.config.presentationMinutes)}).`
+          `[APRESENTACAO] Apresentação obrigatória *${turnOn ? 'ATIVADA' : 'DESATIVADA'}* (Prazo: ${formatMinutesHuman(ctx.group.config.presentationMinutes)}).`
         );
         return;
       }
@@ -596,13 +702,15 @@ class CommandRouter {
       case 'antilink': {
         const mode = (args[0] || '').toLowerCase();
         const map: Record<string, any> = {
+          desligado: 'off',
           off: 'off',
           grupos: 'whatsapp_groups_only',
+          liberados: 'whitelist_only',
           whitelist: 'whitelist_only',
           tudo: 'block_all',
         };
         if (!map[mode]) {
-          await reply('Opções: `!antilink off`, `!antilink grupos`, `!antilink whitelist`, `!antilink tudo`');
+          await reply('Opções: `!antilink desligado`, `!antilink grupos`, `!antilink liberados`, `!antilink tudo`');
           return;
         }
         ctx.group.config.antiLinkMode = map[mode];
@@ -612,21 +720,37 @@ class CommandRouter {
       }
 
       case 'internacional': {
-        const val = (args[0] || '').toLowerCase();
-        if (val!== 'on' && val!== 'off') {
-          await reply('Use `!internacional on` ou `!internacional off`.');
+        const raw = (args[0] || '').toLowerCase();
+        const turnOn = ['ligar', 'ativar', 'sim', 'on'].includes(raw);
+        const turnOff = ['desligar', 'desativar', 'nao', 'não', 'off'].includes(raw);
+        if (!turnOn && !turnOff) {
+          await reply('Use `!internacional ligar` ou `!internacional desligar`.');
           return;
         }
-        ctx.group.config.blockInternationalNumbers = val === 'on';
+        ctx.group.config.blockInternationalNumbers = turnOn;
         await this.saveConfig(ctx);
-        await reply(`[DDI] Bloqueio de números internacionais (não +55): *${val === 'on' ? 'ATIVADO' : 'DESATIVADO'}*.`);
+        await reply(`[DDI] Bloqueio de números internacionais (não +55): *${turnOn ? 'ATIVADO' : 'DESATIVADO'}*.`);
+        return;
+      }
+
+      case 'antiflood': {
+        const raw = (args[0] || '').toLowerCase();
+        const turnOn = ['ligar', 'ativar', 'sim', 'on'].includes(raw);
+        const turnOff = ['desligar', 'desativar', 'nao', 'não', 'off'].includes(raw);
+        if (!turnOn && !turnOff) {
+          await reply('Use `!antiflood ligar` ou `!antiflood desligar`.');
+          return;
+        }
+        ctx.group.config.antiFloodEnabled = turnOn;
+        await this.saveConfig(ctx);
+        await reply(`[ANTI-FLOOD] Proteção contra rajada de mensagens: *${turnOn ? 'ATIVADA' : 'DESATIVADA'}*.`);
         return;
       }
 
       case 'staff': {
         const msgText = args.join(' ').trim();
         if (!msgText) {
-          await reply('Informe a mensagem para a administração: `!staff Precisamos de suporte aqui`');
+          await reply('Informe a mensagem para a administração: `!equipe Precisamos de suporte aqui`');
           return;
         }
         const ok = await notifyCommunityStaff({
@@ -687,6 +811,31 @@ class CommandRouter {
         return;
       }
 
+      case 'resumir': {
+        const rows = await query<any>(
+          `SELECT sender_name, message_text FROM group_recent_messages
+           WHERE tenant_id = ? AND group_jid = ?
+           ORDER BY created_at DESC LIMIT 30`,
+          [ctx.tenantId, ctx.group.groupJid]
+        );
+        if (!rows.length) {
+          await reply('[INFO] Ainda não há mensagens suficientes registradas neste grupo para resumir.');
+          return;
+        }
+        const convo = rows
+          .reverse()
+          .map((r) => `${r.sender_name || 'Membro'}: ${String(r.message_text || '').slice(0, 220)}`)
+          .join('\n');
+        const summary = await fridayEngine.runCustomPrompt({
+          tenantId: ctx.tenantId,
+          prompt: `Resuma em tópicos objetivos e curtos os principais assuntos discutidos recentemente no grupo "${ctx.group.name}":\n\n${convo}`,
+          systemInstruction:
+            'Você é um assistente de comunidade no WhatsApp. Escreva em Português do Brasil, claro, objetivo e sem emojis.',
+        });
+        await reply(`[RESUMO] *Resumo recente — ${ctx.group.name}*\n\n${summary || 'Não foi possível resumir agora.'}`);
+        return;
+      }
+
       case 'todos': {
         const meta = await ctx.sock.groupMetadata(ctx.group.groupJid).catch(() => null);
         const participants: any[] = meta?.participants || [];
@@ -711,10 +860,111 @@ class CommandRouter {
         return;
       }
 
+      case 'infogrupo': {
+        const meta = await ctx.sock.groupMetadata(ctx.group.groupJid).catch(() => null);
+        const parts: any[] = meta?.participants || [];
+        const adminsCount = parts.filter((p) => p.admin === 'admin' || p.admin === 'superadmin').length;
+        const total = parts.length || ctx.group.participantsCount || 0;
+        await reply(
+          `[INFO] *INFORMAÇÕES DO GRUPO*\n` +
+            `• Nome: *${ctx.group.name}*\n` +
+            `• Comunidade: ${ctx.group.communityName || 'Avulso'}\n` +
+            `• Participantes: *${total}* (${adminsCount} administradores)\n` +
+            `• IA Conversacional: ${ctx.group.config.aiEnabled ? 'Ativa' : 'Desativada'}\n` +
+            `• Apresentação obrigatória: ${ctx.group.config.presentationEnabled ? 'Ativa' : 'Desativada'}`
+        );
+        return;
+      }
+
+      case 'meuperfil': {
+        const memRows = await query<any>(
+          `SELECT presentation_status, warns_count FROM community_members
+           WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? LIMIT 1`,
+          [ctx.tenantId, ctx.group.groupJid, ctx.senderJid]
+        );
+        const engRows = await query<any>(
+          `SELECT message_count FROM member_engagement
+           WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? LIMIT 1`,
+          [ctx.tenantId, ctx.group.groupJid, ctx.senderJid]
+        );
+        const pres = memRows[0]?.presentation_status || 'APROVADO / LIVRE';
+        const warns = Number(memRows[0]?.warns_count || 0);
+        const msgs = Number(engRows[0]?.message_count || 0);
+        await reply(
+          `[PERFIL] *Seu Perfil em ${ctx.group.name}*\n` +
+            `• Nome: *${ctx.senderName}*\n` +
+            `• Cargo: ${ctx.isAdmin ? 'Administrador' : 'Membro'}\n` +
+            `• Mensagens registradas: *${msgs}*\n` +
+            `• Advertências: *${warns}/${ctx.group.config.maxStrikesBeforeKick || 3}*\n` +
+            `• Apresentação: ${pres}`
+        );
+        return;
+      }
+
+      case 'ranking': {
+        const rows = await query<any>(
+          `SELECT member_name, member_jid, message_count FROM member_engagement
+           WHERE tenant_id = ? AND group_jid = ?
+           ORDER BY message_count DESC LIMIT 10`,
+          [ctx.tenantId, ctx.group.groupJid]
+        );
+        if (!rows.length) {
+          await reply('[INFO] Ainda não há histórico suficiente para montar o ranking deste grupo.');
+          return;
+        }
+        const list = rows
+          .map((r, i) => `${i + 1}. *${r.member_name || cleanJidDigits(r.member_jid)}* — ${Number(r.message_count || 0)} msgs`)
+          .join('\n');
+        await reply(`[RANKING] *Membros mais ativos — ${ctx.group.name}*\n\n${list}`);
+        return;
+      }
+
+      case 'zeraradvertencias': {
+        const target = this.extractTargetJid(ctx, args);
+        if (!target) {
+          await reply('Marque ou responda a mensagem do membro para zerar as advertências.');
+          return;
+        }
+        await exec(
+          `UPDATE community_members SET warns_count = 0 WHERE tenant_id = ? AND group_jid = ? AND member_jid = ?`,
+          [ctx.tenantId, ctx.group.groupJid, target]
+        );
+        await reply('[OK] Todas as advertências do membro foram zeradas.');
+        return;
+      }
+
+      case 'linkgrupo': {
+        if (typeof ctx.sock?.groupInviteCode !== 'function') {
+          await reply('[AVISO] Recurso de link indisponível nesta conexão.');
+          return;
+        }
+        try {
+          const code = await ctx.sock.groupInviteCode(ctx.group.groupJid);
+          await reply(`[LINK] *Link de convite — ${ctx.group.name}:*\nhttps://chat.whatsapp.com/${code}`);
+        } catch {
+          await reply('[AVISO] Não foi possível obter o link. Verifique se o bot é administrador do grupo.');
+        }
+        return;
+      }
+
+      case 'revogarlink': {
+        if (typeof ctx.sock?.groupRevokeInvite !== 'function') {
+          await reply('[AVISO] Recurso de revogação indisponível nesta conexão.');
+          return;
+        }
+        try {
+          const code = await ctx.sock.groupRevokeInvite(ctx.group.groupJid);
+          await reply(`[OK] Link anterior revogado! *Novo link oficial:*\nhttps://chat.whatsapp.com/${code}`);
+        } catch {
+          await reply('[AVISO] Não foi possível revogar o link. Verifique se o bot é administrador do grupo.');
+        }
+        return;
+      }
+
       case 'ping': {
         const t0 = ctx.msg.messageTimestamp ? Number(ctx.msg.messageTimestamp) * 1000 : Date.now();
         const lat = Math.max(12, Math.abs(Date.now() - t0));
-        await reply(`[ONLINE] Bot ativo no grupo *${ctx.group.name}*. Latência aproximada: ${lat}ms.`);
+        await reply(`[ONLINE] Bot ativo em *${ctx.group.name}*. Tempo de resposta aproximado: ${lat}ms.`);
         return;
       }
     }

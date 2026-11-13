@@ -1384,12 +1384,140 @@ describe('Simulacao Completa do Bot WhatsApp (Ataques, N8N/Mod, DDI, NSFW, QR, I
     });
     expect(nameMatch.isMentioned).toBe(true);
 
-    // 4. Valida lista oficial de modelos Gemini (sem IDs inexistentes 3.8 / 3.5)
+    // 4. Valida lista oficial de modelos Gemini (gemini-3-flash-preview prioritario + fallbacks validos)
     const modelCandidates = fridayEngine.getModelCandidates();
+    expect(modelCandidates[0]).toBe('gemini-3-flash-preview');
+    expect(modelCandidates).toContain('gemini-3.8-flash');
     expect(modelCandidates).toContain('gemini-2.5-flash');
-    expect(modelCandidates).toContain('gemini-3-flash-preview');
     expect(modelCandidates).toContain('gemini-2.5-flash-lite');
-    expect(modelCandidates).not.toContain('gemini-3.8-flash');
     expect(modelCandidates).not.toContain('gemini-3.5-flash-lite');
+  });
+
+  it('Cenario K — Chamada de comandos (!comandos, !comando, /menu, @Bot !comandos) lista todos os comandos ativos por categoria', async () => {
+    const { sock, sentMessages } = createMockSock();
+    const group = buildTestGroup({
+      configOverrides: {
+        commandsEnabled: true,
+        deleteCommandMessages: false,
+      },
+    });
+    const triggers = ['!comandos', '!comando', '/menu', '@Bot !comandos'];
+
+    for (let i = 0; i < triggers.length; i++) {
+      const handled = await commandRouter.tryHandle({
+        tenantId: TENANT_A,
+        instanceId: 'inst-1',
+        sock,
+        group,
+        globalAdminGroupJid: group.adminGroupJid,
+        msg: { key: { id: `cmd-list-${i}`, remoteJid: group.groupJid } },
+        senderJid: '5511933334444@s.whatsapp.net',
+        senderName: 'Membro Teste',
+        text: triggers[i],
+        isAdmin: false,
+      });
+      expect(handled).toBe(true);
+    }
+
+    expect(sentMessages.length).toBe(triggers.length);
+    for (const msg of sentMessages) {
+      expect(msg.text).toContain('CENTRAL DE COMANDOS');
+      expect(msg.text).toContain('Total de *38* comandos ativos');
+      expect(msg.text).toContain('!comandos');
+      expect(msg.text).toContain('!fechar');
+      expect(msg.text).toContain('!listanegra');
+      expect(msg.text).toContain('!listabranca');
+      expect(msg.text).toContain('!banir');
+      expect(msg.text).toContain('!expulsar');
+      expect(msg.text).toContain('!advertir');
+      expect(msg.text).toContain('!teste');
+      expect(msg.text).toContain('!info');
+      expect(msg.text).toContain('!eu');
+      expect(msg.text).toContain('!ranking');
+      expect(msg.text).toContain('!painel');
+      expect(msg.text).toContain('!equipe');
+      expect(msg.text).toContain('!resumir');
+      expect(msg.text).toContain('!novolink');
+      expect(msg.text).toContain('!antiflood');
+      expect(msg.text).toContain('!perguntar');
+      expect(msg.text).not.toContain('!ping');
+      expect(msg.text).not.toContain('!blacklist');
+    }
+  });
+
+  it('Cenario L — PIX Mercado Pago sanitiza e-mail .local/.test do admin e PayPal retorna Em Construcao (503)', async () => {
+    dbState.users.set(OWNER_USER_ID, {
+      id: OWNER_USER_ID,
+      role: 'TENANT_OWNER',
+      tenant_id: TENANT_A,
+      is_active: 1,
+      two_factor_enabled: 0,
+    });
+    const localApp = createApp();
+    const ownerToken = mintSessionJwt({
+      userId: OWNER_USER_ID,
+      role: 'TENANT_OWNER',
+      tenantId: TENANT_A,
+    });
+
+    // 1. PayPal desativado / em construcao retorna 503 com mensagem clara
+    const paypalRes = await request(localApp)
+      .post('/api/billing/checkout/paypal')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ planId: 'plan-pro' });
+    expect(paypalRes.status).toBe(503);
+    expect(paypalRes.body.error).toContain('em construção');
+
+    // 2. PIX substitui e-mail invalido (.local / .test) antes de enviar ao Mercado Pago e retorna QR Code
+    const prevMpToken = env.mercadoPagoAccessToken;
+    (env as any).mercadoPagoAccessToken = 'APP_USR-TEST-PIX-TOKEN';
+    let capturedMpPayload: any = null;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: any, init?: any) => {
+      const url = typeof input === 'string' ? input : input?.url || '';
+      if (url.includes('api.mercadopago.com/v1/payments')) {
+        capturedMpPayload = JSON.parse(String(init?.body || '{}'));
+        return new Response(
+          JSON.stringify({
+            id: 987654321,
+            status: 'pending',
+            point_of_interaction: {
+              transaction_data: {
+                qr_code: '000201PIXCODEEXEMPLO',
+                qr_code_base64: 'QUJDREVGR0hJSktMTU5PUA==',
+                ticket_url: 'https://www.mercadopago.com.br/payments/987654321/ticket',
+              },
+            },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected fetch URL in test: ${url}`);
+    });
+
+    try {
+      const pixDirect = await paymentService.createMercadoPagoPix({
+        tenantId: TENANT_A,
+        planId: 'plan-pro',
+        payerEmail: 'admin@nexuswa.local',
+        payerName: 'admin',
+      });
+      expect(capturedMpPayload.payer.email).toMatch(/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i);
+      expect(capturedMpPayload.payer.email).not.toMatch(/\.(local|test|invalid|localhost)$/i);
+      expect(pixDirect.qrCode).toBe('000201PIXCODEEXEMPLO');
+      expect(pixDirect.qrBase64).toBe('QUJDREVGR0hJSktMTU5PUA==');
+      expect(pixDirect.qrCodeBase64).toBe('QUJDREVGR0hJSktMTU5PUA==');
+
+      const pixHttp = await request(localApp)
+        .post('/api/billing/checkout/pix')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ planId: 'plan-pro' });
+      expect(pixHttp.status).toBe(200);
+      expect(pixHttp.body.success).toBe(true);
+      expect(pixHttp.body.checkout.qrCode).toBe('000201PIXCODEEXEMPLO');
+      expect(pixHttp.body.checkout.qrBase64).toBe('QUJDREVGR0hJSktMTU5PUA==');
+    } finally {
+      (env as any).mercadoPagoAccessToken = prevMpToken;
+      fetchSpy.mockRestore();
+    }
   });
 });
