@@ -5,6 +5,7 @@ import { FlipButton, IconButton, LiquidButton, RippleButton } from '@/components
 import {
   AnimatedAccordion,
   AnimatedCard,
+  AnimatedDialog,
   AnimatedSheet,
   AnimatedSwitch,
   AnimatedTabs,
@@ -72,6 +73,17 @@ export function GroupsTab({ onNavigate }: { onNavigate?: (tab: AppTab) => void }
   const [joinRequests, setJoinRequests] = useState<Array<{ jid: string; request_method?: string }>>([]);
   const [recentMessages, setRecentMessages] = useState<Array<{ id: string; sender_name: string; message_text: string; created_at: string }>>([]);
   const [loadingRequests, setLoadingRequests] = useState(false);
+
+  // Seleção em lote e Reset de Links de Convite
+  const [selectedCommunityIds, setSelectedCommunityIds] = useState<string[]>([]);
+  const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
+  const [revokingLinks, setRevokingLinks] = useState(false);
+  const [revokeReport, setRevokeReport] = useState<{
+    total: number;
+    succeeded: number;
+    failed: number;
+    results: Array<{ groupId: string; groupJid: string; name: string; ok: boolean; inviteUrl?: string; error?: string }>;
+  } | null>(null);
 
   const cardBg = 'bg-[var(--surface)] border-[var(--border)]';
 
@@ -168,6 +180,80 @@ export function GroupsTab({ onNavigate }: { onNavigate?: (tab: AppTab) => void }
       });
     } catch (err: any) {
       setFeedback({ type: 'err', text: err?.message });
+    }
+  };
+
+  const toggleCommunitySelection = (communityId: string) => {
+    setSelectedCommunityIds((prev) =>
+      prev.includes(communityId) ? prev.filter((id) => id !== communityId) : [...prev, communityId]
+    );
+  };
+
+  const toggleGroupSelection = (groupId: string) => {
+    setSelectedGroupIds((prev) =>
+      prev.includes(groupId) ? prev.filter((id) => id !== groupId) : [...prev, groupId]
+    );
+  };
+
+  const handleBulkRevokeLinks = async (opts?: {
+    groupIds?: string[];
+    communityIds?: string[];
+    allAdminGroups?: boolean;
+    confirmLabel?: string;
+  }) => {
+    const allAdminGroups = Boolean(opts?.allAdminGroups);
+    const targetGroups = opts?.groupIds ?? selectedGroupIds;
+    const targetComms = opts?.communityIds ?? selectedCommunityIds;
+
+    if (!allAdminGroups && targetGroups.length === 0 && targetComms.length === 0) {
+      setFeedback({
+        type: 'err',
+        text: 'Selecione ao menos uma comunidade ou grupo para resetar os links.',
+      });
+      return;
+    }
+
+    const confirmMsg = allAdminGroups
+      ? 'Tem certeza que deseja resetar os links de TODOS os grupos e comunidades onde o bot é administrador? Os links antigos deixarão de funcionar imediatamente.'
+      : opts?.confirmLabel ||
+        `Resetar o link de convite de ${targetComms.length} comunidade(s) e ${targetGroups.length} grupo(s) selecionado(s)? Os links antigos serão invalidados.`;
+
+    if (!confirm(confirmMsg)) return;
+
+    setRevokingLinks(true);
+    setFeedback(null);
+    try {
+      const res = await apiFetch<{
+        total: number;
+        succeeded: number;
+        failed: number;
+        results: Array<{ groupId: string; groupJid: string; name: string; ok: boolean; inviteUrl?: string; error?: string }>;
+      }>('/api/groups/bulk-revoke-links', {
+        method: 'POST',
+        body: JSON.stringify({
+          allAdminGroups,
+          groupIds: allAdminGroups ? [] : targetGroups,
+          communityIds: allAdminGroups ? [] : targetComms,
+        }),
+      });
+      setRevokeReport({
+        total: res.total,
+        succeeded: res.succeeded,
+        failed: res.failed,
+        results: res.results || [],
+      });
+      setFeedback({
+        type: res.failed > 0 && res.succeeded === 0 ? 'err' : 'ok',
+        text: `Reset de links concluído: ${res.succeeded} de ${res.total} grupo(s) atualizados com novo convite.`,
+      });
+      if (!opts?.groupIds && !opts?.communityIds && !allAdminGroups) {
+        setSelectedGroupIds([]);
+        setSelectedCommunityIds([]);
+      }
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err?.message || 'Erro ao resetar links selecionados.' });
+    } finally {
+      setRevokingLinks(false);
     }
   };
 
@@ -604,6 +690,86 @@ export function GroupsTab({ onNavigate }: { onNavigate?: (tab: AppTab) => void }
         />
       </div>
 
+      {/* Barra de Seleção & Reset de Links de Convite em Lote */}
+      {groups.length > 0 && (
+        <div className="p-3.5 rounded-2xl bg-[var(--surface)] border border-[var(--border)] flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <AnimatedIconsax name="link" size={16} className="text-[var(--accent)] shrink-0" />
+            <span className="font-semibold text-[var(--foreground)]">Reset de Links de Convite:</span>
+            <span className="text-[var(--muted)]">
+              {selectedCommunityIds.length > 0 || selectedGroupIds.length > 0
+                ? `${selectedCommunityIds.length} comunidade(s) e ${selectedGroupIds.length} grupo(s) selecionado(s)`
+                : 'Marque comunidades/grupos abaixo ou resete todos onde é administrador (WhatsApp: !reset e !reset_todos)'}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {adminGroups.length > 0 && (
+              <RippleButton
+                variant="secondary"
+                className="px-2.5 py-1.5"
+                onClick={() => {
+                  const allSelected =
+                    adminGroups.every((g) => selectedGroupIds.includes(g.id)) &&
+                    communities.every((c) => selectedCommunityIds.includes(c.id));
+                  if (allSelected) {
+                    setSelectedGroupIds([]);
+                    setSelectedCommunityIds([]);
+                  } else {
+                    setSelectedGroupIds(adminGroups.map((g) => g.id));
+                    setSelectedCommunityIds(communities.map((c) => c.id));
+                  }
+                }}
+              >
+                <span>
+                  {adminGroups.every((g) => selectedGroupIds.includes(g.id)) &&
+                  communities.every((c) => selectedCommunityIds.includes(c.id))
+                    ? 'Desmarcar Todos'
+                    : 'Selecionar Tudo (Admin)'}
+                </span>
+              </RippleButton>
+            )}
+            {(selectedCommunityIds.length > 0 || selectedGroupIds.length > 0) && (
+              <>
+                <RippleButton
+                  variant="secondary"
+                  className="px-2.5 py-1.5"
+                  onClick={() => {
+                    setSelectedCommunityIds([]);
+                    setSelectedGroupIds([]);
+                  }}
+                >
+                  <span>Limpar</span>
+                </RippleButton>
+                <RippleButton
+                  onClick={() => handleBulkRevokeLinks()}
+                  disabled={revokingLinks}
+                  className="px-3 py-1.5"
+                >
+                  <AnimatedIconsax name="refresh" size={14} spinning={revokingLinks} />
+                  <span>
+                    {revokingLinks
+                      ? 'Resetando...'
+                      : `Resetar Selecionados (${selectedCommunityIds.length + selectedGroupIds.length})`}
+                  </span>
+                </RippleButton>
+              </>
+            )}
+            {adminGroups.length > 0 && (
+              <RippleButton
+                variant="danger"
+                className="px-3 py-1.5"
+                onClick={() => handleBulkRevokeLinks({ allAdminGroups: true })}
+                disabled={revokingLinks}
+              >
+                <AnimatedIconsax name="shieldSecurity" size={14} />
+                <span>{revokingLinks ? 'Resetando...' : `Resetar Todos Admin (${adminGroups.length})`}</span>
+              </RippleButton>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* VIEW 1: GRUPOS QUE ADMINISTRO (Chaves Seletoras Rápidas por Comunidade & Grupo) */}
       {viewMode === 'admin_panel' && (
         <div className="space-y-5">
@@ -635,7 +801,16 @@ export function GroupsTab({ onNavigate }: { onNavigate?: (tab: AppTab) => void }
                   {/* Community Header / Quick Bulk Switches */}
                   <div className="p-4 bg-[var(--surface-secondary)]/80 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {bucket.community && (
+                          <input
+                            type="checkbox"
+                            checked={selectedCommunityIds.includes(bucket.community.id)}
+                            onChange={() => toggleCommunitySelection(bucket.community!.id)}
+                            title="Selecionar esta comunidade para reset de links"
+                            className="w-4 h-4 rounded accent-[var(--accent)] cursor-pointer shrink-0"
+                          />
+                        )}
                         <AnimatedIconsax name="people" size={18} className="text-[var(--accent)]" />
                         <span className="font-bold text-sm text-[var(--foreground)]">
                           {bucket.community ? bucket.community.name : 'Grupos Avulsos Administrados'}
@@ -684,6 +859,20 @@ export function GroupsTab({ onNavigate }: { onNavigate?: (tab: AppTab) => void }
                             {bucket.items.every((i) => i.config.aiEnabled) ? 'Desligar Gege IA Aqui' : 'Ligar Gege IA na Comunidade'}
                           </span>
                         </RippleButton>
+                        <RippleButton
+                          variant="secondary"
+                          className="px-2.5 py-1.5"
+                          disabled={revokingLinks}
+                          onClick={() =>
+                            handleBulkRevokeLinks({
+                              communityIds: [bucket.community!.id],
+                              confirmLabel: `Resetar os links de convite de todos os grupos administrados da comunidade "${bucket.community!.name}"?`,
+                            })
+                          }
+                        >
+                          <AnimatedIconsax name="link" size={14} />
+                          <span>Resetar Links da Comunidade</span>
+                        </RippleButton>
                       </div>
                     )}
                   </div>
@@ -698,6 +887,13 @@ export function GroupsTab({ onNavigate }: { onNavigate?: (tab: AppTab) => void }
                           <div className="flex flex-wrap items-center justify-between gap-3">
                             <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked={selectedGroupIds.includes(g.id)}
+                                  onChange={() => toggleGroupSelection(g.id)}
+                                  title="Selecionar este grupo para reset de link em lote"
+                                  className="w-4 h-4 rounded accent-[var(--accent)] cursor-pointer shrink-0"
+                                />
                                 <span className="font-bold text-sm text-[var(--foreground)]">{g.name}</span>
                                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${kind.tone}`}>
                                   {kind.label}
@@ -727,6 +923,20 @@ export function GroupsTab({ onNavigate }: { onNavigate?: (tab: AppTab) => void }
                                 }
                                 back={<span>{g.isLocked ? 'Liberar Agora' : 'Trancar Agora'}</span>}
                               />
+                              <RippleButton
+                                variant="secondary"
+                                className="px-2.5 py-1.5"
+                                disabled={revokingLinks}
+                                onClick={() =>
+                                  handleBulkRevokeLinks({
+                                    groupIds: [g.id],
+                                    confirmLabel: `Resetar o link de convite de "${g.name}"?`,
+                                  })
+                                }
+                              >
+                                <AnimatedIconsax name="link" size={14} />
+                                <span>Resetar Link</span>
+                              </RippleButton>
                               <RippleButton variant="secondary" className="px-3 py-1.5" onClick={() => openGroupEditor(g)}>
                                 <AnimatedIconsax name="setting" size={14} />
                                 <span>Avançado & Regras</span>
@@ -941,6 +1151,11 @@ export function GroupsTab({ onNavigate }: { onNavigate?: (tab: AppTab) => void }
                         <FragmentSetRows
                           key={set.key}
                           setKey={set.key}
+                          communityId={set.isStandalone ? null : set.key}
+                          isCommunitySelected={!set.isStandalone && selectedCommunityIds.includes(set.key)}
+                          onToggleSelectCommunity={() => toggleCommunitySelection(set.key)}
+                          selectedGroupIds={selectedGroupIds}
+                          onToggleSelectGroup={toggleGroupSelection}
                           title={set.title}
                           subtitle={set.subtitle}
                           staffName={set.staffName}
@@ -954,6 +1169,12 @@ export function GroupsTab({ onNavigate }: { onNavigate?: (tab: AppTab) => void }
                           adminGroupJids={adminGroupJids}
                           onEdit={openGroupEditor}
                           onToggleLock={handleManualSetting}
+                          onRevokeGroup={(g) =>
+                            handleBulkRevokeLinks({
+                              groupIds: [g.id],
+                              confirmLabel: `Resetar o link de convite de "${g.name}"?`,
+                            })
+                          }
                         />
                       );
                     })}
@@ -1064,7 +1285,16 @@ export function GroupsTab({ onNavigate }: { onNavigate?: (tab: AppTab) => void }
                   className="p-3.5 rounded-xl bg-[var(--surface)] border border-[var(--border)] flex flex-col justify-between gap-2"
                 >
                   <div>
-                    <div className="font-bold text-sm">{c.name}</div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={selectedCommunityIds.includes(c.id)}
+                        onChange={() => toggleCommunitySelection(c.id)}
+                        title="Selecionar comunidade para reset de link"
+                        className="w-4 h-4 rounded accent-[var(--accent)] cursor-pointer shrink-0"
+                      />
+                      <div className="font-bold text-sm truncate">{c.name}</div>
+                    </div>
                     <div className="text-[11px] text-[var(--accent)] mt-0.5">
                       Staff: {c.adminGroupName || 'Não definido'}
                     </div>
@@ -1072,19 +1302,33 @@ export function GroupsTab({ onNavigate }: { onNavigate?: (tab: AppTab) => void }
                       {c.groupsCount} grupo(s) • {c.adminGroupsCount || 0} admin • {c.totalParticipants || 0} membros
                     </div>
                   </div>
-                  <div className="flex items-center justify-between pt-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingCommId(c.id);
-                        setCommName(c.name);
-                        setCommAdminJid(c.adminGroupJid || '');
-                        setCommSelectedGroups(groups.filter((g) => g.communityId === c.id).map((g) => g.id));
-                      }}
-                      className="text-xs text-emerald-400 font-semibold hover:underline cursor-pointer"
-                    >
-                      Editar
-                    </button>
+                  <div className="flex items-center justify-between pt-1 gap-2">
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingCommId(c.id);
+                          setCommName(c.name);
+                          setCommAdminJid(c.adminGroupJid || '');
+                          setCommSelectedGroups(groups.filter((g) => g.communityId === c.id).map((g) => g.id));
+                        }}
+                        className="text-xs text-emerald-400 font-semibold hover:underline cursor-pointer"
+                      >
+                        Editar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleBulkRevokeLinks({
+                            communityIds: [c.id],
+                            confirmLabel: `Resetar links dos grupos administrados da comunidade "${c.name}"?`,
+                          })
+                        }
+                        className="text-xs text-[var(--accent)] font-semibold hover:underline cursor-pointer"
+                      >
+                        Resetar Links
+                      </button>
+                    </div>
                     <IconButton
                       icon="trash"
                       tone="rose"
@@ -1108,11 +1352,53 @@ export function GroupsTab({ onNavigate }: { onNavigate?: (tab: AppTab) => void }
         onClose={() => setActiveGroup(null)}
         title={activeGroup ? `Configuração Avançada — ${activeGroup.name}` : ''}
         subtitle={activeGroup?.groupJid}
+        size="xl"
+        footer={
+          activeGroup ? (
+            <>
+              {activeGroup.botIsAdmin && (
+                <RippleButton
+                  variant="secondary"
+                  disabled={revokingLinks}
+                  onClick={() =>
+                    handleBulkRevokeLinks({
+                      groupIds: [activeGroup.id],
+                      confirmLabel: `Resetar o link de convite de "${activeGroup.name}" agora?`,
+                    })
+                  }
+                >
+                  <AnimatedIconsax name="link" size={15} />
+                  <span>{revokingLinks ? 'Resetando...' : 'Resetar Link deste Grupo'}</span>
+                </RippleButton>
+              )}
+              <RippleButton variant="secondary" onClick={() => setActiveGroup(null)}>
+                <span>Fechar</span>
+              </RippleButton>
+              <RippleButton onClick={handleSaveGroupConfig} disabled={saving}>
+                <AnimatedIconsax name="tickCircle" size={16} />
+                <span>{saving ? 'Salvando...' : 'Salvar Regras do Grupo'}</span>
+              </RippleButton>
+            </>
+          ) : undefined
+        }
       >
         {activeGroup && draftConfig && (
-          <div className="space-y-4">
+          <div className="space-y-4 min-w-0">
+            {feedback && (
+              <div
+                className={`p-3 rounded-xl border text-xs flex items-center gap-2 ${
+                  feedback.type === 'ok'
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                    : 'bg-rose-500/10 border-rose-500/30 text-rose-400'
+                }`}
+              >
+                <AnimatedIconsax name={feedback.type === 'ok' ? 'tickCircle' : 'warning'} size={16} />
+                <span className="min-w-0 break-words">{feedback.text}</span>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <div>
+              <div className="min-w-0">
                 <label className="block text-[var(--muted)] mb-1">Comunidade</label>
                 <select
                   value={draftCommunityId}
@@ -1127,7 +1413,7 @@ export function GroupsTab({ onNavigate }: { onNavigate?: (tab: AppTab) => void }
                   ))}
                 </select>
               </div>
-              <div>
+              <div className="min-w-0">
                 <label className="block text-[var(--muted)] mb-1">Chip Titular</label>
                 <select
                   value={draftInstanceId}
@@ -1142,7 +1428,7 @@ export function GroupsTab({ onNavigate }: { onNavigate?: (tab: AppTab) => void }
                   ))}
                 </select>
               </div>
-              <div>
+              <div className="min-w-0">
                 <label className="block text-[var(--muted)] mb-1">Staff Override</label>
                 <select
                   value={draftAdminOverride}
@@ -1161,6 +1447,8 @@ export function GroupsTab({ onNavigate }: { onNavigate?: (tab: AppTab) => void }
 
             <AnimatedTabs
               value={groupSubTab}
+              wrap
+              className="w-full"
               onChange={(tabVal) => {
                 setGroupSubTab(tabVal);
                 if (tabVal === 'requests' && activeGroup) {
@@ -1176,7 +1464,7 @@ export function GroupsTab({ onNavigate }: { onNavigate?: (tab: AppTab) => void }
                 { id: 'shield', label: 'Blindagem', icon: 'shieldSecurity' },
                 { id: 'ai', label: 'Agente IA', icon: 'magic' },
                 { id: 'rules', label: 'Regras PT-BR', icon: 'document' },
-                { id: 'engagement', label: 'Strikes, Agenda & Ranking', icon: 'activity' },
+                { id: 'engagement', label: 'Strikes & Ranking', icon: 'activity' },
               ]}
             />
 
@@ -1204,8 +1492,8 @@ export function GroupsTab({ onNavigate }: { onNavigate?: (tab: AppTab) => void }
                     <input
                       type="number"
                       min={3}
-                      max={30}
-                      value={draftConfig.historyMessagesCount || 12}
+                      max={50}
+                      value={draftConfig.historyMessagesCount || 25}
                       onChange={(e) =>
                         setDraftConfig({ ...draftConfig, historyMessagesCount: Number(e.target.value) })
                       }
@@ -1534,7 +1822,7 @@ export function GroupsTab({ onNavigate }: { onNavigate?: (tab: AppTab) => void }
                   </LiquidButton>
                 </div>
                 {generatedRules && (
-                  <pre className="p-3.5 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-xs text-[var(--foreground)] whitespace-pre-wrap font-sans">
+                  <pre className="p-3.5 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-xs text-[var(--foreground)] whitespace-pre-wrap break-words max-h-64 overflow-y-auto font-sans">
                     {generatedRules}
                   </pre>
                 )}
@@ -1793,24 +2081,93 @@ export function GroupsTab({ onNavigate }: { onNavigate?: (tab: AppTab) => void }
                 </div>
               </div>
             )}
+          </div>
+        )}
+      </AnimatedSheet>
 
-            <div className="flex justify-end gap-2 pt-3 border-t border-[var(--separator)]">
-              <RippleButton variant="secondary" onClick={() => setActiveGroup(null)}>
+      {/* DIALOG RESULTADO DE RESET DE LINKS EM LOTE */}
+      <AnimatedDialog
+        open={Boolean(revokeReport)}
+        onClose={() => setRevokeReport(null)}
+        title="Links de Convite Atualizados"
+      >
+        {revokeReport && (
+          <div className="space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)]">
+              <span>
+                Total: <strong>{revokeReport.total}</strong> • Sucesso:{' '}
+                <strong className="text-emerald-400">{revokeReport.succeeded}</strong> • Falha:{' '}
+                <strong className="text-rose-400">{revokeReport.failed}</strong>
+              </span>
+              {revokeReport.results.some((r) => r.ok && r.inviteUrl) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const text = revokeReport.results
+                      .filter((r) => r.ok && r.inviteUrl)
+                      .map((r) => `${r.name}: ${r.inviteUrl}`)
+                      .join('\n');
+                    navigator.clipboard?.writeText(text).catch(() => {});
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-[var(--accent)]/15 text-[var(--accent)] font-semibold cursor-pointer"
+                >
+                  Copiar Todos os Links
+                </button>
+              )}
+            </div>
+
+            <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+              {revokeReport.results.map((item) => (
+                <div
+                  key={item.groupId}
+                  className="p-2.5 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)] space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-[var(--foreground)] truncate">{item.name}</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                        item.ok ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'
+                      }`}
+                    >
+                      {item.ok ? 'Resetado' : 'Falhou'}
+                    </span>
+                  </div>
+                  {item.inviteUrl ? (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[11px] text-[var(--accent)] truncate">{item.inviteUrl}</span>
+                      <button
+                        type="button"
+                        onClick={() => navigator.clipboard?.writeText(item.inviteUrl!).catch(() => {})}
+                        className="px-2 py-0.5 rounded border border-[var(--border)] text-[10px] font-semibold shrink-0 cursor-pointer"
+                      >
+                        Copiar
+                      </button>
+                    </div>
+                  ) : (
+                    item.error && <div className="text-[11px] text-rose-400 break-words">{item.error}</div>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="flex justify-end pt-2 border-t border-[var(--separator)]">
+              <RippleButton onClick={() => setRevokeReport(null)}>
                 <span>Fechar</span>
-              </RippleButton>
-              <RippleButton onClick={handleSaveGroupConfig} disabled={saving}>
-                <AnimatedIconsax name="tickCircle" size={16} />
-                <span>{saving ? 'Salvando...' : 'Salvar Regras do Grupo'}</span>
               </RippleButton>
             </div>
           </div>
         )}
-      </AnimatedSheet>
+      </AnimatedDialog>
     </div>
   );
 }
 
 function FragmentSetRows({
+  communityId,
+  isCommunitySelected,
+  onToggleSelectCommunity,
+  selectedGroupIds,
+  onToggleSelectGroup,
   title,
   subtitle,
   staffName,
@@ -1824,8 +2181,14 @@ function FragmentSetRows({
   adminGroupJids,
   onEdit,
   onToggleLock,
+  onRevokeGroup,
 }: {
   setKey: string;
+  communityId: string | null;
+  isCommunitySelected: boolean;
+  onToggleSelectCommunity: () => void;
+  selectedGroupIds: string[];
+  onToggleSelectGroup: (id: string) => void;
   title: string;
   subtitle: string;
   staffName: string | null;
@@ -1839,6 +2202,7 @@ function FragmentSetRows({
   adminGroupJids: Set<string>;
   onEdit: (g: WhatsAppGroup) => void;
   onToggleLock: (id: string, action: 'open' | 'close') => void;
+  onRevokeGroup: (g: WhatsAppGroup) => void;
 }) {
   return (
     <>
@@ -1849,6 +2213,16 @@ function FragmentSetRows({
         <td colSpan={7} className="p-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
+              {communityId && (
+                <input
+                  type="checkbox"
+                  checked={isCommunitySelected}
+                  onChange={onToggleSelectCommunity}
+                  onClick={(e) => e.stopPropagation()}
+                  title="Selecionar toda a comunidade para reset de link"
+                  className="w-4 h-4 rounded accent-[var(--accent)] cursor-pointer shrink-0"
+                />
+              )}
               <span
                 className={`w-6 h-6 rounded-lg bg-[var(--surface)] border border-[var(--border)] flex items-center justify-center transition-transform ${
                   isExpanded ? 'rotate-0' : '-rotate-90'
@@ -1891,13 +2265,26 @@ function FragmentSetRows({
           return (
             <tr key={g.id} className="hover:bg-[var(--surface-secondary)]/35 transition-colors">
               <td className="p-3.5 pl-10">
-                <div className="font-semibold text-[var(--foreground)]">{g.name}</div>
-                <div className="text-[11px] text-[var(--muted)] font-mono">{g.groupJid}</div>
-                {g.syncedAt && (
-                  <div className="text-[10px] text-[var(--muted)] mt-0.5">
-                    Sincronizado: {new Date(g.syncedAt).toLocaleString('pt-BR')}
+                <div className="flex items-start gap-2.5">
+                  {g.botIsAdmin && (
+                    <input
+                      type="checkbox"
+                      checked={selectedGroupIds.includes(g.id)}
+                      onChange={() => onToggleSelectGroup(g.id)}
+                      title="Selecionar grupo para reset de link"
+                      className="w-4 h-4 mt-0.5 rounded accent-[var(--accent)] cursor-pointer shrink-0"
+                    />
+                  )}
+                  <div className="min-w-0">
+                    <div className="font-semibold text-[var(--foreground)]">{g.name}</div>
+                    <div className="text-[11px] text-[var(--muted)] font-mono">{g.groupJid}</div>
+                    {g.syncedAt && (
+                      <div className="text-[10px] text-[var(--muted)] mt-0.5">
+                        Sincronizado: {new Date(g.syncedAt).toLocaleString('pt-BR')}
+                      </div>
+                    )}
                   </div>
-                )}
+                </div>
               </td>
               <td className="p-3.5">
                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${kind.tone}`}>
@@ -1968,12 +2355,19 @@ function FragmentSetRows({
               <td className="p-3.5">
                 <div className="flex justify-end gap-1.5">
                   {g.botIsAdmin && (
-                    <IconButton
-                      icon={g.isLocked ? 'unlock' : 'lock'}
-                      tone="amber"
-                      title={g.isLocked ? 'Abrir Chat Agora' : 'Fechar Chat Agora'}
-                      onClick={() => onToggleLock(g.id, g.isLocked ? 'open' : 'close')}
-                    />
+                    <>
+                      <IconButton
+                        icon="link"
+                        title="Resetar Link de Convite"
+                        onClick={() => onRevokeGroup(g)}
+                      />
+                      <IconButton
+                        icon={g.isLocked ? 'unlock' : 'lock'}
+                        tone="amber"
+                        title={g.isLocked ? 'Abrir Chat Agora' : 'Fechar Chat Agora'}
+                        onClick={() => onToggleLock(g.id, g.isLocked ? 'open' : 'close')}
+                      />
+                    </>
                   )}
                   <RippleButton variant="secondary" className="px-2.5 py-1" onClick={() => onEdit(g)}>
                     <span>Configurar</span>

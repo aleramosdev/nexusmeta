@@ -193,3 +193,88 @@ export async function recordMemoryMessage(params: {
     );
   } catch {}
 }
+
+export interface BulkRevokeTarget {
+  id?: string;
+  groupJid: string;
+  name: string;
+  assignedInstanceId?: string | null;
+  botIsAdmin?: boolean;
+}
+
+export interface BulkRevokeResultItem {
+  groupId: string;
+  groupJid: string;
+  name: string;
+  ok: boolean;
+  inviteUrl?: string;
+  error?: string;
+}
+
+/**
+ * Revoga e regenera em lote os links de convite dos grupos/comunidades informados.
+ */
+export async function revokeInviteLinksBatch(params: {
+  targets: BulkRevokeTarget[];
+  resolveSocket: (
+    groupJid: string,
+    preferredInstanceId?: string | null
+  ) => { instanceId: string; sock: any } | null;
+  delayMs?: number;
+}): Promise<BulkRevokeResultItem[]> {
+  const results: BulkRevokeResultItem[] = [];
+  const delayMs = params.delayMs ?? 150;
+
+  for (let i = 0; i < params.targets.length; i++) {
+    const t = params.targets[i];
+    const groupId = t.id || t.groupJid;
+
+    if (t.botIsAdmin === false) {
+      results.push({
+        groupId,
+        groupJid: t.groupJid,
+        name: t.name,
+        ok: false,
+        error: 'Bot não é administrador deste grupo.',
+      });
+      continue;
+    }
+
+    const conn = params.resolveSocket(t.groupJid, t.assignedInstanceId);
+    if (!conn?.sock || typeof conn.sock.groupRevokeInvite !== 'function') {
+      results.push({
+        groupId,
+        groupJid: t.groupJid,
+        name: t.name,
+        ok: false,
+        error: 'Nenhum chip conectado com suporte a revogação de convite.',
+      });
+      continue;
+    }
+
+    try {
+      const code = await conn.sock.groupRevokeInvite(t.groupJid);
+      results.push({
+        groupId,
+        groupJid: t.groupJid,
+        name: t.name,
+        ok: true,
+        inviteUrl: code ? `https://chat.whatsapp.com/${code}` : undefined,
+      });
+    } catch (err: any) {
+      results.push({
+        groupId,
+        groupJid: t.groupJid,
+        name: t.name,
+        ok: false,
+        error: err?.message || 'Não foi possível revogar o link (verifique se o bot é admin).',
+      });
+    }
+
+    if (delayMs > 0 && i < params.targets.length - 1) {
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+  }
+
+  return results;
+}

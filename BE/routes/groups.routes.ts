@@ -6,7 +6,7 @@ import { fridayEngine } from '../services/ai/fridayEngine.js';
 import { buildCsvDocument } from '../services/audit/csvHelper.js';
 import { logService } from '../services/audit/logService.js';
 import { tenantService } from '../services/tenantService.js';
-import { mergeGroupConfig } from '../services/whatsapp/groupHelper.js';
+import { type BulkRevokeTarget, mergeGroupConfig, revokeInviteLinksBatch } from '../services/whatsapp/groupHelper.js';
 import { sendQueue } from '../services/whatsapp/sendQueue.js';
 import { sessionManager } from '../services/whatsapp/sessionManager.js';
 
@@ -58,6 +58,102 @@ router.post('/sync-all', requireActiveSubscription, async (req, res) => {
     res.json({ success: true, ...summary });
   } catch (err: any) {
     res.status(400).json({ success: false, error: err?.message });
+  }
+});
+
+router.post('/bulk-revoke-links', requireActiveSubscription, async (req, res) => {
+  try {
+    const tenantId = req.effectiveTenantId!;
+    const allAdminGroups = Boolean(req.body?.allAdminGroups);
+    const groupIds: string[] = Array.isArray(req.body?.groupIds)
+      ? Array.from(new Set(req.body.groupIds.map((x: any) => String(x || '').trim()).filter(Boolean)))
+      : [];
+    const communityIds: string[] = Array.isArray(req.body?.communityIds)
+      ? Array.from(new Set(req.body.communityIds.map((x: any) => String(x || '').trim()).filter(Boolean)))
+      : [];
+
+    if (!allAdminGroups && groupIds.length === 0 && communityIds.length === 0) {
+      res.status(400).json({
+        success: false,
+        error: 'Selecione ao menos uma comunidade, um grupo ou escolha todos onde é administrador.',
+      });
+      return;
+    }
+
+    let rows: any[] = [];
+    if (allAdminGroups) {
+      rows = await query<any>(
+        `SELECT id, group_jid, name, assigned_instance_id, bot_is_admin
+         FROM whatsapp_groups
+         WHERE tenant_id = ? AND bot_is_admin = TRUE
+         ORDER BY name ASC`,
+        [tenantId]
+      );
+    } else {
+      const clauses: string[] = [];
+      const params: any[] = [tenantId];
+      if (groupIds.length > 0) {
+        clauses.push(`id IN (${groupIds.map(() => '?').join(',')})`);
+        params.push(...groupIds);
+      }
+      if (communityIds.length > 0) {
+        clauses.push(`(community_id IN (${communityIds.map(() => '?').join(',')}) AND bot_is_admin = TRUE)`);
+        params.push(...communityIds);
+      }
+      rows = await query<any>(
+        `SELECT id, group_jid, name, assigned_instance_id, bot_is_admin
+         FROM whatsapp_groups
+         WHERE tenant_id = ? AND (${clauses.join(' OR ')})
+         ORDER BY name ASC`,
+        params
+      );
+    }
+
+    if (rows.length === 0) {
+      res.status(404).json({
+        success: false,
+        error: 'Nenhum grupo elegível encontrado para redefinir o link.',
+      });
+      return;
+    }
+
+    const targets: BulkRevokeTarget[] = rows.map((r) => ({
+      id: r.id,
+      groupJid: r.group_jid,
+      name: r.name,
+      assignedInstanceId: r.assigned_instance_id || null,
+      botIsAdmin: Boolean(r.bot_is_admin),
+    }));
+
+    const results = await revokeInviteLinksBatch({
+      targets,
+      resolveSocket: (groupJid, preferredInstanceId) =>
+        sessionManager.resolveSocketForGroup(tenantId, groupJid, preferredInstanceId),
+      delayMs: targets.length > 1 ? 150 : 0,
+    });
+
+    const succeeded = results.filter((r) => r.ok).length;
+    const failed = results.length - succeeded;
+
+    await logService.record({
+      tenantId,
+      category: 'system',
+      severity: 'action',
+      actorName: req.user!.username,
+      title: `Links redefinidos em lote: ${succeeded}/${results.length} grupo(s)/comunidade(s)`,
+      actionTaken: 'bulk_revoke_invite_links',
+      details: { allAdminGroups, groupIds, communityIds, total: results.length, succeeded, failed },
+    });
+
+    res.json({
+      success: true,
+      total: results.length,
+      succeeded,
+      failed,
+      results,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message });
   }
 });
 

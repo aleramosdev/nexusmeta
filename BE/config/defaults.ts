@@ -40,9 +40,9 @@ export function createDefaultGroupConfig(): GroupConfig {
     reactOnApproved: false,
     approvedEmoji: '',
 
-    autoApproveJoinRequests: false,
+    autoApproveJoinRequests: true,
     autoSendHistoryOnJoin: true,
-    historyMessagesCount: 12,
+    historyMessagesCount: 25,
     aiAnalyzeStickersAndImages: true,
     aiAnalyzeAudio: true,
     quarantineUncertainMedia: true,

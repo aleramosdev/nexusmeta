@@ -42,7 +42,7 @@ export const DEFAULT_SYSTEM_COMMANDS: DefaultCommandSeed[] = [
   { commandKey: 'meuperfil', triggerName: 'eu', aliases: ['perfil', 'meustatus'], prefix: '!', permission: 'ALL', description: 'Mostra suas mensagens, advertências e apresentação', category: 'geral' },
   { commandKey: 'ranking', triggerName: 'ranking', aliases: ['top', 'ativos'], prefix: '!', permission: 'ALL', description: 'Exibe os membros mais participativos do grupo', category: 'geral' },
 
-  // Grupo & Equipe (8)
+  // Grupo & Equipe (10)
   { commandKey: 'status', triggerName: 'painel', aliases: ['estado', 'situacao'], prefix: '!', permission: 'ADMINS', description: 'Mostra o estado de proteções, IA e horários do grupo', category: 'grupo' },
   { commandKey: 'fechar', triggerName: 'fechar', aliases: ['trancar', 'silenciar'], prefix: '!', permission: 'ADMINS', description: 'Fecha o grupo permitindo mensagens apenas de admins', category: 'grupo' },
   { commandKey: 'abrir', triggerName: 'abrir', aliases: ['liberar', 'destrancar'], prefix: '!', permission: 'ADMINS', description: 'Reabre o grupo para mensagens de todos os membros', category: 'grupo' },
@@ -51,6 +51,8 @@ export const DEFAULT_SYSTEM_COMMANDS: DefaultCommandSeed[] = [
   { commandKey: 'staff', triggerName: 'equipe', aliases: ['chamaradm', 'socorro'], prefix: '!', permission: 'ADMINS', description: 'Envia alerta prioritário para o grupo da administração', category: 'grupo' },
   { commandKey: 'todos', triggerName: 'todos', aliases: ['marcartodos', 'geral'], prefix: '!', permission: 'ADMINS', description: 'Menciona todos os membros do grupo em aviso oficial', category: 'grupo' },
   { commandKey: 'linkgrupo', triggerName: 'link', aliases: ['convite', 'linkconvite'], prefix: '!', permission: 'ADMINS', description: 'Gera e exibe o link oficial de convite do grupo', category: 'grupo' },
+  { commandKey: 'revogarlink', triggerName: 'reset', aliases: ['novolink', 'resetar', 'resetlink', 'redefinirlink'], prefix: '!', permission: 'ADMINS', description: 'Reseta o link de convite deste grupo e gera um novo', category: 'grupo' },
+  { commandKey: 'resettodos', triggerName: 'reset_todos', aliases: ['resettodos', 'resetartodos', 'resetar_todos'], prefix: '!', permission: 'ADMINS', description: 'Reseta os links de todos os grupos e comunidades onde você e o bot são admins', category: 'grupo' },
 
   // Moderação (7)
   { commandKey: 'warns', triggerName: 'advertencias', aliases: ['faltas', 'pontos'], prefix: '!', permission: 'ALL', description: 'Consulta a contagem de advertências de um membro', category: 'moderacao' },
@@ -70,7 +72,7 @@ export const DEFAULT_SYSTEM_COMMANDS: DefaultCommandSeed[] = [
   { commandKey: 'bloquear', triggerName: 'bloquear', aliases: ['rejeitar', 'recusar'], prefix: '!', permission: 'ADMINS', description: 'Bloqueia mídia em revisão (!bloquear REV-XXXX [banir])', category: 'seguranca' },
   { commandKey: 'antiflood', triggerName: 'antiflood', aliases: ['rajada', 'travaspam'], prefix: '!', permission: 'ADMINS', description: 'Liga ou desliga proteção contra rajada de mensagens', category: 'seguranca' },
 
-  // IA, Mensagens & Apresentação (10)
+  // IA, Mensagens & Apresentação (9)
   { commandKey: 'historico', triggerName: 'historico', aliases: ['ultimas', 'mensagens'], prefix: '!', permission: 'ALL', description: 'Envia as últimas mensagens registradas no grupo', category: 'automacao' },
   { commandKey: 'resumir', triggerName: 'resumir', aliases: ['resumochat', 'sintese'], prefix: '!', permission: 'ALL', description: 'Usa a IA para resumir os últimos assuntos do grupo', category: 'automacao' },
   { commandKey: 'perguntar', triggerName: 'perguntar', aliases: ['pergunte', 'responder'], prefix: '!', permission: 'ALL', description: 'Faz uma pergunta direta para a Inteligência Artificial', category: 'automacao' },
@@ -80,7 +82,6 @@ export const DEFAULT_SYSTEM_COMMANDS: DefaultCommandSeed[] = [
   { commandKey: 'ia', triggerName: 'ia', aliases: ['robo', 'inteligencia'], prefix: '!', permission: 'ADMINS', description: 'Liga ou desliga a IA no grupo (!ia ligar|desligar)', category: 'automacao' },
   { commandKey: 'noturno', triggerName: 'noturno', aliases: ['modonoturno', 'dormir'], prefix: '!', permission: 'ADMINS', description: 'Agenda fechamento noturno (!noturno ligar 23:00 07:00)', category: 'automacao' },
   { commandKey: 'apresentacao', triggerName: 'apresentacao', aliases: ['apresentar', 'boasvindas'], prefix: '!', permission: 'ADMINS', description: 'Configura apresentação obrigatória (!apresentacao ligar 120)', category: 'automacao' },
-  { commandKey: 'revogarlink', triggerName: 'novolink', aliases: ['redefinirlink', 'trocarlink'], prefix: '!', permission: 'ADMINS', description: 'Revoga o link anterior do grupo e cria um novo convite', category: 'automacao' },
 ];
 
 const LEGACY_ENGLISH_TRIGGERS = new Set([
@@ -95,6 +96,7 @@ const LEGACY_ENGLISH_TRIGGERS = new Set([
   'status',
   'staff',
   'ping',
+  'novolink',
 ]);
 
 class CommandService {

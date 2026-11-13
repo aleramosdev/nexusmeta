@@ -371,11 +371,15 @@ CREATE TABLE IF NOT EXISTS group_recent_messages (
   tenant_id VARCHAR(64) NOT NULL,
   group_jid VARCHAR(120) NOT NULL,
   message_id VARCHAR(120) NULL,
+  sender_jid VARCHAR(120) NULL,
   sender_name VARCHAR(180) NOT NULL,
   message_type VARCHAR(32) NOT NULL DEFAULT 'text',
   message_text TEXT NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   sent_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  INDEX idx_recent_msgs (tenant_id, group_jid, sent_at)
+  UNIQUE KEY uniq_recent_msg (tenant_id, group_jid, message_id),
+  INDEX idx_recent_msgs (tenant_id, group_jid, sent_at),
+  INDEX idx_recent_msgs_created (tenant_id, group_jid, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS api_keys (

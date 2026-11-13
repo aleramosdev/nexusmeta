@@ -8,10 +8,13 @@ import { universalHashService } from '../security/universalHashService.js';
 import { blacklistService } from './blacklistService.js';
 import { commandService, type TenantCommand } from './commandService.js';
 import {
+  type BulkRevokeTarget,
   formatMinutesHuman,
   type GroupRecord,
+  isSenderGroupAdmin,
   notifyCommunityStaff,
   renderGroupTemplate,
+  revokeInviteLinksBatch,
 } from './groupHelper.js';
 import { cleanJidDigits, jidResolver } from './jidResolver.js';
 import { moderationEngine } from './moderationEngine.js';
@@ -28,6 +31,10 @@ export interface CommandContext {
   senderName: string;
   text: string;
   isAdmin: boolean;
+  resolveSocket?: (
+    groupJid: string,
+    preferredInstanceId?: string | null
+  ) => { instanceId: string; sock: any } | null;
 }
 
 class CommandRouter {
@@ -77,6 +84,13 @@ class CommandRouter {
       ask: 'perguntar',
       catchup: 'historico',
       resumo: 'historico',
+      reset: 'revogarlink',
+      novolink: 'revogarlink',
+      revogarlink: 'revogarlink',
+      reset_todos: 'resettodos',
+      resettodos: 'resettodos',
+      resetartodos: 'resettodos',
+      resetar_todos: 'resettodos',
     };
 
     const allCommands = await commandService.listCommands(ctx.tenantId);
@@ -948,16 +962,111 @@ class CommandRouter {
       }
 
       case 'revogarlink': {
-        if (typeof ctx.sock?.groupRevokeInvite !== 'function') {
-          await reply('[AVISO] Recurso de revogação indisponível nesta conexão.');
+        const res = await revokeInviteLinksBatch({
+          targets: [
+            {
+              id: ctx.group.id,
+              groupJid: ctx.group.groupJid,
+              name: ctx.group.name,
+              assignedInstanceId: ctx.group.assignedInstanceId,
+              botIsAdmin: ctx.group.botIsAdmin,
+            },
+          ],
+          resolveSocket:
+            ctx.resolveSocket || (() => ({ instanceId: ctx.instanceId, sock: ctx.sock })),
+          delayMs: 0,
+        });
+        const item = res[0];
+        if (item?.ok) {
+          await reply(
+            `[OK] Link anterior revogado! *Novo link oficial — ${ctx.group.name}:*\n${item.inviteUrl || '(link atualizado)'}`
+          );
+        } else {
+          await reply(
+            `[AVISO] Não foi possível revogar o link: ${item?.error || 'verifique se o bot é administrador do grupo.'}`
+          );
+        }
+        return;
+      }
+
+      case 'resettodos': {
+        const resolveSock =
+          ctx.resolveSocket || (() => ({ instanceId: ctx.instanceId, sock: ctx.sock }));
+        const rows = await query<any>(
+          `SELECT id, group_jid, name, assigned_instance_id, bot_is_admin
+           FROM whatsapp_groups
+           WHERE tenant_id = ? AND bot_is_admin = TRUE
+           ORDER BY name ASC`,
+          [ctx.tenantId]
+        );
+
+        const candidatesMap = new Map<string, BulkRevokeTarget>();
+        for (const r of rows) {
+          candidatesMap.set(r.group_jid, {
+            id: r.id,
+            groupJid: r.group_jid,
+            name: r.name,
+            assignedInstanceId: r.assigned_instance_id || null,
+            botIsAdmin: Boolean(r.bot_is_admin),
+          });
+        }
+        if (ctx.group.botIsAdmin && !candidatesMap.has(ctx.group.groupJid)) {
+          candidatesMap.set(ctx.group.groupJid, {
+            id: ctx.group.id,
+            groupJid: ctx.group.groupJid,
+            name: ctx.group.name,
+            assignedInstanceId: ctx.group.assignedInstanceId || null,
+            botIsAdmin: true,
+          });
+        }
+
+        // Garante que somente grupos onde TANTO o bot QUANTO o autor sao admins sejam resetados
+        const authorizedTargets: BulkRevokeTarget[] = [];
+        for (const target of candidatesMap.values()) {
+          if (target.groupJid === ctx.group.groupJid) {
+            if (ctx.isAdmin) authorizedTargets.push(target);
+            continue;
+          }
+          const conn = resolveSock(target.groupJid, target.assignedInstanceId);
+          if (!conn?.sock) continue;
+          const senderIsAdminHere = await isSenderGroupAdmin(
+            ctx.tenantId,
+            conn.sock,
+            target.groupJid,
+            ctx.senderJid
+          );
+          if (senderIsAdminHere) {
+            authorizedTargets.push(target);
+          }
+        }
+
+        if (authorizedTargets.length === 0) {
+          await reply(
+            '[AVISO] Nenhum grupo ou comunidade encontrado onde você e o bot sejam administradores.'
+          );
           return;
         }
-        try {
-          const code = await ctx.sock.groupRevokeInvite(ctx.group.groupJid);
-          await reply(`[OK] Link anterior revogado! *Novo link oficial:*\nhttps://chat.whatsapp.com/${code}`);
-        } catch {
-          await reply('[AVISO] Não foi possível revogar o link. Verifique se o bot é administrador do grupo.');
-        }
+
+        const results = await revokeInviteLinksBatch({
+          targets: authorizedTargets,
+          resolveSocket: resolveSock,
+          delayMs: authorizedTargets.length > 1 ? 100 : 0,
+        });
+
+        const okCount = results.filter((r) => r.ok).length;
+        const lines = results.map((r) =>
+          r.ok
+            ? `• *${r.name}*: ${r.inviteUrl || 'Link atualizado'}`
+            : `• *${r.name}*: [FALHA] ${r.error || 'erro desconhecido'}`
+        );
+
+        await sendQueue.sendHumanizedText(
+          ctx.instanceId,
+          ctx.sock,
+          ctx.group.groupJid,
+          `[OK] *Links redefinidos em ${okCount}/${results.length} grupo(s) administrado(s):*\n\n${lines.join('\n')}`,
+          { quoted: ctx.msg, simulateTyping: true, readKey: ctx.msg.key, splitLongMessages: true }
+        );
         return;
       }
 

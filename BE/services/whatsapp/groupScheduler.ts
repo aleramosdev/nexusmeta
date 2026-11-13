@@ -22,16 +22,23 @@ class GroupScheduler {
   private timer: NodeJS.Timeout | null = null;
   private isTicking = false;
   private resolveSocket: ResolveGroupSocketFn | null = null;
+  private reconcileJoinRequestsFn: (() => Promise<void>) | null = null;
 
-  public start(resolveSocketFn: ResolveGroupSocketFn): void {
+  public start(
+    resolveSocketFn: ResolveGroupSocketFn,
+    reconcileJoinRequestsFn?: () => Promise<void>
+  ): void {
     this.resolveSocket = resolveSocketFn;
+    if (reconcileJoinRequestsFn) {
+      this.reconcileJoinRequestsFn = reconcileJoinRequestsFn;
+    }
     if (this.timer) return;
     this.timer = setInterval(() => {
       this.tick().catch((err) => {
         console.error('[GroupScheduler] Erro no ciclo:', err?.message || err);
       });
     }, 30000);
-    console.log('[GroupScheduler] Watchdog de Modo Noturno e Apresentacoes iniciado (ciclo 30s).');
+    console.log('[GroupScheduler] Watchdog de Modo Noturno, Aprovações e Apresentacoes iniciado (ciclo 30s).');
   }
 
   public stop(): void {
@@ -48,6 +55,9 @@ class GroupScheduler {
       await this.processNightMode();
       await this.processPresentations();
       await this.processScheduledMessages();
+      if (this.reconcileJoinRequestsFn) {
+        await this.reconcileJoinRequestsFn().catch(() => {});
+      }
     } finally {
       this.isTicking = false;
     }

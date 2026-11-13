@@ -19,6 +19,7 @@ const dbState = vi.hoisted(() => ({
   tenantCommands: [] as any[],
   payments: [] as any[],
   outboundWebhooks: [] as any[],
+  recentMessages: [] as any[],
   executedQueries: [] as Array<{ sql: string; params: any[] }>,
 }));
 
@@ -70,6 +71,28 @@ vi.mock('../BD/connection.js', () => {
     if (upper.includes('FROM WHATSAPP_GROUPS G')) {
       const g = dbState.groups.get(`${params[0]}:${params[1]}`);
       return g ? [g] : [];
+    }
+    if (upper.includes('FROM WHATSAPP_GROUPS') && upper.includes('TENANT_ID = ?')) {
+      const tenantId = params[0];
+      let list = Array.from(dbState.groups.values()).filter((g) => g.tenant_id === tenantId);
+      if (upper.includes('BOT_IS_ADMIN = TRUE') && !upper.includes('OR')) {
+        list = list.filter((g) => Boolean(g.bot_is_admin));
+      } else if (upper.includes('ID IN (') || upper.includes('COMMUNITY_ID IN (')) {
+        const rest = params.slice(1);
+        const matchIds = new Set(rest.map(String));
+        list = list.filter(
+          (g) => matchIds.has(String(g.id)) || (g.community_id && matchIds.has(String(g.community_id)) && Boolean(g.bot_is_admin))
+        );
+      }
+      return list;
+    }
+    if (upper.includes('FROM GROUP_RECENT_MESSAGES')) {
+      const [tenantId, groupJid, limitRaw] = params;
+      const limit = Number(limitRaw || 25);
+      return dbState.recentMessages
+        .filter((m) => m.tenant_id === tenantId && m.group_jid === groupJid)
+        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+        .slice(0, limit);
     }
     if (upper.includes('FROM COMMUNITY_MEMBERS') && upper.includes('WARNS_COUNT')) {
       const [tenantId, groupJid, memberJid] = params;
@@ -182,6 +205,37 @@ vi.mock('../BD/connection.js', () => {
         reason: params[7] || 'Manual',
         is_active: 1,
       });
+    } else if (upper.includes('INSERT IGNORE INTO GROUP_RECENT_MESSAGES') || upper.includes('INSERT INTO GROUP_RECENT_MESSAGES')) {
+      const isWithId = upper.includes('VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      if (isWithId) {
+        const [id, tenant_id, group_jid, message_id, sender_jid, sender_name, message_type, message_text, created_at] = params;
+        if (!dbState.recentMessages.some((m) => m.tenant_id === tenant_id && m.group_jid === group_jid && m.message_id === message_id)) {
+          dbState.recentMessages.push({
+            id,
+            tenant_id,
+            group_jid,
+            message_id,
+            sender_jid,
+            sender_name,
+            message_type,
+            message_text,
+            created_at: created_at instanceof Date ? created_at.toISOString() : created_at || new Date().toISOString(),
+          });
+        }
+      } else {
+        const [id, tenant_id, group_jid, sender_jid, sender_name, message_type, message_text, created_at] = params;
+        dbState.recentMessages.push({
+          id,
+          tenant_id,
+          group_jid,
+          message_id: null,
+          sender_jid,
+          sender_name,
+          message_type,
+          message_text,
+          created_at: created_at instanceof Date ? created_at.toISOString() : created_at || new Date().toISOString(),
+        });
+      }
     } else if (upper.includes('UPDATE MANUAL_REVIEW_TICKETS')) {
       const ticketId = params[params.length - 1];
       const existing = dbState.reviewTickets.get(ticketId);
@@ -210,6 +264,19 @@ vi.mock('@whiskeysockets/baileys', async () => {
     Browsers: { ubuntu: () => ['Ubuntu', 'Chrome', '1.0.0'] },
     fetchLatestBaileysVersion: vi.fn(async () => ({ version: [2, 3000, 1] })),
     downloadMediaMessage: vi.fn(async (msg: any) => msg.__mockBuffer || Buffer.from('mock-media-bytes-1234567890123456')),
+    proto: {
+      HistorySync: {
+        HistorySyncType: {
+          INITIAL_BOOTSTRAP: 0,
+          INITIAL_STATUS_V3: 1,
+          FULL: 2,
+          RECENT: 3,
+          PUSH_NAME: 4,
+          NON_BLOCKING_DATA: 5,
+          ON_DEMAND: 6,
+        },
+      },
+    },
   };
 });
 
@@ -283,6 +350,7 @@ function createMockSock() {
   const kickedMembers: Array<{ groupJid: string; participants: string[]; action: string }> = [];
   const groupSettings: Array<{ groupJid: string; mode: string }> = [];
   const joinDecisions: Array<{ groupJid: string; participants: string[]; action: string }> = [];
+  const revokedInvites: string[] = [];
 
   const sock = {
     user: { id: '5511999990000:1@s.whatsapp.net' },
@@ -304,9 +372,14 @@ function createMockSock() {
       groupSettings.push({ groupJid, mode });
       return {};
     }),
+    groupRevokeInvite: vi.fn(async (groupJid: string) => {
+      revokedInvites.push(groupJid);
+      return `RESET-${groupJid.replace(/[^0-9]/g, '').slice(-6)}`;
+    }),
+    groupRequestParticipantsList: vi.fn(async () => []),
     groupRequestParticipantsUpdate: vi.fn(async (groupJid: string, participants: string[], action: string) => {
       joinDecisions.push({ groupJid, participants, action });
-      return [];
+      return participants.map((jid) => ({ status: '200', jid }));
     }),
     groupMetadata: vi.fn(async (groupJid: string) => ({
       id: groupJid,
@@ -321,7 +394,7 @@ function createMockSock() {
     sendPresenceUpdate: vi.fn(async () => {}),
   };
 
-  return { sock, sentMessages, deletedKeys, kickedMembers, groupSettings, joinDecisions };
+  return { sock, sentMessages, deletedKeys, kickedMembers, groupSettings, joinDecisions, revokedInvites };
 }
 
 function buildTestGroup(overrides?: Partial<GroupRecord> & { configOverrides?: Partial<GroupRecord['config']> }): GroupRecord {
@@ -734,6 +807,7 @@ describe('Simulacao Completa do Bot WhatsApp (Ataques, N8N/Mod, DDI, NSFW, QR, I
     dbState.groups.clear();
     dbState.reviewTickets.clear();
     dbState.tenantCommands = [];
+    dbState.recentMessages = [];
     commandService.invalidateCache(TENANT_A);
 
     dbState.tenants.set(TENANT_A, {
@@ -1422,7 +1496,7 @@ describe('Simulacao Completa do Bot WhatsApp (Ataques, N8N/Mod, DDI, NSFW, QR, I
     expect(sentMessages.length).toBe(triggers.length);
     for (const msg of sentMessages) {
       expect(msg.text).toContain('CENTRAL DE COMANDOS');
-      expect(msg.text).toContain('Total de *38* comandos ativos');
+      expect(msg.text).toContain('Total de *39* comandos ativos');
       expect(msg.text).toContain('!comandos');
       expect(msg.text).toContain('!fechar');
       expect(msg.text).toContain('!listanegra');
@@ -1437,7 +1511,8 @@ describe('Simulacao Completa do Bot WhatsApp (Ataques, N8N/Mod, DDI, NSFW, QR, I
       expect(msg.text).toContain('!painel');
       expect(msg.text).toContain('!equipe');
       expect(msg.text).toContain('!resumir');
-      expect(msg.text).toContain('!novolink');
+      expect(msg.text).toContain('!reset');
+      expect(msg.text).toContain('!reset_todos');
       expect(msg.text).toContain('!antiflood');
       expect(msg.text).toContain('!perguntar');
       expect(msg.text).not.toContain('!ping');
@@ -1519,5 +1594,283 @@ describe('Simulacao Completa do Bot WhatsApp (Ataques, N8N/Mod, DDI, NSFW, QR, I
       (env as any).mercadoPagoAccessToken = prevMpToken;
       fetchSpy.mockRestore();
     }
+  });
+
+  it('Cenario M — Auto-aprovacao de novos membros + sincronizacao e envio do historico do WhatsApp ao entrar', async () => {
+    const defaultCfg = createDefaultGroupConfig();
+    expect(defaultCfg.autoApproveJoinRequests).toBe(true);
+    expect(defaultCfg.autoSendHistoryOnJoin).toBe(true);
+
+    const { sock, sentMessages, joinDecisions } = createMockSock();
+    const group = buildTestGroup({
+      groupJid: '120363888777666555@g.us',
+      configOverrides: {
+        antiRaidEnabled: false,
+        autoApproveJoinRequests: true,
+        autoSendHistoryOnJoin: true,
+        historyMessagesCount: 20,
+      },
+    });
+
+    dbState.groups.set(`${TENANT_A}:${group.groupJid}`, {
+      id: group.id,
+      tenant_id: TENANT_A,
+      group_jid: group.groupJid,
+      community_id: group.communityId,
+      community_name: group.communityName,
+      admin_group_jid_override: group.adminGroupJid,
+      name: group.name,
+      description: group.description,
+      participants_count: 15,
+      assigned_instance_id: 'inst-m1',
+      bot_is_admin: 1,
+      config_json: JSON.stringify(group.config),
+    });
+
+    const rt = {
+      id: 'inst-m1',
+      tenantId: TENANT_A,
+      role: 'PRIMARY',
+      status: 'connected',
+      userPhone: '5511999990000',
+      userName: 'Bot Admin',
+      sock,
+      failoverPriority: 1,
+    };
+    (sessionManager as any).instances.set('inst-m1', rt);
+
+    // 1. WhatsApp envia historico inicial/recente via messaging-history.set
+    await (sessionManager as any).handleHistorySync(rt, {
+      lidPnMappings: [{ lid: '998877665544@lid', pn: '5511955551111@s.whatsapp.net' }],
+      messages: [
+        {
+          key: { id: 'hist-1', remoteJid: group.groupJid, fromMe: false, participant: '5511911112222@s.whatsapp.net' },
+          pushName: 'Maria',
+          messageTimestamp: Math.floor(Date.now() / 1000) - 300,
+          message: { conversation: 'Bom dia pessoal, hoje tem encontro às 20h!' },
+        },
+        {
+          key: { id: 'hist-2', remoteJid: group.groupJid, fromMe: true },
+          messageTimestamp: Math.floor(Date.now() / 1000) - 120,
+          message: { conversation: 'Confirmado! Todos são bem-vindos.' },
+        },
+      ],
+    });
+    expect(dbState.recentMessages.length).toBe(2);
+
+    // 2. Membro na lista pendente do grupo (reconciliacao automatica sem evento em tempo real) + solicitacao em tempo real (@lid + participantPn)
+    dbState.tenantBlacklist.push({
+      id: 'bl-ddi-1',
+      tenant_id: TENANT_A,
+      scope: 'GLOBAL',
+      entry_type: 'DDI_BLOCK',
+      phone_or_ddi: '+44',
+      reason: 'DDI bloqueado',
+      is_active: 1,
+    });
+
+    (sock.groupRequestParticipantsList as any).mockResolvedValueOnce([
+      { jid: '5511955551111@s.whatsapp.net', request_method: 'invite_link' },
+      { jid: '447700900111@s.whatsapp.net', request_method: 'invite_link' },
+    ]);
+
+    await sessionManager.reconcilePendingJoinRequestsForInstance('inst-m1');
+    expect(joinDecisions).toContainEqual({
+      groupJid: group.groupJid,
+      participants: ['5511955551111@s.whatsapp.net'],
+      action: 'approve',
+    });
+    expect(joinDecisions).toContainEqual({
+      groupJid: group.groupJid,
+      participants: ['447700900111@s.whatsapp.net'],
+      action: 'reject',
+    });
+
+    // 3. Solicitacao em tempo real via group.join-request com @lid + participantPn
+    vi.useFakeTimers();
+    const joinPromise = (sessionManager as any).handleJoinRequest(rt, {
+      id: group.groupJid,
+      participant: '112233445566@lid',
+      participantPn: '5511944442222@s.whatsapp.net',
+      action: 'created',
+      method: 'invite_link',
+    });
+    await vi.advanceTimersByTimeAsync(3000);
+    await joinPromise;
+    expect(joinDecisions).toContainEqual({
+      groupJid: group.groupJid,
+      participants: ['112233445566@lid'],
+      action: 'approve',
+    });
+
+    // 4. Quando o participante entra (group-participants.update action='add'), envia o historico do WhatsApp no PV do numero real
+    await (sessionManager as any).handleParticipantsUpdate(rt, {
+      id: group.groupJid,
+      action: 'add',
+      participants: [{ id: '112233445566@lid', phoneNumber: '5511944442222@s.whatsapp.net' }],
+    });
+    await vi.advanceTimersByTimeAsync(4500);
+    vi.useRealTimers();
+
+    const historySentToMember = sentMessages.find(
+      (m) =>
+        m.jid === '5511944442222@s.whatsapp.net' &&
+        m.text.includes('Histórico Recente de Mensagens') &&
+        m.text.includes('Bom dia pessoal, hoje tem encontro às 20h!') &&
+        m.text.includes('Confirmado! Todos são bem-vindos.')
+    );
+    expect(historySentToMember).toBeDefined();
+  });
+
+  it('Cenario N — Reset de link individual (!reset), em lote (!reset_todos apenas onde admin) e API bulk-revoke-links', async () => {
+    const { sock, sentMessages, revokedInvites } = createMockSock();
+    const g1 = buildTestGroup({
+      id: 'grp-reset-1',
+      groupJid: '120363100000000001@g.us',
+      communityId: 'comm-alpha',
+      name: 'Comunidade Alpha — Geral',
+    });
+    const g2Jid = '120363100000000002@g.us';
+    const g3Jid = '120363100000000003@g.us';
+
+    dbState.groups.set(`${TENANT_A}:${g1.groupJid}`, {
+      id: g1.id,
+      tenant_id: TENANT_A,
+      group_jid: g1.groupJid,
+      community_id: 'comm-alpha',
+      name: g1.name,
+      assigned_instance_id: 'inst-reset',
+      bot_is_admin: 1,
+      config_json: JSON.stringify(g1.config),
+    });
+    dbState.groups.set(`${TENANT_A}:${g2Jid}`, {
+      id: 'grp-reset-2',
+      tenant_id: TENANT_A,
+      group_jid: g2Jid,
+      community_id: 'comm-alpha',
+      name: 'Comunidade Alpha — Avisos',
+      assigned_instance_id: 'inst-reset',
+      bot_is_admin: 1,
+      config_json: JSON.stringify(g1.config),
+    });
+    dbState.groups.set(`${TENANT_A}:${g3Jid}`, {
+      id: 'grp-reset-3',
+      tenant_id: TENANT_A,
+      group_jid: g3Jid,
+      community_id: 'comm-beta',
+      name: 'Grupo Sem Autoridade do Sender',
+      assigned_instance_id: 'inst-reset',
+      bot_is_admin: 1,
+      config_json: JSON.stringify(g1.config),
+    });
+
+    (sock.groupMetadata as any).mockImplementation(async (jid: string) => {
+      if (jid === g3Jid) {
+        return {
+          id: jid,
+          subject: 'Grupo Sem Autoridade do Sender',
+          participants: [
+            { id: '5511999990000@s.whatsapp.net', admin: 'admin' },
+            { id: '5511911112222@s.whatsapp.net', admin: null },
+          ],
+        };
+      }
+      return {
+        id: jid,
+        subject: 'Comunidade Alpha',
+        participants: [
+          { id: '5511999990000@s.whatsapp.net', admin: 'admin' },
+          { id: '5511911112222@s.whatsapp.net', admin: 'superadmin' },
+          { id: '5511933334444@s.whatsapp.net', admin: null },
+        ],
+      };
+    });
+
+    // 1. Membro comum nao consegue executar !reset nem !reset_todos
+    await commandRouter.tryHandle({
+      tenantId: TENANT_A,
+      instanceId: 'inst-reset',
+      sock,
+      group: g1,
+      globalAdminGroupJid: g1.adminGroupJid,
+      msg: { key: { id: 'rst-deny', remoteJid: g1.groupJid } },
+      senderJid: '5511933334444@s.whatsapp.net',
+      senderName: 'Comum',
+      text: '!reset',
+      isAdmin: false,
+    });
+    expect(revokedInvites.length).toBe(0);
+    expect(sentMessages[0].text).toContain('exclusivo para administradores');
+
+    // 2. Admin executa !reset no grupo atual -> reseta somente g1
+    await commandRouter.tryHandle({
+      tenantId: TENANT_A,
+      instanceId: 'inst-reset',
+      sock,
+      group: g1,
+      globalAdminGroupJid: g1.adminGroupJid,
+      msg: { key: { id: 'rst-one', remoteJid: g1.groupJid } },
+      senderJid: '5511911112222@s.whatsapp.net',
+      senderName: 'Admin Sender',
+      text: '!reset',
+      isAdmin: true,
+    });
+    expect(revokedInvites).toEqual([g1.groupJid]);
+    expect(sentMessages[sentMessages.length - 1].text).toContain('https://chat.whatsapp.com/RESET-');
+
+    // 3. Admin executa !reset_todos -> reseta g1 e g2 (onde sender e bot sao admins), mas NAO g3 (sender nao eh admin la)
+    revokedInvites.length = 0;
+    await commandRouter.tryHandle({
+      tenantId: TENANT_A,
+      instanceId: 'inst-reset',
+      sock,
+      group: g1,
+      globalAdminGroupJid: g1.adminGroupJid,
+      msg: { key: { id: 'rst-all', remoteJid: g1.groupJid } },
+      senderJid: '5511911112222@s.whatsapp.net',
+      senderName: 'Admin Sender',
+      text: '!reset_todos',
+      isAdmin: true,
+    });
+    expect(revokedInvites).toEqual([g1.groupJid, g2Jid]);
+    expect(revokedInvites).not.toContain(g3Jid);
+    expect(sentMessages[sentMessages.length - 1].text).toContain('Links redefinidos em 2/2 grupo(s)');
+
+    // 4. Rota HTTP POST /api/groups/bulk-revoke-links selecionando comunidade comm-alpha + grupo avulso
+    (sessionManager as any).instances.set('inst-reset', {
+      id: 'inst-reset',
+      tenantId: TENANT_A,
+      role: 'PRIMARY',
+      status: 'connected',
+      sock,
+      failoverPriority: 1,
+      dailySentCount: 0,
+      dailyLimit: 200,
+    });
+    dbState.users.set(OWNER_USER_ID, {
+      id: OWNER_USER_ID,
+      role: 'TENANT_OWNER',
+      tenant_id: TENANT_A,
+      is_active: 1,
+      two_factor_enabled: 0,
+    });
+    const localApp = createApp();
+    const ownerToken = mintSessionJwt({
+      userId: OWNER_USER_ID,
+      role: 'TENANT_OWNER',
+      tenantId: TENANT_A,
+    });
+
+    revokedInvites.length = 0;
+    const bulkRes = await request(localApp)
+      .post('/api/groups/bulk-revoke-links')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ communityIds: ['comm-alpha'], groupIds: ['grp-reset-3'] });
+
+    expect(bulkRes.status).toBe(200);
+    expect(bulkRes.body.success).toBe(true);
+    expect(bulkRes.body.total).toBe(3);
+    expect(bulkRes.body.succeeded).toBe(3);
+    expect(revokedInvites.sort()).toEqual([g1.groupJid, g2Jid, g3Jid].sort());
   });
 });

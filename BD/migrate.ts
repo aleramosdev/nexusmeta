@@ -325,6 +325,41 @@ async function applyIncrementalColumns(): Promise<void> {
   await ensureColumn('whatsapp_instances', 'warmup_started_at', 'DATETIME NULL');
   await ensureColumn('whatsapp_instances', 'failover_priority', 'INT NOT NULL DEFAULT 1');
   await ensureColumn('whatsapp_instances', 'notes', 'TEXT NULL');
+
+  await ensureColumn('group_recent_messages', 'sender_jid', 'VARCHAR(120) NULL');
+  await ensureColumn('group_recent_messages', 'created_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP');
+  await exec(
+    `UPDATE group_recent_messages SET created_at = sent_at WHERE created_at IS NULL AND sent_at IS NOT NULL`
+  ).catch(() => {});
+  await exec(
+    `CREATE INDEX idx_recent_msgs_created ON group_recent_messages (tenant_id, group_jid, created_at)`
+  ).catch(() => {});
+  await exec(
+    `CREATE UNIQUE INDEX uniq_recent_msg ON group_recent_messages (tenant_id, group_jid, message_id)`
+  ).catch(() => {});
+}
+
+async function migrateAutoApproveJoinDefault(): Promise<void> {
+  const existingMeta: any[] = await query(
+    `SELECT version_key FROM app_v2_schema_meta WHERE version_key = 'v4_auto_approve_join_default' LIMIT 1`
+  ).catch(() => []);
+  if (existingMeta.length > 0) return;
+
+  const groups: any[] = await query(`SELECT id, config_json FROM whatsapp_groups`).catch(() => []);
+  for (const row of groups) {
+    try {
+      const parsed = JSON.parse(row.config_json || '{}');
+      if (parsed && typeof parsed === 'object' && parsed.autoApproveJoinRequests !== true) {
+        parsed.autoApproveJoinRequests = true;
+        if (!parsed.historyMessagesCount || Number(parsed.historyMessagesCount) === 12) {
+          parsed.historyMessagesCount = 25;
+        }
+        await exec(`UPDATE whatsapp_groups SET config_json = ? WHERE id = ?`, [JSON.stringify(parsed), row.id]);
+      }
+    } catch {}
+  }
+
+  await exec(`INSERT IGNORE INTO app_v2_schema_meta (version_key) VALUES ('v4_auto_approve_join_default')`).catch(() => {});
 }
 
 async function runUniversalMigrations(): Promise<void> {
@@ -377,6 +412,7 @@ export async function runMigrations(): Promise<void> {
   }
 
   await applyIncrementalColumns();
+  await migrateAutoApproveJoinDefault();
 
   await exec(
     `INSERT IGNORE INTO app_v2_schema_meta (version_key) VALUES ('v2_clean_reset')`

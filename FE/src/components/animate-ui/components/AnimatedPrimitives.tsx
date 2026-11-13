@@ -109,11 +109,13 @@ export function AnimatedTabs<T extends string>({
   tabs,
   value,
   onChange,
+  wrap = false,
   className,
 }: {
   tabs: Array<{ id: T; label: string; icon?: IconsaxName }>;
   value: T;
   onChange: (id: T) => void;
+  wrap?: boolean;
   layoutId?: string;
   className?: string;
 }) {
@@ -121,18 +123,21 @@ export function AnimatedTabs<T extends string>({
     <Tabs
       selectedKey={value}
       onSelectionChange={(key) => onChange(String(key) as T)}
-      className={cn('w-fit', className)}
+      className={cn('w-fit max-w-full min-w-0', className)}
     >
-      <Tabs.ListContainer>
+      <Tabs.ListContainer className="w-full max-w-full overflow-x-auto pb-0.5">
         <Tabs.List
           aria-label="Navegação por abas"
-          className="bg-[var(--surface-secondary)] border border-[var(--border)] p-1 rounded-xl"
+          className={cn(
+            'bg-[var(--surface-secondary)] border border-[var(--border)] p-1 rounded-xl gap-1',
+            wrap ? 'flex flex-wrap !w-full !min-w-0' : 'inline-flex w-max min-w-full flex-nowrap'
+          )}
         >
           {tabs.map((tab) => (
             <Tabs.Tab
               key={tab.id}
               id={tab.id}
-              className="text-xs font-medium px-3 py-1.5 rounded-lg flex items-center gap-1.5 cursor-pointer"
+              className="!w-auto shrink-0 whitespace-nowrap text-xs font-medium px-3 py-1.5 rounded-lg flex items-center gap-1.5 cursor-pointer"
             >
               {tab.icon && <AnimatedIconsax name={tab.icon} size={14} />}
               <span>{tab.label}</span>
@@ -159,13 +164,17 @@ export function AnimatedSwitch({
       isSelected={checked}
       onChange={onCheckedChange}
       size="sm"
-      className="cursor-pointer select-none"
+      className="w-full max-w-full min-w-0 cursor-pointer select-none"
     >
-      <Switch.Content className="flex items-center gap-2.5">
-        <Switch.Control>
+      <Switch.Content className="flex items-start gap-2.5 w-full min-w-0">
+        <Switch.Control className="shrink-0 mt-0.5">
           <Switch.Thumb />
         </Switch.Control>
-        {label && <span className="text-xs font-medium text-[var(--foreground)]">{label}</span>}
+        {label && (
+          <span className="text-xs font-medium text-[var(--foreground)] leading-snug min-w-0 break-words">
+            {label}
+          </span>
+        )}
       </Switch.Content>
     </Switch>
   );
@@ -207,19 +216,31 @@ export function AnimatedAccordion({
   );
 }
 
+const SHEET_SIZE_CLASSES = {
+  md: '!max-w-lg',
+  lg: '!max-w-2xl',
+  xl: '!max-w-4xl',
+  '2xl': '!max-w-5xl',
+} as const;
+
 export function AnimatedSheet({
   open,
   onClose,
   title,
   subtitle,
+  size = 'lg',
+  footer,
   children,
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
   subtitle?: string;
+  size?: 'md' | 'lg' | 'xl' | '2xl';
+  footer?: React.ReactNode;
   children: React.ReactNode;
 }) {
+  const maxWidthClass = SHEET_SIZE_CLASSES[size];
   return (
     <Modal
       isOpen={open}
@@ -228,18 +249,36 @@ export function AnimatedSheet({
       }}
     >
       <Modal.Backdrop className="bg-black/65 backdrop-blur-sm">
-        <Modal.Container placement="center" size="lg">
-          <Modal.Dialog className="bg-[var(--overlay)] border border-[var(--border)] text-[var(--overlay-foreground)] rounded-2xl shadow-2xl max-h-[88vh] overflow-y-auto">
+        <Modal.Container
+          placement="center"
+          scroll="inside"
+          className={cn('!w-full p-2.5 sm:p-6 mx-auto', maxWidthClass)}
+        >
+          <Modal.Dialog
+            className={cn(
+              'w-full max-h-[90vh] flex flex-col overflow-hidden bg-[var(--overlay)] border border-[var(--border)] text-[var(--overlay-foreground)] rounded-2xl shadow-2xl p-4 sm:p-6',
+              maxWidthClass
+            )}
+          >
             <Modal.CloseTrigger />
-            <Modal.Header className="border-b border-[var(--separator)] pb-3.5">
-              <div>
-                <Modal.Heading className="text-base font-bold text-[var(--foreground)]">
+            <Modal.Header className="shrink-0 border-b border-[var(--separator)] pb-3.5 pr-10 min-w-0">
+              <div className="min-w-0">
+                <Modal.Heading className="text-base font-bold text-[var(--foreground)] break-words">
                   {title}
                 </Modal.Heading>
-                {subtitle && <div className="text-xs text-[var(--muted)] mt-0.5">{subtitle}</div>}
+                {subtitle && (
+                  <div className="text-xs text-[var(--muted)] mt-0.5 break-all font-mono">{subtitle}</div>
+                )}
               </div>
             </Modal.Header>
-            <Modal.Body className="pt-4 space-y-4">{children}</Modal.Body>
+            <Modal.Body className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden pt-4 pb-2 px-0.5 space-y-4 !m-0">
+              {children}
+            </Modal.Body>
+            {footer && (
+              <Modal.Footer className="shrink-0 border-t border-[var(--separator)] pt-3.5 mt-2 flex flex-wrap items-center justify-end gap-2">
+                {footer}
+              </Modal.Footer>
+            )}
           </Modal.Dialog>
         </Modal.Container>
       </Modal.Backdrop>
@@ -266,15 +305,17 @@ export function AnimatedDialog({
       }}
     >
       <Modal.Backdrop className="bg-black/65 backdrop-blur-sm">
-        <Modal.Container placement="center" size="md">
-          <Modal.Dialog className="bg-[var(--overlay)] border border-[var(--border)] text-[var(--overlay-foreground)] rounded-2xl shadow-2xl">
+        <Modal.Container placement="center" scroll="inside" className="!w-full !max-w-lg p-3 sm:p-6 mx-auto">
+          <Modal.Dialog className="w-full !max-w-lg max-h-[88vh] flex flex-col overflow-hidden bg-[var(--overlay)] border border-[var(--border)] text-[var(--overlay-foreground)] rounded-2xl shadow-2xl p-4 sm:p-6">
             <Modal.CloseTrigger />
-            <Modal.Header className="border-b border-[var(--separator)] pb-3">
-              <Modal.Heading className="text-base font-bold text-[var(--foreground)]">
+            <Modal.Header className="shrink-0 border-b border-[var(--separator)] pb-3 pr-10 min-w-0">
+              <Modal.Heading className="text-base font-bold text-[var(--foreground)] break-words">
                 {title}
               </Modal.Heading>
             </Modal.Header>
-            <Modal.Body className="pt-4 space-y-4">{children}</Modal.Body>
+            <Modal.Body className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden pt-4 pb-1 px-0.5 space-y-4 !m-0">
+              {children}
+            </Modal.Body>
           </Modal.Dialog>
         </Modal.Container>
       </Modal.Backdrop>

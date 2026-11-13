@@ -32,7 +32,9 @@ async function bootstrap(): Promise<void> {
 
     // Inicia schedulers e restaura sessões WhatsApp conectadas
     billingScheduler.start();
-    groupScheduler.start(sessionManager.resolveSocketForGroup);
+    groupScheduler.start(sessionManager.resolveSocketForGroup, () =>
+      sessionManager.reconcileAllPendingJoinRequests()
+    );
     workflowEngine.startCronWatchdog();
     await sessionManager.bootstrapConnectedInstances();
   }

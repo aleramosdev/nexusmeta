@@ -2,6 +2,7 @@ import makeWASocket, {
   Browsers,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  proto,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import QRCode from 'qrcode';
@@ -63,6 +64,9 @@ const WARMUP_DAILY_CAPS = [30, 60, 120, 200, 300, 420];
 class WhatsAppSessionManager {
   private instances = new Map<string, InstanceRuntime>();
   private aiCooldownMap = new Map<string, number>();
+  private groupHistoryAnchors = new Map<string, { key: any; timestampMs: number }>();
+  private recentJoinHandled = new Map<string, number>();
+  private recentHistoryDelivery = new Map<string, number>();
 
   constructor() {
     healthAlertService.registerSocketResolver((tenantId: string) =>
@@ -299,7 +303,9 @@ class WhatsAppSessionManager {
         auth: state,
         browser: Browsers.ubuntu('Chrome'),
         generateHighQualityLinkPreview: true,
-        syncFullHistory: false,
+        syncFullHistory: true,
+        shouldSyncHistoryMessage: (histMsg: any) =>
+          histMsg?.syncType !== proto.HistorySync.HistorySyncType.FULL,
         markOnlineOnConnect: true,
         fireInitQueries: true,
         connectTimeoutMs: 60000,
@@ -482,6 +488,11 @@ class WhatsAppSessionManager {
       sock.ev.on('group.join-request', async (reqUpdate: any) => {
         if (rt.sock !== sock) return;
         await this.handleJoinRequest(rt, reqUpdate);
+      });
+
+      sock.ev.on('messaging-history.set', async (hist: any) => {
+        if (rt.sock !== sock) return;
+        await this.handleHistorySync(rt, hist);
       });
 
       sock.ev.on('messages.upsert', async (upsert: any) => {
@@ -760,6 +771,13 @@ class WhatsAppSessionManager {
       details: { count: groups.length, communitiesCount: communityCandidates.size, adminGroups },
     });
 
+    // Verifica e aprova solicitações de entrada pendentes imediatamente após sincronizar grupos
+    setTimeout(() => {
+      this.reconcilePendingJoinRequestsForInstance(rt.id).catch((err) => {
+        console.warn('[WhatsAppSessionManager] Falha ao reconciliar solicitações pendentes:', err?.message || err);
+      });
+    }, 2500);
+
     return groups.length;
   }
 
@@ -901,6 +919,254 @@ class WhatsAppSessionManager {
     return { total: candidateGroups.length, invited, promoted, failed, results };
   }
 
+  private extractMessageTimestampDate(rawTs: any): Date {
+    const num =
+      typeof rawTs === 'number'
+        ? rawTs
+        : typeof rawTs?.toNumber === 'function'
+        ? rawTs.toNumber()
+        : Number(rawTs);
+    if (!Number.isFinite(num) || num <= 0) return new Date();
+    const ms = num > 1e12 ? num : num * 1000;
+    return new Date(ms);
+  }
+
+  private extractHistoryEntryFromMessage(rawMsg: any): {
+    messageType: string;
+    messageText: string;
+  } | null {
+    if (!rawMsg?.message) return null;
+    if (rawMsg.messageStubType) return null;
+
+    const { content, text } = extractBaileysMessageContent(rawMsg.message);
+    if (!content || typeof content !== 'object') return null;
+    if (
+      content.protocolMessage ||
+      content.reactionMessage ||
+      content.encReactionMessage ||
+      content.senderKeyDistributionMessage ||
+      content.messageHistoryBundle ||
+      content.messageHistoryNotice
+    ) {
+      return null;
+    }
+
+    const cleanText = String(text || '').trim();
+    if (cleanText) {
+      if (
+        cleanText.startsWith('[HISTORICO]') ||
+        cleanText.startsWith('[HISTÓRICO]') ||
+        cleanText.startsWith('[SISTEMA]') ||
+        /^[!/.][a-zA-ZÀ-ÿ0-9_-]+/.test(cleanText)
+      ) {
+        return null;
+      }
+      return { messageType: 'text', messageText: cleanText.slice(0, 1000) };
+    }
+
+    if (content.imageMessage) return { messageType: 'image', messageText: '[Imagem enviada no grupo]' };
+    if (content.videoMessage) return { messageType: 'video', messageText: '[Vídeo enviado no grupo]' };
+    if (content.audioMessage) return { messageType: 'audio', messageText: '[Áudio enviado no grupo]' };
+    if (content.documentMessage || content.documentWithCaptionMessage) {
+      return { messageType: 'document', messageText: '[Documento enviado no grupo]' };
+    }
+    if (content.stickerMessage) return { messageType: 'sticker', messageText: '[Figurinha]' };
+    const pollName =
+      content.pollCreationMessage?.name ||
+      content.pollCreationMessageV2?.name ||
+      content.pollCreationMessageV3?.name;
+    if (pollName) {
+      return { messageType: 'poll', messageText: `[Enquete] ${String(pollName).slice(0, 300)}` };
+    }
+    return null;
+  }
+
+  private updateGroupHistoryAnchor(tenantId: string, groupJid: string, msg: any): void {
+    const keyId = msg?.key?.id;
+    if (!keyId || !groupJid) return;
+    const tsMs = this.extractMessageTimestampDate(msg?.messageTimestamp).getTime();
+    const mapKey = `${tenantId}:${groupJid}`;
+    const existing = this.groupHistoryAnchors.get(mapKey);
+    if (!existing || tsMs <= existing.timestampMs) {
+      this.groupHistoryAnchors.set(mapKey, {
+        key: {
+          remoteJid: groupJid,
+          fromMe: Boolean(msg.key?.fromMe),
+          id: String(keyId),
+          participant: msg.key?.participant || undefined,
+        },
+        timestampMs: tsMs,
+      });
+    }
+  }
+
+  private async persistGroupRecentMessage(params: {
+    tenantId: string;
+    groupJid: string;
+    messageId?: string | null;
+    senderJid?: string | null;
+    senderName: string;
+    messageType: string;
+    messageText: string;
+    createdAt?: Date;
+  }): Promise<void> {
+    const cleanText = String(params.messageText || '').trim();
+    if (!cleanText) return;
+    const msgId = params.messageId ? String(params.messageId).slice(0, 110) : null;
+    const createdAt = params.createdAt || new Date();
+    const sql = msgId
+      ? `INSERT IGNORE INTO group_recent_messages (
+           id, tenant_id, group_jid, message_id, sender_jid, sender_name, message_type, message_text, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      : `INSERT INTO group_recent_messages (
+           id, tenant_id, group_jid, message_id, sender_jid, sender_name, message_type, message_text, created_at
+         ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?)`;
+    const sqlParams = msgId
+      ? [
+          uuidv4(),
+          params.tenantId,
+          params.groupJid,
+          msgId,
+          params.senderJid || null,
+          String(params.senderName || 'Membro').slice(0, 175),
+          params.messageType || 'text',
+          cleanText.slice(0, 1000),
+          createdAt,
+        ]
+      : [
+          uuidv4(),
+          params.tenantId,
+          params.groupJid,
+          params.senderJid || null,
+          String(params.senderName || 'Membro').slice(0, 175),
+          params.messageType || 'text',
+          cleanText.slice(0, 1000),
+          createdAt,
+        ];
+
+    await exec(sql, sqlParams).catch((err) => {
+      console.warn('[WhatsAppSessionManager] Erro ao gravar histórico recente:', err?.message || err);
+    });
+  }
+
+  private async trimGroupRecentMessages(tenantId: string, groupJid: string): Promise<void> {
+    await exec(
+      `DELETE FROM group_recent_messages
+       WHERE tenant_id = ? AND group_jid = ?
+         AND id NOT IN (
+           SELECT id FROM (
+             SELECT id FROM group_recent_messages
+             WHERE tenant_id = ? AND group_jid = ?
+             ORDER BY created_at DESC LIMIT 50
+           ) AS keep_rows
+         )`,
+      [tenantId, groupJid, tenantId, groupJid]
+    ).catch(() => {});
+  }
+
+  public async handleHistorySync(rt: InstanceRuntime, hist: any): Promise<void> {
+    try {
+      if (Array.isArray(hist?.lidPnMappings)) {
+        for (const m of hist.lidPnMappings) {
+          if (m?.lid && m?.pn) {
+            await jidResolver
+              .recordMapping({
+                tenantId: rt.tenantId,
+                lid: String(m.lid),
+                phoneJid: String(m.pn),
+              })
+              .catch(() => {});
+          }
+        }
+      }
+
+      const rawMessages: any[] = Array.isArray(hist?.messages) ? hist.messages : [];
+      if (!rawMessages.length) return;
+
+      const byGroup = new Map<string, any[]>();
+      for (const msg of rawMessages) {
+        const remoteJid = msg?.key?.remoteJid || '';
+        if (!remoteJid.endsWith('@g.us')) continue;
+        this.updateGroupHistoryAnchor(rt.tenantId, remoteJid, msg);
+        const list = byGroup.get(remoteJid) || [];
+        list.push(msg);
+        byGroup.set(remoteJid, list);
+      }
+
+      for (const [groupJid, msgs] of byGroup.entries()) {
+        const recentSlice = msgs
+          .slice()
+          .sort(
+            (a, b) =>
+              this.extractMessageTimestampDate(b?.messageTimestamp).getTime() -
+              this.extractMessageTimestampDate(a?.messageTimestamp).getTime()
+          )
+          .slice(0, 35)
+          .reverse();
+
+        let savedCount = 0;
+        for (const msg of recentSlice) {
+          const entry = this.extractHistoryEntryFromMessage(msg);
+          if (!entry) continue;
+          const senderJid =
+            msg?.key?.participant ||
+            msg?.participant ||
+            (msg?.key?.fromMe && rt.userPhone ? `${rt.userPhone}@s.whatsapp.net` : '');
+          const phoneCandidate = msg?.key?.participantAlt || msg?.key?.participantPn || senderJid;
+          if (senderJid) {
+            await jidResolver
+              .recordMapping({
+                tenantId: rt.tenantId,
+                lid: senderJid.includes('@lid') ? senderJid : null,
+                phoneJid: phoneCandidate?.includes('@s.whatsapp.net') ? phoneCandidate : null,
+                pushName: msg?.pushName || null,
+              })
+              .catch(() => {});
+          }
+          const senderName =
+            msg?.pushName ||
+            (msg?.key?.fromMe ? rt.userName || 'Admin / Bot' : '') ||
+            cleanJidDigits(senderJid) ||
+            'Membro';
+
+          await this.persistGroupRecentMessage({
+            tenantId: rt.tenantId,
+            groupJid,
+            messageId: msg?.key?.id || null,
+            senderJid: senderJid || null,
+            senderName,
+            messageType: entry.messageType,
+            messageText: entry.messageText,
+            createdAt: this.extractMessageTimestampDate(msg?.messageTimestamp),
+          });
+          savedCount++;
+        }
+
+        if (savedCount > 0) {
+          await this.trimGroupRecentMessages(rt.tenantId, groupJid);
+        }
+      }
+    } catch (err: any) {
+      console.warn('[WhatsAppSessionManager] Erro ao processar messaging-history.set:', err?.message || err);
+    }
+  }
+
+  private markHistoryDeliveryKey(groupJid: string, memberJid: string): void {
+    const digits = cleanJidDigits(memberJid) || memberJid;
+    this.recentHistoryDelivery.set(`${groupJid}:${digits}`, Date.now());
+  }
+
+  private hasRecentHistoryDelivery(groupJid: string, memberJid: string): boolean {
+    const digits = cleanJidDigits(memberJid) || memberJid;
+    const ts = this.recentHistoryDelivery.get(`${groupJid}:${digits}`);
+    if (!ts) return false;
+    if (Date.now() - ts > 90_000) {
+      this.recentHistoryDelivery.delete(`${groupJid}:${digits}`);
+      return false;
+    }
+    return true;
+  }
+
   public async sendRecentGroupHistoryToMember(params: {
     tenantId: string;
     instanceId: string;
@@ -913,46 +1179,375 @@ class WhatsAppSessionManager {
     const conn = this.resolveSocketForGroup(params.tenantId, params.groupJid, params.instanceId);
     if (!conn || !group) return 0;
 
-    const count = Math.max(3, Math.min(30, params.limit || group.config.historyMessagesCount || 12));
-    const rows = await query<any>(
+    const count = Math.max(3, Math.min(50, params.limit || group.config.historyMessagesCount || 25));
+    let rows = await query<any>(
       `SELECT sender_name, message_text, created_at
        FROM group_recent_messages
        WHERE tenant_id = ? AND group_jid = ?
        ORDER BY created_at DESC LIMIT ?`,
       [params.tenantId, params.groupJid, count]
-    );
+    ).catch(() => []);
+
+    // Caso ainda nao haja mensagens no buffer, solicita sob demanda ao WhatsApp via anchor (se disponivel)
+    if (rows.length === 0 && typeof conn.sock?.fetchMessageHistory === 'function') {
+      const anchor = this.groupHistoryAnchors.get(`${params.tenantId}:${params.groupJid}`);
+      if (anchor?.key) {
+        try {
+          await conn.sock.fetchMessageHistory(count, anchor.key, anchor.timestampMs);
+          await new Promise((r) => setTimeout(r, 1500));
+          rows = await query<any>(
+            `SELECT sender_name, message_text, created_at
+             FROM group_recent_messages
+             WHERE tenant_id = ? AND group_jid = ?
+             ORDER BY created_at DESC LIMIT ?`,
+            [params.tenantId, params.groupJid, count]
+          ).catch(() => []);
+        } catch {}
+      }
+    }
+
+    // Fallback adicional usando a memoria recente da IA do proprio grupo (se ainda vazio)
+    if (rows.length === 0) {
+      rows = await query<any>(
+        `SELECT COALESCE(NULLIF(sender_name, ''), CASE WHEN role = 'model' THEN 'Assistente' ELSE 'Membro' END) AS sender_name,
+                message_text,
+                created_at
+         FROM ai_chat_memory
+         WHERE tenant_id = ? AND group_jid = ? AND role IN ('user', 'model')
+         ORDER BY created_at DESC LIMIT ?`,
+        [params.tenantId, params.groupJid, count]
+      ).catch(() => []);
+    }
+
     if (!rows.length) return 0;
 
     const ordered = rows.reverse();
     const lines = ordered.map((r) => {
-      const d = new Date(r.created_at);
+      const d = new Date(r.created_at || Date.now());
       const hh = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-      return `[${hh}] *${r.sender_name || 'Membro'}:* ${String(r.message_text || '').slice(0, 180)}`;
+      return `[${hh}] *${r.sender_name || 'Membro'}:* ${String(r.message_text || '').slice(0, 220)}`;
     });
 
     const msgText =
-      `[HISTORICO] *Resumo das Últimas Conversas — ${group.name}*\n` +
-      `Olá ${params.memberName || 'Membro'}, para você já chegar por dentro do que o pessoal estava falando antes da sua entrada:\n\n` +
+      `[HISTORICO] *Histórico Recente de Mensagens — ${group.name}*\n` +
+      `Olá ${params.memberName || 'Membro'}, estas foram as últimas ${ordered.length} mensagens trocadas no grupo antes da sua entrada:\n\n` +
       lines.join('\n\n');
 
-    await sendQueue.sendHumanizedText(conn.instanceId, conn.sock, params.targetJid, msgText, {
-      simulateTyping: true,
-    });
+    let delivered = false;
+    let deliveryChannel = 'pv';
+    let lastError: string | null = null;
+
+    if (params.targetJid.endsWith('@g.us')) {
+      await sendQueue.sendHumanizedText(conn.instanceId, conn.sock, params.targetJid, msgText, {
+        simulateTyping: true,
+      });
+      delivered = true;
+      deliveryChannel = 'group';
+    } else {
+      const resolved = await jidResolver.resolve(params.tenantId, params.targetJid).catch(() => null);
+      const candidateTargets = Array.from(
+        new Set(
+          [
+            resolved?.pvTargetJid,
+            params.targetJid,
+            resolved?.lid,
+          ].filter((x): x is string => Boolean(x))
+        )
+      );
+
+      for (const candidate of candidateTargets) {
+        try {
+          await sendQueue.sendHumanizedText(conn.instanceId, conn.sock, candidate, msgText, {
+            simulateTyping: true,
+          });
+          delivered = true;
+          deliveryChannel = candidate.endsWith('@lid') ? 'pv_lid' : 'pv_pn';
+          break;
+        } catch (err: any) {
+          lastError = err?.message || String(err);
+        }
+      }
+
+      // Se o privado do novato bloquear mensagens de desconhecidos / faltar sessao, entrega resumo no proprio grupo mencionando o membro
+      if (!delivered && params.groupJid) {
+        try {
+          const digits = cleanJidDigits(resolved?.pvTargetJid || params.targetJid);
+          const mentionTag = digits ? `@${digits}` : params.memberName || 'Membro';
+          const groupDigest =
+            `[HISTORICO] ${mentionTag} entrou no grupo *${group.name}* — resumo das últimas mensagens recentes:\n\n` +
+            lines.slice(-10).join('\n');
+          await sendQueue.sendHumanizedText(conn.instanceId, conn.sock, params.groupJid, groupDigest, {
+            mentions: [params.targetJid],
+            simulateTyping: true,
+          });
+          delivered = true;
+          deliveryChannel = 'group_fallback';
+        } catch (err: any) {
+          lastError = err?.message || lastError;
+        }
+      }
+    }
+
+    if (delivered) {
+      this.markHistoryDeliveryKey(params.groupJid, params.targetJid);
+      await logService.record({
+        tenantId: params.tenantId,
+        instanceId: conn.instanceId,
+        category: 'presentation',
+        severity: 'info',
+        groupJid: params.groupJid,
+        groupName: group.name,
+        targetJid: params.targetJid,
+        targetName: params.memberName || params.targetJid,
+        title: `Histórico de ${ordered.length} mensagens enviado automaticamente para ${params.memberName || params.targetJid} (${deliveryChannel})`,
+        actionTaken: 'auto_history_sent',
+        details: { channel: deliveryChannel, count: ordered.length },
+      });
+      return ordered.length;
+    }
 
     await logService.record({
       tenantId: params.tenantId,
       instanceId: conn.instanceId,
       category: 'presentation',
-      severity: 'info',
+      severity: 'warn',
       groupJid: params.groupJid,
       groupName: group.name,
       targetJid: params.targetJid,
       targetName: params.memberName || params.targetJid,
-      title: `Histórico de ${ordered.length} mensagens enviado automaticamente para ${params.memberName || params.targetJid}`,
-      actionTaken: 'auto_history_sent',
+      title: `Falha ao entregar histórico automático para ${params.memberName || params.targetJid}`,
+      actionTaken: 'auto_history_failed',
+      details: { error: lastError || 'Sem resposta do socket' },
+    });
+    return 0;
+  }
+
+  private async isLiveBotAdminInGroup(rt: InstanceRuntime, groupJid: string): Promise<boolean> {
+    try {
+      if (!rt.sock || typeof rt.sock.groupMetadata !== 'function') return false;
+      const meta = await rt.sock.groupMetadata(groupJid);
+      const myPhone = rt.userPhone || cleanJidDigits(rt.sock.user?.id || rt.sock.authState?.creds?.me?.id);
+      const myLid = cleanJidDigits(rt.userLid || rt.sock.user?.lid || rt.sock.authState?.creds?.me?.lid);
+      for (const p of meta?.participants || []) {
+        const isMe =
+          (myPhone && (cleanJidDigits(p.id) === myPhone || cleanJidDigits(p.phoneNumber) === myPhone)) ||
+          (myLid && cleanJidDigits(p.id) === myLid);
+        if (isMe && (p.admin === 'admin' || p.admin === 'superadmin')) {
+          await exec(
+            `UPDATE whatsapp_groups SET bot_is_admin = TRUE, bot_role = ? WHERE tenant_id = ? AND group_jid = ?`,
+            [p.admin === 'superadmin' ? 'OWNER' : 'ADMIN', rt.tenantId, groupJid]
+          ).catch(() => {});
+          return true;
+        }
+      }
+    } catch {}
+    return false;
+  }
+
+  private async processPendingJoinRequestCandidate(params: {
+    rt: InstanceRuntime;
+    groupJid: string;
+    participantJid: string;
+    participantPn?: string | null;
+    pushName?: string | null;
+    withHumanDelay?: boolean;
+  }): Promise<'approved' | 'rejected' | 'skipped'> {
+    const { rt, groupJid, participantJid, participantPn, pushName, withHumanDelay } = params;
+    const dedupDigits = cleanJidDigits(participantPn || participantJid) || participantJid;
+    const dedupKey = `${groupJid}:${dedupDigits}`;
+    const lastHandled = this.recentJoinHandled.get(dedupKey);
+    if (lastHandled && Date.now() - lastHandled < 60_000) {
+      return 'skipped';
+    }
+
+    if (participantPn || pushName) {
+      await jidResolver
+        .recordMapping({
+          tenantId: rt.tenantId,
+          lid: participantJid.includes('@lid') ? participantJid : null,
+          phoneJid: participantPn || (participantJid.includes('@s.whatsapp.net') ? participantJid : null),
+          phoneNumber: participantPn || undefined,
+          pushName: pushName || null,
+        })
+        .catch(() => {});
+    }
+
+    const group = await getGroupRecord(rt.tenantId, groupJid);
+    if (!group || !group.config.botEnabled) return 'skipped';
+    if (!this.isResponsibleForGroup(rt, group.assignedInstanceId)) return 'skipped';
+
+    const botAdmin = group.botIsAdmin || (await this.isLiveBotAdminInGroup(rt, groupJid));
+    if (!botAdmin) return 'skipped';
+
+    const op = await tenantService.isOperational(rt.tenantId);
+    if (!op.allowed) return 'skipped';
+
+    const bl = await blacklistService.checkMember({
+      tenantId: rt.tenantId,
+      groupJid,
+      communityId: group.communityId,
+      memberJid: participantPn || participantJid,
+      groupConfig: group.config,
     });
 
-    return ordered.length;
+    if (bl.blocked) {
+      this.recentJoinHandled.set(dedupKey, Date.now());
+      await (rt.sock as any).groupRequestParticipantsUpdate(groupJid, [participantJid], 'reject').catch(() => {});
+      await logService.record({
+        tenantId: rt.tenantId,
+        instanceId: rt.id,
+        category: 'blacklist',
+        severity: 'action',
+        groupJid,
+        groupName: group.name,
+        targetJid: participantJid,
+        title: `Solicitação de entrada rejeitada automaticamente (${bl.entryType})`,
+        actionTaken: 'join_request_rejected_bl',
+        details: { reason: bl.reason, resolvedPhone: bl.resolvedPhone },
+      });
+      return 'rejected';
+    }
+
+    if (!group.config.autoApproveJoinRequests) {
+      return 'skipped';
+    }
+
+    this.recentJoinHandled.set(dedupKey, Date.now());
+    if (withHumanDelay) {
+      await new Promise((r) => setTimeout(r, 1200 + Math.floor(Math.random() * 1200)));
+    }
+
+    let approved = false;
+    let lastStatus = 'unknown';
+    const tryJids = Array.from(
+      new Set([participantJid, participantPn].filter((x): x is string => Boolean(x)))
+    );
+
+    for (const jidToApprove of tryJids) {
+      const updateRes = await (rt.sock as any)
+        .groupRequestParticipantsUpdate(groupJid, [jidToApprove], 'approve')
+        .catch((err: any) => {
+          lastStatus = err?.message || 'exception';
+          return null;
+        });
+      if (!updateRes) continue;
+      if (Array.isArray(updateRes) && updateRes.length > 0) {
+        const st = String(updateRes[0]?.status || '200');
+        lastStatus = st;
+        if (st === '200' || st === 'ok' || st === '201') {
+          approved = true;
+          break;
+        }
+      } else {
+        // Alguns mocks ou respostas vazias retornam [] quando 200 OK
+        approved = true;
+        lastStatus = '200';
+        break;
+      }
+    }
+
+    if (!approved) {
+      this.recentJoinHandled.delete(dedupKey);
+      await logService.record({
+        tenantId: rt.tenantId,
+        instanceId: rt.id,
+        category: 'presentation',
+        severity: 'warn',
+        groupJid,
+        groupName: group.name,
+        targetJid: participantJid,
+        title: `Não foi possível aprovar solicitação automaticamente (status ${lastStatus})`,
+        actionTaken: 'join_request_approve_failed',
+        details: { participantJid, participantPn, status: lastStatus },
+      });
+      return 'skipped';
+    }
+
+    await logService.record({
+      tenantId: rt.tenantId,
+      instanceId: rt.id,
+      category: 'presentation',
+      severity: 'action',
+      groupJid,
+      groupName: group.name,
+      targetJid: participantJid,
+      title: `Solicitação de entrada aprovada automaticamente pelo bot em ${group.name}`,
+      actionTaken: 'join_request_auto_approved',
+    });
+
+    // Fallback de seguranca: caso o WhatsApp nao emita group-participants.update apos aprovar, garante envio do historico recente
+    if (group.config.autoSendHistoryOnJoin) {
+      const targetForHistory = participantPn || participantJid;
+      setTimeout(() => {
+        if (this.hasRecentHistoryDelivery(groupJid, targetForHistory)) return;
+        this.sendRecentGroupHistoryToMember({
+          tenantId: rt.tenantId,
+          instanceId: rt.id,
+          groupJid,
+          targetJid: targetForHistory,
+          memberName: pushName || cleanJidDigits(targetForHistory) || 'Membro',
+          limit: group.config.historyMessagesCount || 25,
+        }).catch(() => {});
+      }, 9000);
+    }
+
+    return 'approved';
+  }
+
+  public async reconcilePendingJoinRequestsForInstance(instanceId: string): Promise<void> {
+    const rt = this.instances.get(instanceId);
+    if (!rt || rt.status !== 'connected' || !rt.sock) return;
+    if (typeof (rt.sock as any).groupRequestParticipantsList !== 'function') return;
+
+    const op = await tenantService.isOperational(rt.tenantId);
+    if (!op.allowed) return;
+
+    const groupRows = await query<any>(
+      `SELECT group_jid, assigned_instance_id, config_json
+       FROM whatsapp_groups
+       WHERE tenant_id = ? AND bot_is_admin = TRUE`,
+      [rt.tenantId]
+    ).catch(() => []);
+
+    for (const row of groupRows) {
+      if (!this.isResponsibleForGroup(rt, row.assigned_instance_id)) continue;
+      let cfg: any = {};
+      try {
+        cfg = JSON.parse(row.config_json || '{}');
+      } catch {}
+      if (cfg.botEnabled === false) continue;
+      if (!cfg.autoApproveJoinRequests && !cfg.enforceGlobalBlacklist && !cfg.blockInternationalNumbers) {
+        continue;
+      }
+
+      try {
+        const pending = await (rt.sock as any).groupRequestParticipantsList(row.group_jid);
+        if (Array.isArray(pending) && pending.length > 0) {
+          for (const item of pending) {
+            const pJid = typeof item === 'string' ? item : item?.jid || item?.id;
+            const pPn = typeof item === 'object' ? item?.pn || item?.phone_number || item?.phoneNumber || null : null;
+            if (!pJid) continue;
+            await this.processPendingJoinRequestCandidate({
+              rt,
+              groupJid: row.group_jid,
+              participantJid: String(pJid),
+              participantPn: pPn ? String(pPn) : null,
+              withHumanDelay: false,
+            });
+          }
+        }
+      } catch {}
+
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
+
+  public async reconcileAllPendingJoinRequests(): Promise<void> {
+    for (const rt of this.instances.values()) {
+      if (rt.status === 'connected' && rt.sock) {
+        await this.reconcilePendingJoinRequestsForInstance(rt.id).catch(() => {});
+      }
+    }
   }
 
   private async handleJoinRequest(rt: InstanceRuntime, reqUpdate: any): Promise<void> {
@@ -962,88 +1557,47 @@ class WhatsAppSessionManager {
       const participantJid =
         typeof rawParticipant === 'string'
           ? rawParticipant
-          : rawParticipant?.id || rawParticipant?.jid;
+          : rawParticipant?.id || rawParticipant?.jid || rawParticipant?.lid;
+      const participantPn =
+        reqUpdate?.participantPn ||
+        (typeof rawParticipant === 'object' ? rawParticipant?.phoneNumber || rawParticipant?.pn : null) ||
+        null;
       const action = reqUpdate?.action; // 'created' | 'revoked' | 'rejected'
-      if (!groupJid || !participantJid || action !== 'created') return;
+      if (!groupJid || !participantJid) return;
+      if (action && action !== 'created' && action !== 'add') return;
 
-      if (typeof rawParticipant === 'object' && rawParticipant?.phoneNumber) {
-        await jidResolver
-          .recordMapping({
-            tenantId: rt.tenantId,
-            lid: participantJid,
-            phoneJid: String(rawParticipant.phoneNumber),
-            phoneNumber: String(rawParticipant.phoneNumber),
+      const group = await getGroupRecord(rt.tenantId, groupJid);
+      if (group && group.config.botEnabled && this.isResponsibleForGroup(rt, group.assignedInstanceId)) {
+        webhookDispatcher
+          .dispatch(rt.tenantId, 'member.join_request', {
+            groupJid,
+            groupName: group.name,
+            participantJid,
+            participantPn,
+          })
+          .catch(() => {});
+
+        workflowEngine
+          .triggerEvent(rt.tenantId, 'trigger.join_request', {
+            instanceId: rt.id,
+            groupJid,
+            groupName: group.name,
+            senderJid: participantJid,
+            senderName: cleanJidDigits(participantPn || participantJid),
           })
           .catch(() => {});
       }
 
-      const group = await getGroupRecord(rt.tenantId, groupJid);
-      if (!group || !group.config.botEnabled || !group.botIsAdmin) return;
-      if (!this.isResponsibleForGroup(rt, group.assignedInstanceId)) return;
-
-      const op = await tenantService.isOperational(rt.tenantId);
-      if (!op.allowed) return;
-
-      const bl = await blacklistService.checkMember({
-        tenantId: rt.tenantId,
+      await this.processPendingJoinRequestCandidate({
+        rt,
         groupJid,
-        communityId: group.communityId,
-        memberJid: participantJid,
-        groupConfig: group.config,
+        participantJid,
+        participantPn,
+        withHumanDelay: true,
       });
-
-      if (bl.blocked) {
-        await (rt.sock as any).groupRequestParticipantsUpdate(groupJid, [participantJid], 'reject').catch(() => {});
-        await logService.record({
-          tenantId: rt.tenantId,
-          instanceId: rt.id,
-          category: 'blacklist',
-          severity: 'action',
-          groupJid,
-          groupName: group.name,
-          targetJid: participantJid,
-          title: `Solicitação de entrada rejeitada automaticamente (${bl.entryType})`,
-          actionTaken: 'join_request_rejected_bl',
-          details: { reason: bl.reason, resolvedPhone: bl.resolvedPhone },
-        });
-        return;
-      }
-
-      webhookDispatcher
-        .dispatch(rt.tenantId, 'member.join_request', {
-          groupJid,
-          groupName: group.name,
-          participantJid,
-        })
-        .catch(() => {});
-
-      workflowEngine
-        .triggerEvent(rt.tenantId, 'trigger.join_request', {
-          instanceId: rt.id,
-          groupJid,
-          groupName: group.name,
-          senderJid: participantJid,
-          senderName: cleanJidDigits(participantJid),
-        })
-        .catch(() => {});
-
-      if (group.config.autoApproveJoinRequests) {
-        // Pausa humana natural antes de aceitar a solicitacao
-        await new Promise((r) => setTimeout(r, 1500 + Math.floor(Math.random() * 1500)));
-        await (rt.sock as any).groupRequestParticipantsUpdate(groupJid, [participantJid], 'approve');
-        await logService.record({
-          tenantId: rt.tenantId,
-          instanceId: rt.id,
-          category: 'presentation',
-          severity: 'action',
-          groupJid,
-          groupName: group.name,
-          targetJid: participantJid,
-          title: `Solicitação de entrada aprovada automaticamente pelo bot em ${group.name}`,
-          actionTaken: 'join_request_auto_approved',
-        });
-      }
-    } catch {}
+    } catch (err: any) {
+      console.error('[WhatsAppSessionManager] Erro em handleJoinRequest:', err?.message || err);
+    }
   }
 
   private async handleParticipantsUpdate(rt: InstanceRuntime, update: any): Promise<void> {
@@ -1075,16 +1629,21 @@ class WhatsAppSessionManager {
         const participantJid =
           typeof rawParticipant === 'string'
             ? rawParticipant
-            : rawParticipant?.id || rawParticipant?.jid;
+            : rawParticipant?.id || rawParticipant?.jid || rawParticipant?.lid;
         if (!participantJid) continue;
 
-        if (typeof rawParticipant === 'object' && rawParticipant?.phoneNumber) {
+        const participantPhoneRaw =
+          typeof rawParticipant === 'object' ? rawParticipant?.phoneNumber || rawParticipant?.pn : null;
+        const participantLidRaw =
+          typeof rawParticipant === 'object' ? rawParticipant?.lid : participantJid.includes('@lid') ? participantJid : null;
+
+        if (participantPhoneRaw || participantLidRaw) {
           await jidResolver
             .recordMapping({
               tenantId: rt.tenantId,
-              lid: participantJid,
-              phoneJid: String(rawParticipant.phoneNumber),
-              phoneNumber: String(rawParticipant.phoneNumber),
+              lid: participantLidRaw ? String(participantLidRaw) : participantJid.includes('@lid') ? participantJid : null,
+              phoneJid: participantPhoneRaw ? String(participantPhoneRaw) : null,
+              phoneNumber: participantPhoneRaw ? String(participantPhoneRaw) : undefined,
             })
             .catch(() => {});
         }
@@ -1168,6 +1727,7 @@ class WhatsAppSessionManager {
             });
             if (group.config.autoSendHistoryOnJoin) {
               const historyTarget = resolved.pvTargetJid || participantJid;
+              this.markHistoryDeliveryKey(groupJid, historyTarget);
               setTimeout(() => {
                 this.sendRecentGroupHistoryToMember({
                   tenantId: rt.tenantId,
@@ -1175,7 +1735,7 @@ class WhatsAppSessionManager {
                   groupJid,
                   targetJid: historyTarget,
                   memberName: veteranRows[0].member_name || resolved.pushName || 'Membro',
-                  limit: group.config.historyMessagesCount || 12,
+                  limit: group.config.historyMessagesCount || 25,
                 }).catch(() => {});
               }, 3500);
             }
@@ -1249,6 +1809,7 @@ class WhatsAppSessionManager {
 
         if (group.config.autoSendHistoryOnJoin) {
           const historyTarget = resolved.pvTargetJid || participantJid;
+          this.markHistoryDeliveryKey(groupJid, historyTarget);
           setTimeout(() => {
             this.sendRecentGroupHistoryToMember({
               tenantId: rt.tenantId,
@@ -1256,7 +1817,7 @@ class WhatsAppSessionManager {
               groupJid,
               targetJid: historyTarget,
               memberName: resolved.pushName || 'Membro',
-              limit: group.config.historyMessagesCount || 12,
+              limit: group.config.historyMessagesCount || 25,
             }).catch(() => {});
           }, 4000);
         }
@@ -1286,25 +1847,54 @@ class WhatsAppSessionManager {
   }
 
   public async handleMessagesUpsert(rt: InstanceRuntime, upsert: any): Promise<void> {
-    if (upsert.type !== 'notify' || !Array.isArray(upsert.messages)) return;
+    if ((upsert.type !== 'notify' && upsert.type !== 'append') || !Array.isArray(upsert.messages)) return;
+    const isRealtimeNotify = upsert.type === 'notify';
 
     for (const msg of upsert.messages) {
       try {
-        if (!msg?.message || msg.key?.fromMe) continue;
+        if (!msg?.message) continue;
         const remoteJid = msg.key?.remoteJid || '';
         if (!remoteJid.endsWith('@g.us')) continue;
 
-        const senderJid = msg.key?.participant || msg.participant || '';
-        if (!senderJid) continue;
-        const senderName = msg.pushName || cleanJidDigits(senderJid);
+        this.updateGroupHistoryAnchor(rt.tenantId, remoteJid, msg);
 
-        const phoneCandidate = msg.key?.participantAlt || msg.key?.participantPn || senderJid;
-        await jidResolver.recordMapping({
-          tenantId: rt.tenantId,
-          lid: senderJid.includes('@lid') ? senderJid : null,
-          phoneJid: phoneCandidate?.includes('@s.whatsapp.net') ? phoneCandidate : null,
-          pushName: msg.pushName || null,
-        });
+        const rawSenderJid =
+          msg.key?.participant ||
+          msg.participant ||
+          (msg.key?.fromMe && rt.userPhone ? `${rt.userPhone}@s.whatsapp.net` : '');
+        const senderJid = rawSenderJid;
+        const senderName =
+          msg.pushName ||
+          (msg.key?.fromMe ? rt.userName || 'Admin / Bot' : '') ||
+          cleanJidDigits(senderJid);
+
+        if (senderJid) {
+          const phoneCandidate = msg.key?.participantAlt || msg.key?.participantPn || senderJid;
+          await jidResolver.recordMapping({
+            tenantId: rt.tenantId,
+            lid: senderJid.includes('@lid') ? senderJid : null,
+            phoneJid: phoneCandidate?.includes('@s.whatsapp.net') ? phoneCandidate : null,
+            pushName: msg.pushName || null,
+          });
+        }
+
+        // Captura todas as mensagens reais do WhatsApp (inclusive sync 'append', midias e mensagens do proprio aparelho) no historico do grupo
+        const historyEntry = this.extractHistoryEntryFromMessage(msg);
+        if (historyEntry) {
+          await this.persistGroupRecentMessage({
+            tenantId: rt.tenantId,
+            groupJid: remoteJid,
+            messageId: msg.key?.id || null,
+            senderJid: senderJid || null,
+            senderName: senderName || 'Membro',
+            messageType: historyEntry.messageType,
+            messageText: historyEntry.messageText,
+            createdAt: this.extractMessageTimestampDate(msg.messageTimestamp),
+          });
+          await this.trimGroupRecentMessages(rt.tenantId, remoteJid);
+        }
+
+        if (!isRealtimeNotify || msg.key?.fromMe || !senderJid) continue;
 
         const { content: unwrappedContent, text, contextInfo, mentionedJids } = extractBaileysMessageContent(msg.message);
         const normalizedMsg = unwrappedContent && unwrappedContent !== msg.message ? { ...msg, message: unwrappedContent } : msg;
@@ -1378,12 +1968,13 @@ class WhatsAppSessionManager {
           senderName,
           text,
           isAdmin,
+          resolveSocket: (jid, prefId) => this.resolveSocketForGroup(rt.tenantId, jid, prefId),
         });
         if (handledCmd) continue;
 
         if (!text.trim()) continue;
 
-        // 3. Registra na memoria contextual e no historico rolante do grupo (#13)
+        // 3. Registra na memoria contextual da IA
         await recordMemoryMessage({
           tenantId: rt.tenantId,
           groupJid: remoteJid,
@@ -1392,26 +1983,6 @@ class WhatsAppSessionManager {
           role: 'user',
           text,
         });
-
-        await exec(
-          `INSERT INTO group_recent_messages (id, tenant_id, group_jid, sender_jid, sender_name, message_text, message_type)
-           VALUES (?, ?, ?, ?, ?, ?, 'text')`,
-          [uuidv4(), rt.tenantId, remoteJid, senderJid, senderName, text.slice(0, 1000)]
-        ).catch(() => {});
-
-        // Mantem buffer rolante de ate 50 mensagens recentes por grupo
-        exec(
-          `DELETE FROM group_recent_messages
-           WHERE tenant_id = ? AND group_jid = ?
-             AND id NOT IN (
-               SELECT id FROM (
-                 SELECT id FROM group_recent_messages
-                 WHERE tenant_id = ? AND group_jid = ?
-                 ORDER BY created_at DESC LIMIT 50
-               ) AS keep_rows
-             )`,
-          [rt.tenantId, remoteJid, rt.tenantId, remoteJid]
-        ).catch(() => {});
 
         webhookDispatcher
           .dispatch(rt.tenantId, 'message.received', {
