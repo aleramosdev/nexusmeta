@@ -28,6 +28,12 @@ class PaymentService {
     return (await this.resolveSuperAdminProviderSecret('mercadopago')) || env.mercadoPagoAccessToken;
   }
 
+  private getMercadoPagoNotificationUrl(): string | undefined {
+    if (env.mercadoPagoWebhookUrl) return env.mercadoPagoWebhookUrl;
+    if (env.publicAppUrl) return `${env.publicAppUrl.replace(/\/$/, '')}/api/billing/webhook/mercadopago`;
+    return undefined;
+  }
+
   private getPayPalBaseUrl(): string {
     return env.paypalMode === 'live' ? 'https://api-m.paypal.com' : 'https://api-m.sandbox.paypal.com';
   }
@@ -75,7 +81,7 @@ class PaymentService {
       description: `Assinatura NexusWA - Plano ${plan.name} (Mensal)`,
       payment_method_id: 'pix',
       external_reference: paymentId,
-      notification_url: env.mercadoPagoWebhookUrl || undefined,
+      notification_url: this.getMercadoPagoNotificationUrl(),
       payer: {
         email: params.payerEmail,
         first_name: params.payerName.split(' ')[0] || 'Cliente',
@@ -216,6 +222,7 @@ class PaymentService {
     const amount = Number(plan.price_monthly);
     const paymentId = uuidv4();
 
+    const sep = params.backUrl.includes('?') ? '&' : '?';
     const prefBody = {
       items: [
         {
@@ -229,12 +236,12 @@ class PaymentService {
       payer: { email: params.payerEmail },
       external_reference: `${params.tenantId}:${params.planId}:${paymentId}`,
       back_urls: {
-        success: `${params.backUrl}?payment=success`,
-        pending: `${params.backUrl}?payment=pending`,
-        failure: `${params.backUrl}?payment=failure`,
+        success: `${params.backUrl}${sep}payment=success`,
+        pending: `${params.backUrl}${sep}payment=pending`,
+        failure: `${params.backUrl}${sep}payment=failure`,
       },
       auto_return: 'approved',
-      notification_url: env.mercadoPagoWebhookUrl || undefined,
+      notification_url: this.getMercadoPagoNotificationUrl(),
     };
 
     const res = await fetch('https://api.mercadopago.com/checkout/preferences', {
@@ -371,13 +378,14 @@ class PaymentService {
     const pay = rows[0];
     if (pay.status === 'approved') return { status: 'approved', paid: true };
 
-    if (!env.mercadoPagoAccessToken ||!pay.external_id) {
+    const mpToken = await this.getMercadoPagoToken();
+    if (!mpToken || !pay.external_id) {
       return { status: pay.status, paid: false };
     }
 
     if (pay.method === 'subscription') {
       const res = await fetch(`https://api.mercadopago.com/preapproval/${pay.external_id}`, {
-        headers: { Authorization: `Bearer ${env.mercadoPagoAccessToken}` },
+        headers: { Authorization: `Bearer ${mpToken}` },
       });
       const data: any = await res.json();
       if (data?.status === 'authorized' || data?.status === 'active') {
@@ -387,7 +395,6 @@ class PaymentService {
       return { status: data?.status || pay.status, paid: false };
     }
 
-    const mpToken = await this.getMercadoPagoToken();
     const res = await fetch(`https://api.mercadopago.com/v1/payments/${pay.external_id}`, {
       headers: { Authorization: `Bearer ${mpToken}` },
     });
@@ -434,6 +441,25 @@ class PaymentService {
           } else if (pre.external_reference && String(pre.external_reference).includes(':')) {
             const [tenantId, planId] = String(pre.external_reference).split(':');
             await this.activateTenantPlan(tenantId, planId, 'mercadopago', String(resourceId), true);
+          }
+        }
+      } else if (topic === 'subscription_authorized_payment') {
+        const res = await fetch(`https://api.mercadopago.com/authorized_payments/${resourceId}`, {
+          headers: { Authorization: `Bearer ${mpToken}` },
+        });
+        const authPay: any = await res.json();
+        const preapprovalId = String(authPay?.preapproval_id || '');
+        if (
+          preapprovalId &&
+          (authPay?.status === 'authorized' || authPay?.payment?.status === 'approved')
+        ) {
+          const payRows = await query<any>(`SELECT * FROM payments WHERE external_id = ? LIMIT 1`, [preapprovalId]);
+          if (payRows.length > 0) {
+            if (payRows[0].status !== 'approved') {
+              await this.markPaymentApproved(payRows[0].id, preapprovalId, true);
+            } else {
+              await this.activateTenantPlan(payRows[0].tenant_id, payRows[0].plan_id, 'mercadopago', preapprovalId, true);
+            }
           }
         }
       }

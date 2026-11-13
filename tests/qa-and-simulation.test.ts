@@ -97,6 +97,9 @@ vi.mock('../BD/connection.js', () => {
     if (upper.includes('FROM OUTBOUND_WEBHOOKS')) {
       return dbState.outboundWebhooks.filter((w) => w.tenant_id === params[0] && w.is_active !== 0);
     }
+    if (upper.includes('FROM PLANS')) {
+      return [{ id: 'plan-pro', name: 'Pro', price_monthly: 49.9, currency: 'BRL' }];
+    }
     return [];
   };
 
@@ -619,6 +622,52 @@ describe('QA Completo, Hardening & Simulacao de Ataque Hacker (Rotas & Seguranca
     expect(verifySpy).toHaveBeenCalledWith('FAKE-ORDER-999');
     expect(res.body.received).toBe(true);
     expect(markSpy).not.toHaveBeenCalled();
+  });
+
+  it('gera Checkout Pro Mercado Pago com back_urls sem ? duplicado, notification_url e processa webhook', async () => {
+    const prevToken = env.mercadoPagoAccessToken;
+    const prevWebhook = env.mercadoPagoWebhookUrl;
+    const prevPublic = env.publicAppUrl;
+    (env as any).mercadoPagoAccessToken = 'APP_USR-mock-token';
+    (env as any).mercadoPagoWebhookUrl = '';
+    (env as any).publicAppUrl = 'https://nexuswa.up.railway.app';
+
+    try {
+      let capturedBody: any = null;
+      vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (_url: any, init?: any) => {
+        capturedBody = JSON.parse(String(init?.body || '{}'));
+        return new Response(
+          JSON.stringify({ id: 'pref-123', init_point: 'https://www.mercadopago.com.br/checkout/v1/redirect?pref_id=pref-123' }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      });
+
+      const checkout = await paymentService.createMercadoPagoCheckoutPro({
+        tenantId: TENANT_A,
+        planId: 'plan-pro',
+        payerEmail: 'cliente@nexuswa.test',
+        backUrl: 'https://nexuswa.up.railway.app/?tab=billing',
+      });
+
+      expect(checkout.externalId).toBe('pref-123');
+      expect(capturedBody?.back_urls?.success).toBe('https://nexuswa.up.railway.app/?tab=billing&payment=success');
+      expect(capturedBody?.back_urls?.pending).toBe('https://nexuswa.up.railway.app/?tab=billing&payment=pending');
+      expect(capturedBody?.back_urls?.failure).toBe('https://nexuswa.up.railway.app/?tab=billing&payment=failure');
+      expect(capturedBody?.notification_url).toBe('https://nexuswa.up.railway.app/api/billing/webhook/mercadopago');
+
+      const mpSpy = vi.spyOn(paymentService, 'handleMercadoPagoWebhook').mockResolvedValue(undefined);
+      const res = await request(app)
+        .post('/api/billing/webhook/mercadopago')
+        .send({ type: 'payment', data: { id: '99887766' } });
+
+      expect(res.status).toBe(200);
+      expect(res.body.received).toBe(true);
+      expect(mpSpy).toHaveBeenCalledWith('payment', '99887766');
+    } finally {
+      (env as any).mercadoPagoAccessToken = prevToken;
+      (env as any).mercadoPagoWebhookUrl = prevWebhook;
+      (env as any).publicAppUrl = prevPublic;
+    }
   });
 
   it('previne ReDoS, Open Redirect, XSS em HTML de email e injecao/coercao no SuperAdmin', async () => {

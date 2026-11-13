@@ -38,7 +38,20 @@ export function BillingTab() {
 
   useEffect(() => {
     loadBilling();
-  }, []);
+    const params = new URLSearchParams(window.location.search);
+    const mpStatus = params.get('payment');
+    if (mpStatus) {
+      if (mpStatus === 'success') {
+        setFeedback('Pagamento aprovado no Mercado Pago! Atualizando sua assinatura...');
+        refreshSession().catch(() => {});
+      } else if (mpStatus === 'pending') {
+        setFeedback('Pagamento em processamento no Mercado Pago. Assim que compensar, seu plano será ativado.');
+      } else if (mpStatus === 'failure') {
+        setFeedback('Pagamento cancelado ou recusado no Mercado Pago. Tente novamente ou escolha PIX.');
+      }
+      window.history.replaceState({}, '', '/?tab=billing');
+    }
+  }, [refreshSession]);
 
   useEffect(() => {
     if (!pixCheckout) return;

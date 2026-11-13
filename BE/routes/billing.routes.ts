@@ -1,4 +1,5 @@
-import { Router } from 'express';
+import crypto from 'node:crypto';
+import { Router, type Request } from 'express';
 import { query } from '../../BD/connection.js';
 import { env } from '../config/env.js';
 import { requireAuth } from '../middlewares/auth.middleware.js';
@@ -7,6 +8,32 @@ import { sanitizeRedirectOrigin } from '../services/security/urlSafety.js';
 import { mapPlanRow, tenantService } from '../services/tenantService.js';
 
 const router = Router();
+
+function verifyMercadoPagoWebhookSignature(req: Request, resourceId: string): boolean {
+  const secret = env.mercadoPagoWebhookSecret;
+  const sigHeader = String(req.headers['x-signature'] || '').trim();
+  if (!secret || !sigHeader) return true; // Sem x-signature (ex: IPN legado) segue validacao server-to-server na API MP
+  try {
+    const parts = Object.fromEntries(
+      sigHeader.split(',').map((kv) => {
+        const [k, ...v] = kv.trim().split('=');
+        return [k, v.join('=')];
+      })
+    );
+    const ts = parts.ts || '';
+    const v1 = parts.v1 || '';
+    if (!ts || !v1) return false;
+    const requestId = String(req.headers['x-request-id'] || '').trim();
+    const normalizedId = /^[a-z0-9]+$/i.test(resourceId) ? resourceId.toLowerCase() : resourceId;
+    const manifest = `id:${normalizedId};request-id:${requestId};ts:${ts};`;
+    const expected = crypto.createHmac('sha256', secret).update(manifest).digest('hex');
+    const a = Buffer.from(v1, 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
+}
 
 // --- Rotas Publicas (Planos + Webhooks de Pagamento) ---
 router.get('/plans', async (_req, res) => {
@@ -23,6 +50,9 @@ router.post('/webhook/mercadopago', async (req, res) => {
     const topic = String(req.body?.type || req.query.topic || req.body?.topic || '');
     const resourceId = String(req.body?.data?.id || req.query.id || req.query['data.id'] || '');
     if (topic && resourceId) {
+      if (!verifyMercadoPagoWebhookSignature(req, resourceId)) {
+        console.warn(`[Webhook/MP] x-signature divergente para recurso ${resourceId} — validando apenas via API oficial MP.`);
+      }
       paymentService.handleMercadoPagoWebhook(topic, resourceId).catch(() => {});
     }
     res.status(200).json({ received: true });
