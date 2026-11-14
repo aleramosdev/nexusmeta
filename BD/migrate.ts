@@ -10,6 +10,7 @@ import {
   exec,
   query,
   universalExec,
+  universalQuery,
 } from './connection.js';
 import { env } from '../BE/config/env.js';
 import {
@@ -262,6 +263,17 @@ async function ensureColumn(tableName: string, columnName: string, columnDef: st
   }
 }
 
+async function ensureIndex(tableName: string, indexName: string, columnsSql: string): Promise<void> {
+  const existing = await query<any>(
+    `SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? LIMIT 1`,
+    [tableName, indexName]
+  );
+  if (!existing.length) {
+    await exec(`CREATE INDEX \`${indexName}\` ON \`${tableName}\` (${columnsSql})`).catch(() => {});
+  }
+}
+
 async function applyIncrementalColumns(): Promise<void> {
   await ensureColumn('tenants', 'billing_due_day', 'INT NOT NULL DEFAULT 10');
   await ensureColumn('tenants', 'billing_notes', 'TEXT NULL');
@@ -282,6 +294,8 @@ async function applyIncrementalColumns(): Promise<void> {
   await ensureColumn('users', 'two_factor_secret', 'VARCHAR(255) NULL');
   await ensureColumn('users', 'login_otp_hash', 'VARCHAR(255) NULL');
   await ensureColumn('users', 'login_otp_expires_at', 'DATETIME NULL');
+  await ensureColumn('users', 'token_version', 'INT NOT NULL DEFAULT 1');
+  await ensureColumn('users', 'last_login_at', 'DATETIME NULL');
   await ensureColumn('users', 'cpf', 'VARCHAR(20) NULL');
   await ensureColumn('users', 'rg', 'VARCHAR(30) NULL');
   await ensureColumn('users', 'address_street', 'VARCHAR(255) NULL');
@@ -314,6 +328,19 @@ async function applyIncrementalColumns(): Promise<void> {
   await ensureColumn('tenant_commands', 'cooldown_seconds', 'INT NOT NULL DEFAULT 3');
   await ensureColumn('tenant_commands', 'requires_bot_admin', 'BOOLEAN NOT NULL DEFAULT FALSE');
   await ensureColumn('tenant_commands', 'trigger_mode', "ENUM('PREFIX', 'KEYWORD', 'REGEX') NOT NULL DEFAULT 'PREFIX'");
+  await ensureColumn('tenant_commands', 'module_key', "VARCHAR(64) NOT NULL DEFAULT 'core'");
+  await ensureColumn('tenant_commands', 'exec_count', 'INT NOT NULL DEFAULT 0');
+  await ensureColumn('tenant_commands', 'denied_count', 'INT NOT NULL DEFAULT 0');
+  await ensureColumn('tenant_commands', 'last_executed_at', 'DATETIME NULL');
+
+  await exec(
+    `CREATE TABLE IF NOT EXISTS tenant_command_tombstones (
+      tenant_id VARCHAR(64) NOT NULL,
+      command_key VARCHAR(64) NOT NULL,
+      deleted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (tenant_id, command_key)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`
+  ).catch(() => {});
 
   await ensureColumn('whatsapp_instances', 'daily_limit', 'INT NOT NULL DEFAULT 500');
   await ensureColumn('whatsapp_instances', 'daily_sent_count', 'INT NOT NULL DEFAULT 0');
@@ -336,6 +363,92 @@ async function applyIncrementalColumns(): Promise<void> {
   ).catch(() => {});
   await exec(
     `CREATE UNIQUE INDEX uniq_recent_msg ON group_recent_messages (tenant_id, group_jid, message_id)`
+  ).catch(() => {});
+
+  // Índices compostos para performance e escalabilidade
+  await ensureIndex('audit_logs', 'idx_audit_tenant_cat_time', 'tenant_id, category, created_at');
+  await ensureIndex('community_members', 'idx_cm_tenant_warns', 'tenant_id, warns_count, last_warn_at');
+  await ensureIndex('whatsapp_groups', 'idx_wg_tenant_comm', 'tenant_id, community_id');
+  await ensureIndex('group_mutes', 'idx_mutes_active', 'tenant_id, group_jid, expires_at');
+
+  // === Fase 6: Links 0-token, Apresentacoes (REJECTED / ON_HOLD / Forward Admins), DDD & DDI, Multi-IA & Tokens Economizados ===
+  await ensureColumn('whatsapp_groups', 'invite_code', 'VARCHAR(64) NULL');
+  await ensureColumn('whatsapp_groups', 'invite_url', 'VARCHAR(255) NULL');
+  await ensureColumn('whatsapp_groups', 'invite_rotated_at', 'DATETIME NULL');
+  await ensureColumn('whatsapp_groups', 'invite_next_rotate_at', 'DATETIME NULL');
+  await ensureColumn('whatsapp_groups', 'invite_auto_rotate_hours', 'INT NOT NULL DEFAULT 0');
+  await ensureColumn('whatsapp_groups', 'invite_auto_revoke_leak', 'BOOLEAN NOT NULL DEFAULT FALSE');
+  await ensureColumn('whatsapp_groups', 'invite_last_reason', 'VARCHAR(255) NULL');
+
+  await exec(
+    `ALTER TABLE community_members MODIFY COLUMN presentation_status ENUM('PENDING', 'APPROVED', 'EXEMPT', 'REJECTED', 'ON_HOLD', 'EXPIRED_REMOVED', 'EXPIRED_WARNED') NOT NULL DEFAULT 'PENDING'`
+  ).catch(() => {});
+  await ensureColumn('community_members', 'last_presentation_text', 'TEXT NULL');
+  await ensureColumn('community_members', 'hold_reason', 'VARCHAR(255) NULL');
+  await ensureColumn('community_members', 'hold_until', 'DATETIME NULL');
+  await ensureColumn('community_members', 'forwarded_to_admins_at', 'DATETIME NULL');
+  await ensureColumn('community_members', 'review_note', 'TEXT NULL');
+  await ensureColumn('community_members', 'reviewed_by_user_id', 'VARCHAR(64) NULL');
+  await ensureColumn('community_members', 'reviewed_at', 'DATETIME NULL');
+
+  await exec(
+    `ALTER TABLE blacklist_entries MODIFY COLUMN entry_type ENUM('PHONE', 'DDI_BLOCK', 'DDD_BLOCK', 'WHITELIST_EXCEPTION') NOT NULL DEFAULT 'PHONE'`
+  ).catch(() => {});
+  await ensureColumn('blacklist_entries', 'ddd_code', 'VARCHAR(8) NULL');
+
+  await ensureColumn('ai_usage_events', 'provider', 'VARCHAR(40) NULL');
+  await ensureColumn('ai_usage_events', 'route_id', 'VARCHAR(64) NULL');
+  await ensureColumn('ai_usage_events', 'saved_by_cache', 'BOOLEAN NOT NULL DEFAULT FALSE');
+  await ensureColumn('ai_usage_events', 'tokens_saved_estimate', 'INT NOT NULL DEFAULT 0');
+  await exec(`ALTER TABLE ai_usage_events MODIFY COLUMN model_used VARCHAR(160) NOT NULL`).catch(() => {});
+}
+
+async function ensureUniversalColumn(tableName: string, columnName: string, columnDef: string): Promise<void> {
+  const existing = await universalQuery<any>(
+    `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ? LIMIT 1`,
+    [tableName, columnName]
+  ).catch(() => []);
+  if (!existing.length) {
+    await universalExec(`ALTER TABLE \`${tableName}\` ADD COLUMN \`${columnName}\` ${columnDef}`).catch(() => {});
+  }
+}
+
+async function ensureUniversalIndex(tableName: string, indexName: string, columnsSql: string): Promise<void> {
+  const existing = await universalQuery<any>(
+    `SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? LIMIT 1`,
+    [tableName, indexName]
+  ).catch(() => []);
+  if (!existing.length) {
+    await universalExec(`CREATE INDEX \`${indexName}\` ON \`${tableName}\` (${columnsSql})`).catch(() => {});
+  }
+}
+
+async function migrateNativeHistoryAndPhase6Cleanup(): Promise<void> {
+  const existingMeta: any[] = await query(
+    `SELECT version_key FROM app_v2_schema_meta WHERE version_key = 'v6_native_group_history_and_0token' LIMIT 1`
+  ).catch(() => []);
+  if (existingMeta.length > 0) return;
+
+  // Desativa definitivamente autoSendHistoryOnJoin em grupos existentes (substituido pelo Historico Nativo em Grupo)
+  const groups: any[] = await query(`SELECT id, config_json FROM whatsapp_groups`).catch(() => []);
+  for (const row of groups) {
+    try {
+      const parsed = JSON.parse(row.config_json || '{}');
+      if (parsed && typeof parsed === 'object' && parsed.autoSendHistoryOnJoin !== false) {
+        parsed.autoSendHistoryOnJoin = false;
+        await exec(`UPDATE whatsapp_groups SET config_json = ? WHERE id = ?`, [JSON.stringify(parsed), row.id]);
+      }
+    } catch {}
+  }
+
+  // Remove comando !historico aposentado
+  await exec(`DELETE FROM tenant_commands WHERE command_key = 'historico'`).catch(() => {});
+  await exec(`DELETE FROM tenant_command_tombstones WHERE command_key = 'historico'`).catch(() => {});
+
+  await exec(
+    `INSERT IGNORE INTO app_v2_schema_meta (version_key) VALUES ('v6_native_group_history_and_0token')`
   ).catch(() => {});
 }
 
@@ -383,6 +496,14 @@ async function runUniversalMigrations(): Promise<void> {
   for (const stmt of statements) {
     await universalExec(stmt);
   }
+
+  await ensureUniversalColumn('universal_media_hashes', 'dhash_u64', 'BIGINT UNSIGNED NULL');
+  await ensureUniversalColumn('universal_media_hashes', 'dhash_prefix', 'SMALLINT UNSIGNED NULL');
+  await ensureUniversalIndex('universal_media_hashes', 'idx_umh_dhash_prefix', 'media_type, dhash_prefix');
+  await universalExec(
+    `ALTER TABLE universal_list_entries MODIFY COLUMN match_type ENUM('PHONE', 'DDI', 'DDD', 'DOMAIN', 'REGEX', 'KEYWORD') NOT NULL`
+  ).catch(() => {});
+
   console.log(`[DATABASE] Banco Universal separado pronto: ${UNIVERSAL_DB_NAME}`);
 }
 
@@ -413,6 +534,7 @@ export async function runMigrations(): Promise<void> {
 
   await applyIncrementalColumns();
   await migrateAutoApproveJoinDefault();
+  await migrateNativeHistoryAndPhase6Cleanup();
 
   await exec(
     `INSERT IGNORE INTO app_v2_schema_meta (version_key) VALUES ('v2_clean_reset')`

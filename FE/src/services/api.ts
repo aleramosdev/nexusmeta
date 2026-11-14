@@ -25,9 +25,39 @@ export function setImpersonateTenantId(tenantId: string | null): void {
   }
 }
 
+let refreshInFlight: Promise<string | null> | null = null;
+
+async function attemptAccessTokenRefresh(): Promise<string | null> {
+  if (refreshInFlight) return refreshInFlight;
+
+  refreshInFlight = (async () => {
+    try {
+      const res = await fetch('/api/auth/refresh', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      if (!res.ok) return null;
+      const data = await res.json().catch(() => ({}));
+      if (data?.success && typeof data?.token === 'string' && data.token) {
+        setStoredToken(data.token);
+        return data.token;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+
+  return refreshInFlight;
+}
+
 export async function apiFetch<T = any>(
   path: string,
-  options: RequestInit & { skipAuth?: boolean; timeoutMs?: number } = {}
+  options: RequestInit & { skipAuth?: boolean; timeoutMs?: number; _retriedRefresh?: boolean } = {}
 ): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -50,6 +80,7 @@ export async function apiFetch<T = any>(
   try {
     res = await fetch(path, {
       ...options,
+      credentials: options.credentials ?? 'include',
       headers,
       signal: options.signal || controller.signal,
     });
@@ -60,6 +91,16 @@ export async function apiFetch<T = any>(
     throw err;
   } finally {
     clearTimeout(timer);
+  }
+
+  // Rotação automática transparente de Refresh Token em 401
+  const isAuthEndpoint =
+    path.includes('/api/auth/login') || path.includes('/api/auth/refresh') || path.includes('/api/auth/logout');
+  if (res.status === 401 && !options.skipAuth && !options._retriedRefresh && !isAuthEndpoint) {
+    const nextToken = await attemptAccessTokenRefresh();
+    if (nextToken) {
+      return apiFetch<T>(path, { ...options, _retriedRefresh: true });
+    }
   }
 
   const data = await res.json().catch(() => ({}));
@@ -83,7 +124,7 @@ export async function downloadAuthenticatedFile(path: string, fallbackFilename: 
   const impersonateId = getImpersonateTenantId();
   if (impersonateId) headers['X-Impersonate-Tenant'] = impersonateId;
 
-  const res = await fetch(path, { headers });
+  const res = await fetch(path, { headers, credentials: 'include' });
   if (!res.ok) {
     throw new Error(`Falha ao exportar arquivo (${res.status}).`);
   }

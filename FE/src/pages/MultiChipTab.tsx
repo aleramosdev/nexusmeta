@@ -13,21 +13,36 @@ import {
   AnimatedDialog,
   AnimatedProgress,
   AnimatedSheet,
+  AnimatedSwitch,
 } from '@/components/animate-ui/components/AnimatedPrimitives';
 import { GradientText } from '@/components/animate-ui/text/AnimatedText';
 import { AnimatedIconsax } from '@/components/icons/AnimatedIconsax';
 import { FieldHelp, GuideBanner } from '@/components/HelpGuide';
-import type { WhatsAppInstance } from '@/types';
+import type { DeepNavigationTarget, WhatsAppInstance } from '@/types';
 
 type SubTab = 'fleet' | 'explorer' | 'keys';
 type SnippetLang = 'curl' | 'node' | 'python' | 'php';
 
-export function MultiChipTab() {
+export function MultiChipTab({
+  initialTarget,
+  onConsumeTarget,
+}: {
+  initialTarget?: DeepNavigationTarget | null;
+  onConsumeTarget?: () => void;
+} = {}) {
   const { lastInstanceEvent, multiChipProgress, isImpersonating, tenant, plan } = useAuth();
   const [instances, setInstances] = useState<WhatsAppInstance[]>([]);
   const [groups, setGroups] = useState<Array<{ groupJid: string; name: string }>>([]);
   const [apiAccessRestricted, setApiAccessRestricted] = useState(false);
   const [subTab, setSubTab] = useState<SubTab>('fleet');
+
+  useEffect(() => {
+    if (!initialTarget) return;
+    if (initialTarget.subTab === 'fleet' || initialTarget.subTab === 'explorer' || initialTarget.subTab === 'keys') {
+      setSubTab(initialTarget.subTab);
+    }
+    onConsumeTarget?.();
+  }, [initialTarget, onConsumeTarget]);
 
   // Add chip state
   const [newChipName, setNewChipName] = useState('');
@@ -35,6 +50,8 @@ export function MultiChipTab() {
   const [pairingInputs, setPairingInputs] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [qrModalInst, setQrModalInst] = useState<WhatsAppInstance | null>(null);
+  const [confirmDeleteChip, setConfirmDeleteChip] = useState<WhatsAppInstance | null>(null);
+  const [deletingChip, setDeletingChip] = useState(false);
   const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Per-chip Anti-Ban Config Drawer
@@ -623,7 +640,33 @@ echo curl_exec($ch);`;
                         >
                           Auto-Sync Grupos: {inst.autoSyncOnConnect !== false ? 'Sim' : 'Manual'}
                         </Chip>
+                        {inst.queueStats && (
+                          <>
+                            <Chip
+                              size="sm"
+                              variant="soft"
+                              color={inst.queueStats.pendingCount > 0 ? 'warning' : 'default'}
+                            >
+                              Fila: {inst.queueStats.pendingCount} pendente(s) • {inst.queueStats.processedCount} proc.
+                            </Chip>
+                            {inst.queueStats.lastDelayMs !== null && (
+                              <Chip size="sm" variant="soft" color="default">
+                                Último pacing: {(inst.queueStats.lastDelayMs / 1000).toFixed(2)}s
+                              </Chip>
+                            )}
+                            {inst.queueStats.failedCount > 0 && (
+                              <Chip size="sm" variant="soft" color="danger">
+                                Falhas fila: {inst.queueStats.failedCount}
+                              </Chip>
+                            )}
+                          </>
+                        )}
                       </div>
+                      {inst.queueStats?.lastError && (
+                        <div className="text-[11px] text-amber-300 pt-1 border-t border-[var(--border)]">
+                          Última falha na fila: {inst.queueStats.lastError}
+                        </div>
+                      )}
                       {inst.notes && (
                         <div className="text-[11px] text-[var(--muted)] pt-1 border-t border-[var(--border)]">
                           Obs: {inst.notes}
@@ -754,11 +797,7 @@ echo curl_exec($ch);`;
                           icon="trash"
                           tone="rose"
                           title="Remover Chip permanentemente"
-                          onClick={async () => {
-                            if (!confirm(`Remover chip "${inst.name}"?`)) return;
-                            await apiFetch(`/api/instances/${inst.id}`, { method: 'DELETE' });
-                            await loadAll();
-                          }}
+                          onClick={() => setConfirmDeleteChip(inst)}
                         />
                       </div>
                     </div>
@@ -1080,6 +1119,14 @@ echo curl_exec($ch);`;
         open={Boolean(qrModalInst)}
         onClose={() => setQrModalInst(null)}
         title={`Conectar WhatsApp — ${qrModalInst?.name || ''}`}
+        subtitle="Escaneie o QR Code no celular ou use o Código de Pareamento."
+        icon="mobileProg"
+        size="md"
+        footer={
+          <RippleButton type="button" variant="secondary" onClick={() => setQrModalInst(null)}>
+            <span>Fechar</span>
+          </RippleButton>
+        }
       >
         {qrModalInst?.qrCodeDataUrl ? (
           <div className="p-5 rounded-2xl bg-white text-black flex flex-col items-center gap-3">
@@ -1089,11 +1136,22 @@ echo curl_exec($ch);`;
             </div>
           </div>
         ) : (
-          <div className="py-10 text-center space-y-3 text-xs text-[var(--foreground)]/85">
+          <div className="py-8 text-center space-y-3 text-xs text-[var(--foreground)]/85">
             <div className="flex justify-center">
               <AnimatedIconsax name="refresh" size={32} color="#34d399" spinning />
             </div>
             <div>Gerando novo QR Code seguro no servidor OpenWA... Aguarde alguns segundos.</div>
+          </div>
+        )}
+        {qrModalInst?.pairingCode && (
+          <div className="p-3 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)] flex items-center justify-between gap-2 text-xs">
+            <div>
+              <div className="text-[11px] text-[var(--muted)]">Código de Pareamento por Número</div>
+              <div className="font-mono font-bold text-sm text-[var(--accent)] tracking-widest mt-0.5">
+                {qrModalInst.pairingCode}
+              </div>
+            </div>
+            <CopyButton content={qrModalInst.pairingCode} label="Copiar" />
           </div>
         )}
       </AnimatedDialog>
@@ -1104,8 +1162,24 @@ echo curl_exec($ch);`;
         onClose={() => setEditingChip(null)}
         title={`Configurações Anti-Ban & Failover — ${editingChip?.name || ''}`}
         subtitle="Ajuste a velocidade humana, o teto diário de disparos e o comportamento automático deste chip."
+        icon="cpuSetting"
+        size="lg"
+        footer={
+          <>
+            <span className="text-[11px] text-[var(--muted)]">Aplicado imediatamente na fila do chip</span>
+            <div className="flex items-center gap-2">
+              <RippleButton type="button" variant="secondary" onClick={() => setEditingChip(null)}>
+                <span>Cancelar</span>
+              </RippleButton>
+              <RippleButton type="submit" form="chip-config-form" disabled={savingChip}>
+                <AnimatedIconsax name="tickCircle" size={16} />
+                <span>{savingChip ? 'Salvando...' : 'Salvar Proteções do Chip'}</span>
+              </RippleButton>
+            </div>
+          </>
+        }
       >
-        <form onSubmit={handleSaveChipConfig} className="space-y-4 text-xs">
+        <form id="chip-config-form" onSubmit={handleSaveChipConfig} className="space-y-4 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block font-semibold text-[var(--muted)] mb-1">Nome / Apelido</label>
@@ -1168,36 +1242,28 @@ echo curl_exec($ch);`;
             </div>
           </div>
 
-          <div className="space-y-2 p-3 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)]">
-            <label className="flex items-start gap-2 cursor-pointer">
-              <input
-                type="checkbox"
+          <div className="space-y-3 p-3.5 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)]">
+            <div className="space-y-1">
+              <AnimatedSwitch
                 checked={chipForm.autoFailover}
-                onChange={(e) => setChipForm({ ...chipForm, autoFailover: e.target.checked })}
-                className="mt-0.5"
+                onCheckedChange={(v) => setChipForm({ ...chipForm, autoFailover: v })}
+                label="Ativar Failover Automático"
               />
-              <div>
-                <div className="font-semibold text-[var(--foreground)]">Ativar Failover Automático</div>
+              <FieldHelp>
+                Se este ou outro chip cair, o sistema redireciona os envios para o chip que estiver online sem interromper os grupos.
+              </FieldHelp>
+            </div>
+            <div className="pt-2.5 border-t border-[var(--border)] grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+              <div className="space-y-1">
+                <AnimatedSwitch
+                  checked={chipForm.warmupEnabled}
+                  onCheckedChange={(v) => setChipForm({ ...chipForm, warmupEnabled: v })}
+                  label="Modo Aquecimento (7 Dias)"
+                />
                 <FieldHelp>
-                  Se este ou outro chip cair, o sistema redireciona os envios para o chip que estiver online sem interromper os grupos.
+                  Escala gradualmente o teto diário (30 a 420 msgs/dia nos primeiros 6 dias) para blindar chips novos contra banimento.
                 </FieldHelp>
               </div>
-            </label>
-            <div className="pt-2 border-t border-[var(--border)] grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
-              <label className="flex items-start gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={chipForm.warmupEnabled}
-                  onChange={(e) => setChipForm({ ...chipForm, warmupEnabled: e.target.checked })}
-                  className="mt-0.5"
-                />
-                <div>
-                  <div className="font-semibold text-[var(--foreground)]">Modo Aquecimento (7 Dias)</div>
-                  <FieldHelp>
-                    Escala gradualmente o teto diário (30 a 420 msgs/dia nos primeiros 6 dias) para blindar chips novos contra banimento.
-                  </FieldHelp>
-                </div>
-              </label>
               <div>
                 <label className="block font-semibold text-[var(--muted)] mb-1">
                   Prioridade de Failover (1 = Principal)
@@ -1214,22 +1280,16 @@ echo curl_exec($ch);`;
                 />
               </div>
             </div>
-            <label className="flex items-start gap-2 cursor-pointer pt-2 border-t border-[var(--border)]">
-              <input
-                type="checkbox"
+            <div className="pt-2.5 border-t border-[var(--border)] space-y-1">
+              <AnimatedSwitch
                 checked={chipForm.autoSyncOnConnect}
-                onChange={(e) => setChipForm({ ...chipForm, autoSyncOnConnect: e.target.checked })}
-                className="mt-0.5"
+                onCheckedChange={(v) => setChipForm({ ...chipForm, autoSyncOnConnect: v })}
+                label="Sincronizar Comunidades/Grupos ao Conectar"
               />
-              <div>
-                <div className="font-semibold text-[var(--foreground)]">
-                  Sincronizar Comunidades/Grupos ao Conectar
-                </div>
-                <FieldHelp>
-                  Assim que o QR Code for validado, carrega automaticamente todas as comunidades e grupos deste aparelho.
-                </FieldHelp>
-              </div>
-            </label>
+              <FieldHelp>
+                Assim que o QR Code for validado, carrega automaticamente todas as comunidades e grupos deste aparelho.
+              </FieldHelp>
+            </div>
           </div>
 
           <div>
@@ -1242,17 +1302,54 @@ echo curl_exec($ch);`;
               className="nwa-input"
             />
           </div>
-
-          <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
-            <RippleButton type="button" variant="secondary" onClick={() => setEditingChip(null)}>
-              <span>Cancelar</span>
-            </RippleButton>
-            <RippleButton type="submit" disabled={savingChip}>
-              <span>{savingChip ? 'Salvando...' : 'Salvar Proteções do Chip'}</span>
-            </RippleButton>
-          </div>
         </form>
       </AnimatedSheet>
+
+      <AnimatedDialog
+        open={Boolean(confirmDeleteChip)}
+        onClose={() => {
+          if (!deletingChip) setConfirmDeleteChip(null);
+        }}
+        title="Remover Chip Permanentemente"
+        subtitle={confirmDeleteChip?.name}
+        icon="trash"
+        size="sm"
+        footer={
+          <>
+            <RippleButton
+              variant="secondary"
+              disabled={deletingChip}
+              onClick={() => setConfirmDeleteChip(null)}
+            >
+              Cancelar
+            </RippleButton>
+            <RippleButton
+              className="bg-rose-600 text-white hover:bg-rose-500"
+              disabled={deletingChip}
+              onClick={async () => {
+                if (!confirmDeleteChip) return;
+                setDeletingChip(true);
+                try {
+                  await apiFetch(`/api/instances/${confirmDeleteChip.id}`, { method: 'DELETE' });
+                  setConfirmDeleteChip(null);
+                  await loadAll();
+                } finally {
+                  setDeletingChip(false);
+                }
+              }}
+            >
+              <AnimatedIconsax name="trash" size={16} />
+              <span>{deletingChip ? 'Removendo...' : 'Remover Chip'}</span>
+            </RippleButton>
+          </>
+        }
+      >
+        <p className="text-sm text-[var(--foreground)]/85 leading-relaxed">
+          Tem certeza que deseja excluir o chip{' '}
+          <strong className="text-[var(--foreground)]">{confirmDeleteChip?.name}</strong>? A sessão WhatsApp e as filas
+          vinculadas a este aparelho serão encerradas.
+        </p>
+      </AnimatedDialog>
     </div>
   );
 }

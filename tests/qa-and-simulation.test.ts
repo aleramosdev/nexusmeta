@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
 import QRCode from 'qrcode';
@@ -251,8 +252,11 @@ vi.mock('../BD/connection.js', () => {
     exec: vi.fn(handleExec),
     universalQuery: vi.fn(handleQuery),
     universalExec: vi.fn(handleExec),
+    withTransaction: vi.fn(async (fn: any) => await fn({ execute: vi.fn(async () => [[], []]) })),
+    getDbHealthMetrics: vi.fn(async () => ({ mainOk: true, universalOk: true, latencyMs: 1, sslEnabled: false })),
     getPool: vi.fn(),
     getUniversalPool: vi.fn(),
+    closePool: vi.fn(),
     initSchema: vi.fn(),
   };
 });
@@ -261,6 +265,7 @@ vi.mock('@whiskeysockets/baileys', async () => {
   return {
     default: vi.fn(),
     DisconnectReason: { loggedOut: 401 },
+    WAMessageStubType: { GROUP_CHANGE_RECENT_HISTORY_SHARING: 186 },
     Browsers: { ubuntu: () => ['Ubuntu', 'Chrome', '1.0.0'] },
     fetchLatestBaileysVersion: vi.fn(async () => ({ version: [2, 3000, 1] })),
     downloadMediaMessage: vi.fn(async (msg: any) => msg.__mockBuffer || Buffer.from('mock-media-bytes-1234567890123456')),
@@ -307,7 +312,7 @@ import { workflowEngine } from '../BE/services/automation/workflowEngine.js';
 import { moderationEngine } from '../BE/services/whatsapp/moderationEngine.js';
 import { blacklistService } from '../BE/services/whatsapp/blacklistService.js';
 import { commandRouter } from '../BE/services/whatsapp/commandRouter.js';
-import { commandService } from '../BE/services/whatsapp/commandService.js';
+import { commandService, DEFAULT_SYSTEM_COMMANDS } from '../BE/services/whatsapp/commandService.js';
 import {
   detectBotMentionOrReply,
   extractBaileysMessageContent,
@@ -329,6 +334,7 @@ function mintSessionJwt(opts: {
   role: 'SUPER_ADMIN' | 'TENANT_OWNER' | 'TENANT_MODERATOR';
   tenantId: string | null;
   purpose?: string;
+  tokenVersion?: number;
 }): string {
   return jwt.sign(
     {
@@ -338,9 +344,16 @@ function mintSessionJwt(opts: {
       username: opts.role.toLowerCase(),
       email: `${opts.role.toLowerCase()}@nexuswa.test`,
       purpose: opts.purpose ?? 'session',
+      tokenVersion: opts.tokenVersion ?? 1,
     },
     env.jwtSecret,
-    { expiresIn: '1h' }
+    {
+      expiresIn: '1h',
+      issuer: env.jwtIssuer,
+      audience: env.jwtAudience,
+      jwtid: crypto.randomUUID(),
+      algorithm: 'HS256',
+    }
   );
 }
 
@@ -425,10 +438,10 @@ function buildTestGroup(overrides?: Partial<GroupRecord> & { configOverrides?: P
       maxStrikesBeforeKick: 3,
       enforceGlobalBlacklist: true,
       blockInternationalNumbers: true,
-      allowedDdis: ['55'],
+      blockedDdis: [],
       presentationEnabled: true,
       exemptVeteransFromCommunity: true,
-      autoSendHistoryOnJoin: true,
+      autoSendHistoryOnJoin: false,
       historyMessagesCount: 10,
       ...(overrides?.configOverrides || {}),
     },
@@ -922,7 +935,6 @@ describe('Simulacao Completa do Bot WhatsApp (Ataques, N8N/Mod, DDI, NSFW, QR, I
       // 2a figurinha enviada com mesmo fileSha256 -> cache universal bate!
       .mockResolvedValueOnce({
         found: true,
-        matchedBy: 'file_sha256_b64',
         entry: { id: 'hash-nsfw-1', sha256_hash: 'abc123', verdict: 'BLOCKED', risk_category: 'nsfw_explicit' } as any,
       });
 
@@ -981,14 +993,14 @@ describe('Simulacao Completa do Bot WhatsApp (Ataques, N8N/Mod, DDI, NSFW, QR, I
 
     vi.spyOn(universalHashService, 'lookupMediaOrContent').mockResolvedValue({ found: false });
     vi.spyOn(fridayEngine, 'analyzeMediaOrContentSafety').mockResolvedValueOnce({
-      verdict: 'REVIEW_NEEDED',
+      verdict: 'NEEDS_REVIEW',
       category: 'ambiguous_context',
       confidence: 58,
       reason: 'Figurinha com contexto ambíguo; necessária decisão humana.',
     });
     const ticketSpy = vi
       .spyOn(universalHashService, 'createReviewTicket')
-      .mockResolvedValue({ ticketId: 'tick-uuid-1', ticketCode: 'REV-4092' });
+      .mockResolvedValue({ id: 'tick-uuid-1', ticketCode: 'REV-4092' });
 
     const res = await moderationEngine.handleGroupMessage({
       tenantId: TENANT_A,
@@ -1147,7 +1159,7 @@ describe('Simulacao Completa do Bot WhatsApp (Ataques, N8N/Mod, DDI, NSFW, QR, I
     expect(whitelistedCheck.whitelisted).toBe(true);
   });
 
-  it('Cenario G — Veterano da Comunidade isento + envio de historico e aprovacao automatica de apresentacao', async () => {
+  it('Cenario G — Veterano da Comunidade isento + zero envio de historico em PV (100% Nativo) e aprovacao automatica de apresentacao', async () => {
     const { sock, sentMessages } = createMockSock();
     const group = buildTestGroup({ configOverrides: { antiRaidEnabled: false } });
     dbState.groups.set(`${TENANT_A}:${group.groupJid}`, {
@@ -1179,7 +1191,7 @@ describe('Simulacao Completa do Bot WhatsApp (Ataques, N8N/Mod, DDI, NSFW, QR, I
 
     const historySpy = vi
       .spyOn(sessionManager as any, 'sendRecentGroupHistoryToMember')
-      .mockResolvedValue(undefined);
+      .mockResolvedValue(0);
 
     (sessionManager as any).instances.set('inst-1', {
       id: 'inst-1',
@@ -1201,53 +1213,56 @@ describe('Simulacao Completa do Bot WhatsApp (Ataques, N8N/Mod, DDI, NSFW, QR, I
     expect(sentMessages.some((m) => m.jid === group.groupJid && m.text.includes('não precisa se apresentar novamente'))).toBe(
       true
     );
-    expect(historySpy).toHaveBeenCalledWith(
-      expect.objectContaining({ groupJid: group.groupJid, targetJid: veteranJid, limit: 10 })
-    );
+    expect(historySpy).not.toHaveBeenCalled();
+    expect(
+      sentMessages.some((m) => m.jid === veteranJid && m.text.includes('Histórico Recente'))
+    ).toBe(false);
 
     // Verifica avaliacao de apresentacao por membro novo
     const evalSpy = vi.spyOn(fridayEngine, 'evaluatePresentation').mockResolvedValueOnce({
-      approved: true,
-      confidence: 95,
+      isPresentation: true,
+      extractedName: 'Marina',
       reason: 'Apresentação completa com nome, cidade e experiência.',
     });
     const presResult = await fridayEngine.evaluatePresentation({
       tenantId: TENANT_A,
-      groupName: group.name,
-      customPrompt: '',
+      criteriaPrompt: '',
+      requireFields: true,
+      senderName: 'Marina',
       messageText: 'Ola pessoal, sou a Marina de SP, trabalho com automacao e entrei para contribuir!',
-      hasPhoto: true,
     });
     expect(evalSpy).toHaveBeenCalled();
-    expect(presResult.approved).toBe(true);
+    expect(presResult.isPresentation).toBe(true);
   });
 
   it('Cenario H — Conversa Humanizada da IA com Guardrail alert_admins sem emojis', async () => {
-    const alertSpy = vi.fn(async () => 'Administradores acionados com sucesso.');
-    vi.spyOn(fridayEngine, 'processConversation').mockImplementationOnce(async (opts) => {
-      if (opts.onAlertAdmins && /como fazer um trabalho/i.test(opts.userMessage)) {
-        await opts.onAlertAdmins('Solicitação prática restrita detectada no chat.', 'HIGH');
-      }
+    const convSpy = vi.spyOn(fridayEngine, 'processConversation').mockImplementationOnce(async (opts) => {
+      const restricted = /como fazer um trabalho/i.test(opts.messageText);
       return {
         replyText:
           'Entendo sua curiosidade! Por diretriz do nosso espaço, não detalhamos práticas operacionais diretamente aqui, mas já sinalizei a moderação para te orientar com segurança.',
-        triggeredAlert: true,
+        shouldMentionAdmins: restricted,
+        adminAlertReason: restricted ? 'HIGH' : undefined,
+        adminAlertSummary: restricted ? 'Solicitação prática restrita detectada no chat.' : undefined,
+        toolsTriggered: restricted ? ['alert_admins'] : [],
+        keySource: 'platform_global',
       };
     });
 
     const conv = await fridayEngine.processConversation({
       tenantId: TENANT_A,
-      groupName: 'Espaço Harmonia',
-      groupDescription: 'Conversas gerais e acolhimento.',
-      aiName: 'NexusBot',
+      instanceId: 'inst-1',
+      group: buildTestGroup(),
+      groupJid: '120363000000000001@g.us',
+      senderJid: '5511977771111@s.whatsapp.net',
       senderName: 'Visitante',
-      userMessage: 'Como fazer um trabalho passo a passo hoje?',
-      recentMessages: [],
-      onAlertAdmins: alertSpy,
+      messageText: 'Como fazer um trabalho passo a passo hoje?',
     });
 
-    expect(conv.triggeredAlert).toBe(true);
-    expect(alertSpy).toHaveBeenCalledWith(expect.stringContaining('Solicitação prática'), 'HIGH');
+    expect(convSpy).toHaveBeenCalled();
+    expect(conv.shouldMentionAdmins).toBe(true);
+    expect(conv.toolsTriggered).toContain('alert_admins');
+    expect(conv.adminAlertSummary).toContain('Solicitação prática');
     expect(conv.replyText).not.toMatch(/[\p{Extended_Pictographic}]/u);
   });
 
@@ -1359,9 +1374,9 @@ describe('Simulacao Completa do Bot WhatsApp (Ataques, N8N/Mod, DDI, NSFW, QR, I
       shouldMentionAdmins: false,
       adminAlertReason: '',
       adminAlertSummary: '',
-      approvedPresentation: false,
-      extractedName: null,
-      modelUsed: 'gemini-2.5-flash',
+      approvedPresentation: undefined,
+      toolsTriggered: [],
+      keySource: 'platform_global',
     });
 
     // 1. Mensagem temporária (ephemeralMessage) marcando o bot pelo @lid sem :device
@@ -1496,7 +1511,7 @@ describe('Simulacao Completa do Bot WhatsApp (Ataques, N8N/Mod, DDI, NSFW, QR, I
     expect(sentMessages.length).toBe(triggers.length);
     for (const msg of sentMessages) {
       expect(msg.text).toContain('CENTRAL DE COMANDOS');
-      expect(msg.text).toContain('Total de *39* comandos ativos');
+      expect(msg.text).toContain(`Total de *${DEFAULT_SYSTEM_COMMANDS.length}* comandos ativos`);
       expect(msg.text).toContain('!comandos');
       expect(msg.text).toContain('!fechar');
       expect(msg.text).toContain('!listanegra');
@@ -1596,10 +1611,10 @@ describe('Simulacao Completa do Bot WhatsApp (Ataques, N8N/Mod, DDI, NSFW, QR, I
     }
   });
 
-  it('Cenario M — Auto-aprovacao de novos membros + sincronizacao e envio do historico do WhatsApp ao entrar', async () => {
+  it('Cenario M — Auto-aprovacao de novos membros + zero historico em PV (100% Nativo) + blindagem isGroupHistoryMessage', async () => {
     const defaultCfg = createDefaultGroupConfig();
     expect(defaultCfg.autoApproveJoinRequests).toBe(true);
-    expect(defaultCfg.autoSendHistoryOnJoin).toBe(true);
+    expect(defaultCfg.autoSendHistoryOnJoin).toBe(false);
 
     const { sock, sentMessages, joinDecisions } = createMockSock();
     const group = buildTestGroup({
@@ -1607,8 +1622,8 @@ describe('Simulacao Completa do Bot WhatsApp (Ataques, N8N/Mod, DDI, NSFW, QR, I
       configOverrides: {
         antiRaidEnabled: false,
         autoApproveJoinRequests: true,
-        autoSendHistoryOnJoin: true,
-        historyMessagesCount: 20,
+        autoSendHistoryOnJoin: false,
+        historyMessagesCount: 25,
       },
     });
 
@@ -1703,7 +1718,7 @@ describe('Simulacao Completa do Bot WhatsApp (Ataques, N8N/Mod, DDI, NSFW, QR, I
       action: 'approve',
     });
 
-    // 4. Quando o participante entra (group-participants.update action='add'), envia o historico do WhatsApp no PV do numero real
+    // 4. Quando o participante entra (group-participants.update action='add'), NAO envia historico em PV (confia no Historico Recente Nativo)
     await (sessionManager as any).handleParticipantsUpdate(rt, {
       id: group.groupJid,
       action: 'add',
@@ -1715,11 +1730,32 @@ describe('Simulacao Completa do Bot WhatsApp (Ataques, N8N/Mod, DDI, NSFW, QR, I
     const historySentToMember = sentMessages.find(
       (m) =>
         m.jid === '5511944442222@s.whatsapp.net' &&
-        m.text.includes('Histórico Recente de Mensagens') &&
-        m.text.includes('Bom dia pessoal, hoje tem encontro às 20h!') &&
-        m.text.includes('Confirmado! Todos são bem-vindos.')
+        (m.text.includes('Histórico Recente de Mensagens') || m.text.includes('Histórico Recente'))
     );
-    expect(historySentToMember).toBeDefined();
+    expect(historySentToMember).toBeUndefined();
+    expect(
+      await (sessionManager as any).sendRecentGroupHistoryToMember({
+        tenantId: TENANT_A,
+        instanceId: 'inst-m1',
+        groupJid: group.groupJid,
+        targetJid: '5511944442222@s.whatsapp.net',
+      })
+    ).toBe(0);
+
+    // 5. Pacote de Historico Nativo do WhatsApp (isGroupHistoryMessage: true) com link suspeito nao dispara moderacao nem resposta retroativa
+    const msgCountBeforeNativeHistory = sentMessages.length;
+    await (sessionManager as any).handleMessagesUpsert(rt, {
+      type: 'notify',
+      messages: [
+        {
+          key: { id: 'native-hist-1', remoteJid: group.groupJid, fromMe: false, participant: '5511911112222@s.whatsapp.net' },
+          isGroupHistoryMessage: true,
+          messageTimestamp: Math.floor(Date.now() / 1000) - 600,
+          message: { conversation: 'Mensagem historica nativa https://chat.whatsapp.com/ABC123456' },
+        },
+      ],
+    });
+    expect(sentMessages.length).toBe(msgCountBeforeNativeHistory);
   });
 
   it('Cenario N — Reset de link individual (!reset), em lote (!reset_todos apenas onde admin) e API bulk-revoke-links', async () => {

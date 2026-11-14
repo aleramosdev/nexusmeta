@@ -1,4 +1,5 @@
 import { exec, query } from '../../../BD/connection.js';
+import type { UpcomingGroupEvent } from '../../types/index.js';
 import { logService } from '../audit/logService.js';
 import { realtimeHub } from '../audit/realtimeHub.js';
 import { tenantService } from '../tenantService.js';
@@ -7,6 +8,7 @@ import {
   mergeGroupConfig,
   notifyCommunityStaff,
   renderGroupTemplate,
+  rotateGroupInviteLink,
 } from './groupHelper.js';
 import { jidResolver } from './jidResolver.js';
 import { moderationEngine } from './moderationEngine.js';
@@ -55,6 +57,7 @@ class GroupScheduler {
       await this.processNightMode();
       await this.processPresentations();
       await this.processScheduledMessages();
+      await this.processScheduledInviteRotations();
       if (this.reconcileJoinRequestsFn) {
         await this.reconcileJoinRequestsFn().catch(() => {});
       }
@@ -259,6 +262,22 @@ class GroupScheduler {
             actionTaken: kicked ? 'expired_kicked' : 'expired_kick_failed',
             details: { deadlineAt: member.deadline_at, pvWarningSentAt: member.pv_warning_sent_at },
           });
+        } else if (action === 'on_hold') {
+          await exec(
+            `UPDATE community_members
+             SET presentation_status = 'ON_HOLD',
+                 hold_reason = COALESCE(hold_reason, 'Prazo expirado — aguardando revisão administrativa')
+             WHERE id = ?`,
+            [member.id]
+          );
+          await notifyCommunityStaff({
+            tenantId: member.tenant_id,
+            instanceId: conn.instanceId,
+            sock: conn.sock,
+            group,
+            globalAdminGroupJid,
+            text: `[ESPERA] *Apresentação colocada em Espera*\nGrupo: *${group.name}*\nMembro: ${member.member_name || member.member_phone || member.member_jid}\nStatus atualizado para ON_HOLD para decisão manual no Controle de Moderação.`,
+          });
         } else {
           await exec(`UPDATE community_members SET presentation_status = 'EXPIRED_WARNED' WHERE id = ?`, [member.id]);
           await notifyCommunityStaff({
@@ -462,6 +481,170 @@ class GroupScheduler {
         });
       }
     }
+  }
+
+  private async processScheduledInviteRotations(): Promise<void> {
+    if (!this.resolveSocket) return;
+    const dueGroups = await query<any>(
+      `SELECT id, tenant_id, group_jid, name, assigned_instance_id, invite_auto_rotate_hours, config_json
+       FROM whatsapp_groups
+       WHERE bot_is_admin = TRUE
+         AND invite_auto_rotate_hours > 0
+         AND invite_next_rotate_at IS NOT NULL
+         AND invite_next_rotate_at <= NOW()
+       ORDER BY invite_next_rotate_at ASC
+       LIMIT 15`
+    ).catch(() => []);
+
+    for (const row of dueGroups) {
+      const op = await tenantService.isOperational(row.tenant_id);
+      if (!op.allowed) continue;
+
+      const conn = this.resolveSocket(row.tenant_id, row.group_jid, row.assigned_instance_id);
+      if (!conn) continue;
+
+      const tenantData = await tenantService.getById(row.tenant_id).catch(() => null);
+      const globalAdminGroupJid = tenantData?.tenant.globalSettings.globalAdminGroupJid || null;
+
+      const rotated = await rotateGroupInviteLink({
+        tenantId: row.tenant_id,
+        instanceId: conn.instanceId,
+        sock: conn.sock,
+        groupJid: row.group_jid,
+        groupName: row.name,
+        globalAdminGroupJid,
+        autoRotateHours: Number(row.invite_auto_rotate_hours || 0),
+        reason: `Rotação automática agendada (${row.invite_auto_rotate_hours}h — 0 tokens)`,
+        notifyStaff: true,
+      });
+
+      await logService.record({
+        tenantId: row.tenant_id,
+        instanceId: conn.instanceId,
+        category: 'group_ops',
+        severity: rotated.ok ? 'action' : 'warn',
+        groupJid: row.group_jid,
+        groupName: row.name,
+        title: rotated.ok
+          ? `Link de convite rotacionado automaticamente em "${row.name}" (0 tokens)`
+          : `Falha ao rotacionar link agendado em "${row.name}"`,
+        actionTaken: rotated.ok ? 'scheduled_link_rotated' : 'scheduled_link_rotate_failed',
+        details: { inviteUrl: rotated.inviteUrl, error: rotated.error },
+      });
+    }
+  }
+
+  private minutesUntilClockTime(nowHHMM: string, targetHHMM: string): number {
+    const [nh, nm] = (nowHHMM || '00:00').split(':').map(Number);
+    const [th, tm] = (targetHHMM || '00:00').split(':').map(Number);
+    const nowM = (nh || 0) * 60 + (nm || 0);
+    const tgtM = (th || 0) * 60 + (tm || 0);
+    const diff = (tgtM - nowM + 1440) % 1440;
+    return diff === 0 ? 1440 : diff;
+  }
+
+  public async getUpcomingEvents(tenantId: string): Promise<UpcomingGroupEvent[]> {
+    const events: UpcomingGroupEvent[] = [];
+    const nowMs = Date.now();
+
+    const [groups, pendingMembers, scheduled] = await Promise.all([
+      query<any>(`SELECT group_jid, name, config_json, bot_is_admin FROM whatsapp_groups WHERE tenant_id = ?`, [
+        tenantId,
+      ]).catch(() => []),
+      query<any>(
+        `SELECT cm.id, cm.group_jid, cm.member_name, cm.member_phone, cm.deadline_at, wg.name AS group_name, wg.config_json
+         FROM community_members cm
+         LEFT JOIN whatsapp_groups wg ON wg.tenant_id = cm.tenant_id AND wg.group_jid = cm.group_jid
+         WHERE cm.tenant_id = ? AND cm.presentation_status = 'PENDING' AND cm.deadline_at IS NOT NULL
+         ORDER BY cm.deadline_at ASC LIMIT 20`,
+        [tenantId]
+      ).catch(() => []),
+      query<any>(
+        `SELECT sm.*, wg.name AS group_name
+         FROM scheduled_messages sm
+         LEFT JOIN whatsapp_groups wg ON wg.tenant_id = sm.tenant_id AND wg.group_jid = sm.group_jid
+         WHERE sm.tenant_id = ? AND sm.is_active = TRUE
+         ORDER BY sm.schedule_time ASC LIMIT 30`,
+        [tenantId]
+      ).catch(() => []),
+    ]);
+
+    for (const g of groups) {
+      let raw: any = {};
+      try {
+        raw = JSON.parse(g.config_json || '{}');
+      } catch {}
+      const cfg = mergeGroupConfig(raw);
+      if (!cfg.botEnabled || !cfg.nightModeEnabled) continue;
+
+      const tz = cfg.nightTimezone || 'America/Sao_Paulo';
+      const nowHHMM = this.getCurrentTimeInZone(tz);
+      const isClosedNow = this.isTimeInClosedWindow(nowHHMM, cfg.nightCloseTime, cfg.nightOpenTime);
+
+      const closeMins = this.minutesUntilClockTime(nowHHMM, cfg.nightCloseTime);
+      const openMins = this.minutesUntilClockTime(nowHHMM, cfg.nightOpenTime);
+
+      const nextType = isClosedNow ? 'night_open' : 'night_close';
+      const nextTime = isClosedNow ? cfg.nightOpenTime : cfg.nightCloseTime;
+      const minsUntil = isClosedNow ? openMins : closeMins;
+
+      events.push({
+        id: `night:${g.group_jid}:${nextType}`,
+        eventType: nextType,
+        groupJid: g.group_jid,
+        groupName: String(g.name || g.group_jid),
+        title: nextType === 'night_close' ? `Fechamento Noturno (${nextTime})` : `Reabertura Matinal (${nextTime})`,
+        subtitle: `Modo Noturno (${tz})${g.bot_is_admin ? '' : ' • Aviso: Bot não é Admin'}`,
+        timezone: tz,
+        scheduledForIso: new Date(nowMs + minsUntil * 60_000).toISOString(),
+        minutesUntil: minsUntil,
+        severity: g.bot_is_admin ? 'action' : 'warn',
+      });
+    }
+
+    for (const m of pendingMembers) {
+      const deadlineMs = new Date(m.deadline_at).getTime();
+      const minsUntil = Math.max(0, Math.round((deadlineMs - nowMs) / 60_000));
+      let tz = 'America/Sao_Paulo';
+      try {
+        const parsed = JSON.parse(m.config_json || '{}');
+        if (parsed?.nightTimezone) tz = String(parsed.nightTimezone);
+      } catch {}
+
+      events.push({
+        id: `pres:${m.id}`,
+        eventType: 'presentation_expire',
+        groupJid: m.group_jid,
+        groupName: String(m.group_name || m.group_jid),
+        title: `Prazo de Apresentação: ${m.member_name || m.member_phone || 'Membro'}`,
+        subtitle: minsUntil <= 15 ? 'Expirando em breve' : `Faltam ${minsUntil} min`,
+        timezone: tz,
+        scheduledForIso: new Date(deadlineMs).toISOString(),
+        minutesUntil: minsUntil,
+        severity: minsUntil <= 20 ? 'warn' : 'info',
+      });
+    }
+
+    for (const sm of scheduled) {
+      const tz = String(sm.timezone || 'America/Sao_Paulo');
+      const clock = this.getZoneClockInfo(tz);
+      const minsUntil = this.minutesUntilClockTime(clock.hhmm, String(sm.schedule_time || '09:00'));
+
+      events.push({
+        id: `sched:${sm.id}`,
+        eventType: 'scheduled_message',
+        groupJid: sm.group_jid,
+        groupName: String(sm.group_name || sm.group_jid),
+        title: `${sm.message_type === 'poll' ? 'Enquete' : 'Mensagem'} Programada: ${sm.title}`,
+        subtitle: `Disparo às ${sm.schedule_time} (${tz})`,
+        timezone: tz,
+        scheduledForIso: new Date(nowMs + minsUntil * 60_000).toISOString(),
+        minutesUntil: minsUntil,
+        severity: 'info',
+      });
+    }
+
+    return events.sort((a, b) => a.minutesUntil - b.minutesUntil).slice(0, 35);
   }
 }
 

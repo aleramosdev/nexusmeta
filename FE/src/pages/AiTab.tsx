@@ -5,10 +5,28 @@ import { LiquidButton, RippleButton } from '@/components/animate-ui/buttons/Anim
 import { AnimatedCard, AnimatedSwitch } from '@/components/animate-ui/components/AnimatedPrimitives';
 import { GradientText, TypingText } from '@/components/animate-ui/text/AnimatedText';
 import { AnimatedIconsax } from '@/components/icons/AnimatedIconsax';
-import { GuideBanner } from '@/components/HelpGuide';
-import type { WhatsAppGroup } from '@/types';
+import { AiRouterPanel } from '@/components/AiRouterPanel';
+import { SectionGuideBanner } from '@/components/SectionGuideBanner';
+import type { AiUsageBreakdown, AppTab, DeepNavigationTarget, WhatsAppGroup } from '@/types';
 
-export function AiTab() {
+const FEATURE_LABELS: Record<string, string> = {
+  chat_grupo: 'Respostas nos Grupos',
+  config_advisor: 'Consultor IA de Configs',
+  moderacao: 'Moderação Visual / Conteúdo',
+  apresentacao: 'Apresentações de Membros',
+  resumo: 'Resumos (!resumir)',
+  audio_stt: 'Transcrição Áudio (Whisper)',
+  playground: 'Testes no Playground',
+  regras_grupo: 'Padronização de Regras',
+  conhecimento: 'Base de Conhecimento',
+  workflow: 'Nós de Workflow n8n',
+};
+
+export function AiTab({
+  onNavigate,
+}: {
+  onNavigate?: (tab: AppTab, target?: DeepNavigationTarget) => void;
+} = {}) {
   const { refreshSession, isImpersonating } = useAuth();
   const [groups, setGroups] = useState<WhatsAppGroup[]>([]);
 
@@ -42,13 +60,24 @@ export function AiTab() {
 
   const [playGroupJid, setPlayGroupJid] = useState('playground@g.us');
   const [playPending, setPlayPending] = useState(false);
+  const [playPersonaOverride, setPlayPersonaOverride] = useState('');
   const [playInput, setPlayInput] = useState('');
   const [playHistory, setPlayHistory] = useState<
     Array<{ role: 'user' | 'bot'; text: string; alert?: string; approved?: string }>
   >([]);
   const [playLoading, setPlayLoading] = useState(false);
 
+  const [usageBreakdown, setUsageBreakdown] = useState<AiUsageBreakdown | null>(null);
+  const [usageDays, setUsageDays] = useState(30);
+
   const cardBg = 'bg-[var(--surface)] border-[var(--border)]';
+
+  const loadUsageBreakdown = async (days = usageDays) => {
+    try {
+      const res = await apiFetch<{ breakdown: AiUsageBreakdown }>(`/api/ai/usage-breakdown?days=${days}`);
+      setUsageBreakdown(res.breakdown || null);
+    } catch {}
+  };
 
   const loadConfig = async () => {
     try {
@@ -82,6 +111,7 @@ export function AiTab() {
   useEffect(() => {
     loadConfig();
     loadRagDocs();
+    loadUsageBreakdown(usageDays);
   }, []);
 
   interface RagDocItem {
@@ -261,6 +291,7 @@ export function AiTab() {
           message: msg,
           groupJid: playGroupJid,
           isPendingPresentation: playPending,
+          overrideGroupPersona: playPersonaOverride.trim() || undefined,
         }),
       });
       const r = res.result;
@@ -273,6 +304,7 @@ export function AiTab() {
           approved: r.approvedPresentation ? r.approvedPresentation.summary : undefined,
         },
       ]);
+      void loadUsageBreakdown(usageDays);
     } catch (err: any) {
       setPlayHistory((prev) => [...prev, { role: 'bot', text: `Erro: ${err?.message}` }]);
     } finally {
@@ -291,44 +323,43 @@ export function AiTab() {
         </p>
       </div>
 
-      <GuideBanner
-        title="Como cadastrar sua Chave de Inteligência Artificial (Passo a Passo Simples)"
-        summary="No modelo Somente Software do NexusWA, você escolhe e usa sua própria chave de IA (Google Gemini, OpenAI ChatGPT ou Groq). Sua chave é salva criptografada no cofre e nem mesmo o administrador geral do SaaS consegue enxergá-la."
+      <SectionGuideBanner
+        title="Como Configurar Chaves Multi-IA, Modelos Gratuitos/Pagos e Fila Ilimitada de Fallbacks"
+        summary="Você pode cadastrar múltiplas chaves criptografadas (Gemini, Groq, OpenRouter, Mistral, OpenAI, Anthropic, DeepSeek ou Customizada), separar modelos gratuitos de pagos e empilhar quantas rotas P1 -> P2 -> PN quiser para nunca ficar sem IA."
+        faqCategory="ia-modelos"
+        icon="magic"
+        onNavigate={onNavigate}
         steps={[
           {
-            title: '1. Gere sua Chave Gratuita/Paga',
-            detail:
-              'Para Google Gemini (recomendado e possui cota gratuita), acesse aistudio.google.com/apikey, clique em "Create API Key" e copie o código que começa com AIza...',
+            title: '1. Salve Chaves no Cofre Multi-API',
+            detail: 'Cadastre chaves gratuitas (Google AI Studio Gemini, Groq Cloud, OpenRouter :free) e/ou pagas (OpenAI, Claude). Todas são protegidas com AES-256-GCM.',
           },
           {
-            title: '2. Salve no Cofre abaixo',
-            detail:
-              'Cole sua chave no campo Google Gemini (ou no Cofre Multi-API para OpenAI/Groq) e clique em Salvar. Depois clique em "Testar no Playground" à direita para conferir se respondeu!',
+            title: '2. Descubra Modelos ou Filtre Free vs Pago',
+            detail: 'No painel Roteador Multi-IA, filtre o catálogo entre Modelos Gratuitos e Pagos ou clique em "Buscar Modelos na API" para listar os IDs reais da sua conta.',
           },
           {
-            title: '3. Dê um Nome e Regras ao Robô',
-            detail:
-              'Preencha "Nome da Inteligência Artificial" (ex: Bia, Max, Gege) e escreva na Base de Conhecimento tudo o que ela precisa saber sobre seus grupos ou produtos.',
+            title: '3. Monte a Cadeia de Fallback P1..PN e Salve',
+            detail: 'Coloque seus melhores gratuitos no topo (ex: P1 Groq Llama -> P2 Gemini Flash -> P3 OpenRouter Free) e modelos pagos como backup final. Clique em "Testar Rota" e "Salvar Cadeia".',
           },
         ]}
         options={[
           {
-            term: 'Criatividade (Temperatura 0.0 a 1.0)',
-            explanation:
-              'Valores menores (0.2) deixam a IA mais séria e exata seguindo regras. Valores maiores (0.7) deixam o papo mais criativo e espontâneo.',
+            term: 'Skip Automático por Modalidade',
+            explanation: 'Rotas configuradas só para Texto são puladas automaticamente quando chega uma foto/figurinha, evitando falhas ao chamar Visão.',
           },
           {
-            term: 'Simular Digitação Humana + Quebrar Balões',
-            explanation:
-              'Em vez de mandar um textão instantâneo com cara de robô, a IA mostra "digitando..." por alguns segundos e divide a resposta em mensagens curtas naturais.',
-          },
-          {
-            term: 'Análise Visual de Mídias',
-            explanation:
-              'Quando alguém manda imagem ou figurinha inédita (que ainda não está no Banco Universal), a IA analisa o conteúdo uma única vez e guarda o veredito por hash para nunca gastar tokens de novo.',
+            term: 'Whisper Gratuito antes de Vision/Áudio Pago',
+            explanation: 'Adicionar uma rota Groq Whisper permite transcrever áudios de graça antes de enviar para triagem humana ou LLM pago.',
           },
         ]}
-        tip="Nunca compartilhe sua chave API em grupos públicos. Sempre faça um teste no Playground ao lado após salvar!"
+        zeroTokenTips={[
+          'Monitore o cartão "Tokens Economizados (0 Custo)" para acompanhar o impacto de cache de regras, fast-paths locais, dHash 64-bit e jsQR offline.',
+        ]}
+        mistakesToAvoid={[
+          'Esquecer de clicar em "Salvar Cadeia Completa" após reordenar prioridades ou adicionar fallbacks.',
+          'Inserir IP local / localhost em provedores customizados (bloqueado automaticamente por proteção Anti-SSRF).',
+        ]}
       />
 
       {feedback && (
@@ -408,10 +439,14 @@ export function AiTab() {
                 onChange={(e) => setVaultProvider(e.target.value)}
                 className="px-3 py-2 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-[var(--foreground)]"
               >
-                <option value="gemini">Google Gemini</option>
-                <option value="openai">OpenAI (ChatGPT)</option>
-                <option value="groq">Groq Cloud</option>
-                <option value="anthropic">Anthropic (Claude)</option>
+                <option value="gemini">Google Gemini (Free / Pago)</option>
+                <option value="openrouter">OpenRouter (Free &amp; Multi)</option>
+                <option value="groq">Groq Cloud (Free / Whisper)</option>
+                <option value="mistral">Mistral AI (Free Experiment)</option>
+                <option value="openai">OpenAI (ChatGPT Pago)</option>
+                <option value="anthropic">Anthropic (Claude Pago)</option>
+                <option value="deepseek">DeepSeek (Econômico Pago)</option>
+                <option value="custom">Custom OpenAI-Compatible</option>
                 <option value="mercadopago">Mercado Pago Token</option>
                 <option value="paypal" disabled>
                   PayPal Client ID (Em construção)
@@ -460,6 +495,132 @@ export function AiTab() {
                 ))}
               </div>
             )}
+          </div>
+        )}
+      </AnimatedCard>
+
+      {/* Multi-Provedor: Catálogo Free/Paid, Descoberta Ao Vivo & Fila Ilimitada de Fallback */}
+      <AiRouterPanel
+        vaultCredentials={vaultCredentials}
+        isImpersonating={Boolean(isImpersonating || apiAccessRestricted)}
+        onFeedback={setFeedback}
+      />
+
+      {/* Telemetria Segmentada de Consumo de IA */}
+      <AnimatedCard className={`p-5 ${cardBg} space-y-4`}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 font-bold">
+            <AnimatedIconsax name="chart" size={20} className="text-cyan-400" />
+            <div>
+              <div className="text-sm text-[var(--foreground)]">
+                Consumo Segmentado por Recurso &amp; Modelo ({usageDays} dias)
+              </div>
+              <div className="text-[11px] font-normal text-[var(--muted)]">
+                Estimativa de chamadas, tokens processados, custo aproximado (USD) e economia gerada sem acionar IA paga.
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 text-xs">
+            {[7, 30, 90].map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => {
+                  setUsageDays(d);
+                  void loadUsageBreakdown(d);
+                }}
+                className={`px-2.5 py-1 rounded-lg font-semibold border cursor-pointer transition ${
+                  usageDays === d
+                    ? 'bg-[var(--accent)] text-[var(--accent-foreground)] border-[var(--accent)]'
+                    : 'bg-[var(--surface-secondary)] text-[var(--muted)] border-[var(--border)] hover:text-[var(--foreground)]'
+                }`}
+              >
+                {d}d
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          <div className="p-3.5 rounded-xl bg-[var(--surface-secondary)]/70 border border-[var(--border)]">
+            <div className="text-[var(--muted)]">Total de Chamadas IA</div>
+            <div className="text-xl font-bold text-[var(--foreground)] mt-1">
+              {(usageBreakdown?.totalCalls || 0).toLocaleString('pt-BR')}
+            </div>
+          </div>
+          <div className="p-3.5 rounded-xl bg-[var(--surface-secondary)]/70 border border-[var(--border)]">
+            <div className="text-[var(--muted)]">Tokens Estimados</div>
+            <div className="text-xl font-bold text-cyan-400 mt-1">
+              {(usageBreakdown?.totalEstimatedTokens || 0).toLocaleString('pt-BR')}
+            </div>
+          </div>
+          <div className="p-3.5 rounded-xl bg-[var(--surface-secondary)]/70 border border-[var(--border)]">
+            <div className="text-[var(--muted)]">Custo Estimado (Modelo)</div>
+            <div className="text-xl font-bold text-emerald-400 mt-1">
+              USD {(usageBreakdown?.totalEstimatedCostUsd || 0).toFixed(4)}
+            </div>
+          </div>
+          <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30">
+            <div className="text-emerald-300 font-semibold flex items-center gap-1">
+              <AnimatedIconsax name="flash" size={14} className="text-emerald-400" />
+              <span>Tokens Economizados (0 Custo)</span>
+            </div>
+            <div className="text-xl font-bold text-emerald-300 mt-1">
+              {(usageBreakdown?.tokensSavedTotal || 0).toLocaleString('pt-BR')}
+            </div>
+            <div className="text-[11px] text-emerald-400/80">
+              {(usageBreakdown?.callsSavedTotal || 0).toLocaleString('pt-BR')} evento(s) resolvidos localmente
+            </div>
+          </div>
+        </div>
+
+        {usageBreakdown && usageBreakdown.byFeature.length > 0 ? (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+            <div className="space-y-2">
+              <div className="font-semibold text-[var(--foreground)]">Distribuição por Recurso</div>
+              {usageBreakdown.byFeature.map((item) => {
+                const maxTokens = Math.max(1, ...usageBreakdown.byFeature.map((f) => f.estimatedTokens));
+                const pct = Math.max(4, Math.round((item.estimatedTokens / maxTokens) * 100));
+                return (
+                  <div key={item.feature} className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-medium text-[var(--foreground)]">
+                        {FEATURE_LABELS[item.feature] || item.feature}
+                      </span>
+                      <span className="text-[var(--muted)]">
+                        {item.calls}x • {item.estimatedTokens.toLocaleString('pt-BR')} tok • USD{' '}
+                        {item.estimatedCostUsd.toFixed(4)}
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-[var(--surface-secondary)] overflow-hidden">
+                      <div className="h-full rounded-full bg-[var(--accent)]" style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="space-y-2">
+              <div className="font-semibold text-[var(--foreground)]">Uso por Modelo Gemini</div>
+              <div className="flex flex-wrap gap-2">
+                {usageBreakdown.byModel.map((m) => (
+                  <div
+                    key={m.model}
+                    className="px-3 py-2 rounded-xl bg-[var(--surface-secondary)]/60 border border-[var(--border)] text-[11px]"
+                  >
+                    <div className="font-mono font-bold text-[var(--foreground)]">{m.model}</div>
+                    <div className="text-[var(--muted)]">
+                      {m.calls} chamadas • {m.estimatedTokens.toLocaleString('pt-BR')} tok
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="p-3 rounded-xl bg-[var(--surface-secondary)]/40 border border-[var(--border)] text-xs text-[var(--muted)]">
+            Nenhum evento detalhado de consumo registrado nos últimos {usageDays} dias ainda. Envie uma mensagem no Playground ou ative a IA em um grupo para iniciar a telemetria.
           </div>
         )}
       </AnimatedCard>
@@ -568,20 +729,36 @@ export function AiTab() {
             </button>
           </div>
 
-          <div className="flex flex-wrap gap-3 py-2.5 text-xs border-b border-[var(--border)] items-center">
-            <select
-              value={playGroupJid}
-              onChange={(e) => setPlayGroupJid(e.target.value)}
-              className="flex-1 px-2.5 py-1.5 rounded-lg bg-[var(--field-background)] border border-[var(--border)] text-[var(--foreground)]"
-            >
-              <option value="playground@g.us">Grupo Genérico</option>
-              {groups.map((g) => (
-                <option key={g.id} value={g.groupJid}>
-                  {g.name}
-                </option>
-              ))}
-            </select>
-            <AnimatedSwitch checked={playPending} onCheckedChange={setPlayPending} label="Simular Pendente" />
+          <div className="space-y-2 py-2.5 text-xs border-b border-[var(--border)]">
+            <div className="flex flex-wrap gap-3 items-center">
+              <select
+                value={playGroupJid}
+                onChange={(e) => {
+                  const jid = e.target.value;
+                  setPlayGroupJid(jid);
+                  const matched = groups.find((g) => g.groupJid === jid);
+                  setPlayPersonaOverride(matched?.config?.aiCustomGroupPersona || '');
+                }}
+                className="flex-1 px-2.5 py-1.5 rounded-lg bg-[var(--field-background)] border border-[var(--border)] text-[var(--foreground)]"
+              >
+                <option value="playground@g.us">Grupo Genérico</option>
+                {groups.map((g) => (
+                  <option key={g.id} value={g.groupJid}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+              <AnimatedSwitch checked={playPending} onCheckedChange={setPlayPending} label="Simular Pendente" />
+            </div>
+            <div>
+              <input
+                type="text"
+                value={playPersonaOverride}
+                onChange={(e) => setPlayPersonaOverride(e.target.value)}
+                placeholder="Sandbox de Persona do Grupo (opcional — testa sem salvar em produção)"
+                className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--field-background)] border border-[var(--border)] text-[11px] text-[var(--foreground)]"
+              />
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto py-4 space-y-3">

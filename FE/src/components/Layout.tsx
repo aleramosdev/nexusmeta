@@ -12,15 +12,39 @@ import type { AppTab, SuperAdminTenant } from '@/types';
 interface LayoutProps {
   activeTab: AppTab;
   onSelectTab: (tab: AppTab) => void;
+  onOpenOnboarding?: () => void;
+  onOpenInstallModal?: () => void;
+  securityModalOpen?: boolean;
+  onOpenSecurityModal?: () => void;
+  onCloseSecurityModal?: () => void;
   children: React.ReactNode;
+}
+
+interface NavItem {
+  id: AppTab;
+  step: string;
+  label: string;
+  icon: IconsaxName;
+  badge?: string;
+  readiness?: 'ready' | 'pending';
+  readinessTitle?: string;
 }
 
 interface NavGroup {
   section: string;
-  items: Array<{ id: AppTab; label: string; icon: IconsaxName; badge?: string }>;
+  items: NavItem[];
 }
 
-export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
+export function Layout({
+  activeTab,
+  onSelectTab,
+  onOpenOnboarding,
+  onOpenInstallModal,
+  securityModalOpen: controlledSecurityOpen,
+  onOpenSecurityModal,
+  onCloseSecurityModal,
+  children,
+}: LayoutProps) {
   const {
     user,
     tenant,
@@ -47,8 +71,18 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
       return false;
     }
   });
-  const [securityModalOpen, setSecurityModalOpen] = useState(false);
+  const [localSecurityModalOpen, setLocalSecurityModalOpen] = useState(false);
   const [adminTenants, setAdminTenants] = useState<SuperAdminTenant[]>([]);
+
+  const isSecurityOpen = controlledSecurityOpen !== undefined ? controlledSecurityOpen : localSecurityModalOpen;
+  const openSecurityModal = () => {
+    if (onOpenSecurityModal) onOpenSecurityModal();
+    else setLocalSecurityModalOpen(true);
+  };
+  const closeSecurityModal = () => {
+    if (onCloseSecurityModal) onCloseSecurityModal();
+    else setLocalSecurityModalOpen(false);
+  };
 
   const toggleSidebarCollapsed = () => {
     setSidebarCollapsed((prev) => {
@@ -77,50 +111,71 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
       .catch(() => {});
   }, [user, effectiveTenantId, reviewsTick, setPendingReviewCount]);
 
+  const aiConfigured = Boolean(tenant?.hasCustomGeminiKey || plan?.allowGlobalAiKey);
   const navGroups: NavGroup[] = [
     {
-      section: 'Operação',
+      section: '1. Começo & Infraestrutura',
       items: [
-        { id: 'overview', label: 'Visão Geral', icon: 'cpuSetting' },
-        { id: 'multichip', label: 'Chips & OpenWA', icon: 'mobileProg' },
-        { id: 'groups', label: 'Comunidades & Grupos', icon: 'people' },
+        { id: 'overview', step: '01', label: 'Visão Geral', icon: 'cpuSetting' },
+        { id: 'multichip', step: '02', label: 'Chips WhatsApp', icon: 'mobileProg' },
+        {
+          id: 'ai',
+          step: '03',
+          label: tenant?.aiName ? `IA ${tenant.aiName}` : 'Agente IA & Chaves',
+          icon: 'magic',
+          readiness: aiConfigured ? 'ready' : 'pending',
+          readinessTitle: tenant?.hasCustomGeminiKey
+            ? 'Chave BYOK configurada'
+            : plan?.allowGlobalAiKey
+            ? 'Chave global do plano ativa'
+            : 'Chave Gemini BYOK pendente',
+        },
+        { id: 'groups', step: '04', label: 'Comunidades & Grupos', icon: 'people' },
       ],
     },
     {
-      section: 'Automação & Segurança',
+      section: '2. Regras & Blindagem',
       items: [
-        { id: 'presentations', label: 'Apresentações', icon: 'userTick' },
-        { id: 'blacklist', label: 'Listas Universal & DDI', icon: 'shieldCross' },
+        { id: 'commands', step: '05', label: 'Comandos WhatsApp', icon: 'code' },
         {
           id: 'reviews',
-          label: 'Revisão Manual & Hash',
+          step: '06',
+          label: 'Controle de Moderação',
           icon: 'shieldSecurity',
           badge: pendingReviewCount > 0 ? String(pendingReviewCount) : undefined,
         },
-        { id: 'commands', label: 'Comandos WhatsApp', icon: 'setting' },
-        { id: 'ai', label: tenant?.aiName ? `IA ${tenant.aiName}` : 'Agente IA (BYOK)', icon: 'magic' },
-        { id: 'workflows', label: 'Automações n8n', icon: 'cpu', badge: 'n8n' },
-        { id: 'webhooks', label: 'Webhooks & API', icon: 'link' },
-        { id: 'logs', label: 'Logs Gerais', icon: 'activity' },
       ],
     },
     {
-      section: 'Conta',
-      items: [{ id: 'billing', label: 'Assinatura & Planos', icon: 'wallet' }],
+      section: '3. Automação & Auditoria',
+      items: [
+        { id: 'workflows', step: '07', label: 'Automações n8n', icon: 'cpu', badge: 'n8n' },
+        { id: 'webhooks', step: '08', label: 'Webhooks & API', icon: 'link' },
+        { id: 'logs', step: '09', label: 'Logs Gerais', icon: 'activity' },
+      ],
+    },
+    {
+      section: '4. Conta & Ajuda',
+      items: [
+        { id: 'billing', step: '10', label: 'Assinatura & Planos', icon: 'wallet' },
+        { id: 'faq', step: '11', label: 'FAQ & Tutoriais', icon: 'document', badge: 'MANUAL' },
+      ],
     },
   ];
 
   if (user?.role === 'SUPER_ADMIN') {
-    navGroups[2].items.push({
+    navGroups[3].items.push({
       id: 'superadmin',
-      label: 'Usuário Geral',
+      step: '12',
+      label: 'Painel SuperAdmin',
       icon: 'crown',
       badge: 'ADMIN',
     });
   }
 
   const allItems = navGroups.flatMap((g) => g.items);
-  const currentTitle = allItems.find((i) => i.id === activeTab)?.label || 'Painel';
+  const currentItem = allItems.find((i) => i.id === activeTab);
+  const currentTitle = currentItem ? `${currentItem.step} · ${currentItem.label}` : 'Painel';
 
   const handleSelect = (id: AppTab) => {
     onSelectTab(id);
@@ -228,6 +283,52 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
             sidebarCollapsed ? 'lg:px-2' : ''
           } py-4 space-y-5 overflow-y-auto overflow-x-hidden`}
         >
+          {onOpenOnboarding && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenOnboarding();
+                setMobileMenuOpen(false);
+              }}
+              aria-label="Abrir Configuração Guiada"
+              title={sidebarCollapsed ? 'Configuração Guiada' : 'Abrir assistente sequencial de configuração'}
+              className={`m-nav-item w-full min-h-[38px] flex items-center ${
+                sidebarCollapsed ? 'lg:justify-center lg:px-0' : 'justify-between gap-2'
+              } px-3 py-2 rounded-[10px] text-xs font-semibold bg-[var(--accent)]/12 text-[var(--accent)] border border-[var(--accent)]/30 hover:bg-[var(--accent)]/18 cursor-pointer`}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <AnimatedIconsax name="flash" size={16} variant="Bulk" className="shrink-0" />
+                <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>Configuração Guiada</span>
+              </span>
+              {!sidebarCollapsed && (
+                <AnimatedIconsax name="arrowRight" size={14} className="shrink-0 opacity-80" />
+              )}
+            </button>
+          )}
+          {onOpenInstallModal && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenInstallModal();
+                setMobileMenuOpen(false);
+              }}
+              aria-label="Instalar App no Celular ou PC"
+              title={sidebarCollapsed ? 'Instalar App' : 'Instalar painel como App no Celular ou PC (PWA)'}
+              className={`m-nav-item w-full min-h-[36px] flex items-center ${
+                sidebarCollapsed ? 'lg:justify-center lg:px-0' : 'justify-between gap-2'
+              } px-3 py-2 rounded-[10px] text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/18 cursor-pointer`}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <AnimatedIconsax name="mobile" size={16} className="shrink-0" />
+                <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>Instalar App</span>
+              </span>
+              {!sidebarCollapsed && (
+                <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-emerald-500/15 border border-emerald-500/30 shrink-0">
+                  PWA
+                </span>
+              )}
+            </button>
+          )}
           {navGroups.map((group, groupIdx) => (
             <div key={group.section} className="space-y-1">
               <div
@@ -242,17 +343,18 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
               )}
               {group.items.map((item) => {
                 const active = activeTab === item.id;
+                const fullLabel = `${item.step} · ${item.label}`;
                 return (
                   <button
                     key={item.id}
                     type="button"
                     aria-current={active ? 'page' : undefined}
-                    aria-label={item.badge ? `${item.label} (${item.badge})` : item.label}
-                    title={sidebarCollapsed ? (item.badge ? `${item.label} (${item.badge})` : item.label) : undefined}
+                    aria-label={item.badge ? `${fullLabel} (${item.badge})` : fullLabel}
+                    title={sidebarCollapsed ? (item.badge ? `${fullLabel} (${item.badge})` : fullLabel) : undefined}
                     onClick={() => handleSelect(item.id)}
                     className={`m-nav-item relative w-full min-h-[40px] flex items-center justify-between ${
                       sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''
-                    } px-3 py-2 rounded-[10px] text-[13px] cursor-pointer ${
+                    } px-2.5 py-2 rounded-[10px] text-[13px] cursor-pointer ${
                       active
                         ? 'text-[var(--foreground)] font-semibold'
                         : 'text-[var(--muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-secondary)]/60 font-medium'
@@ -266,54 +368,76 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
                       />
                     )}
                     <span
-                      className={`relative z-10 flex items-center gap-2.5 min-w-0 ${
+                      className={`relative z-10 flex items-center gap-2 min-w-0 ${
                         sidebarCollapsed ? 'lg:justify-center lg:gap-0' : ''
                       }`}
                     >
+                      <span
+                        className={`w-5 h-5 rounded-md text-[10px] font-mono font-bold flex items-center justify-center shrink-0 ${
+                          sidebarCollapsed ? 'lg:hidden' : ''
+                        } ${
+                          active
+                            ? 'bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/35'
+                            : 'bg-[var(--surface-secondary)] text-[var(--muted)] border border-[var(--border)]'
+                        }`}
+                      >
+                        {item.step}
+                      </span>
                       <AnimatedIconsax
                         name={item.icon}
-                        size={18}
+                        size={17}
                         variant={active ? 'Bulk' : 'Linear'}
                         className={active ? 'text-[var(--accent)] shrink-0' : 'shrink-0'}
                       />
                       <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{item.label}</span>
                     </span>
-                    {item.id === 'reviews' ? (
-                      <>
-                        <NotificationBadge
-                          open={pendingReviewCount > 0}
-                          className={`relative z-10 shrink-0 ${sidebarCollapsed ? 'lg:hidden' : ''}`}
-                        >
-                          <span className="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/35">
-                            {item.badge}
-                          </span>
-                        </NotificationBadge>
-                        {sidebarCollapsed && pendingReviewCount > 0 && (
-                          <span
-                            aria-hidden="true"
-                            className="hidden lg:flex absolute top-1.5 right-2 w-2.5 h-2.5 rounded-full bg-[var(--accent)] ring-2 ring-[var(--surface)] z-20"
-                          />
-                        )}
-                      </>
-                    ) : (
-                      item.badge && (
+                    <span className={`relative z-10 flex items-center gap-1.5 shrink-0 ${sidebarCollapsed ? 'lg:contents' : ''}`}>
+                      {item.readiness && (
+                        <span
+                          title={item.readinessTitle}
+                          aria-label={item.readinessTitle}
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            sidebarCollapsed ? 'lg:absolute lg:top-1.5 lg:right-2 lg:z-20' : ''
+                          } ${item.readiness === 'ready' ? 'bg-emerald-500' : 'bg-amber-400'}`}
+                        />
+                      )}
+                      {item.id === 'reviews' ? (
                         <>
-                          <span
-                            className={`relative z-10 shrink-0 px-2 py-0.5 text-[11px] font-semibold rounded-md bg-[var(--surface-tertiary)] text-[var(--foreground)] border border-[var(--border)] ${
-                              sidebarCollapsed ? 'lg:hidden' : ''
-                            }`}
+                          <NotificationBadge
+                            open={pendingReviewCount > 0}
+                            className={`relative z-10 shrink-0 ${sidebarCollapsed ? 'lg:hidden' : ''}`}
                           >
-                            {item.badge}
-                          </span>
-                          {sidebarCollapsed && (
+                            <span className="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/35">
+                              {item.badge}
+                            </span>
+                          </NotificationBadge>
+                          {sidebarCollapsed && pendingReviewCount > 0 && (
                             <span
                               aria-hidden="true"
-                              className="hidden lg:block absolute top-1.5 right-2 w-2 h-2 rounded-full bg-[var(--accent)] z-20"
+                              className="hidden lg:flex absolute top-1.5 right-2 w-2.5 h-2.5 rounded-full bg-[var(--accent)] ring-2 ring-[var(--surface)] z-20"
                             />
                           )}
                         </>
-                      )
-                    )}
+                      ) : (
+                        item.badge && (
+                          <>
+                            <span
+                              className={`relative z-10 shrink-0 px-2 py-0.5 text-[11px] font-semibold rounded-md bg-[var(--surface-tertiary)] text-[var(--foreground)] border border-[var(--border)] ${
+                                sidebarCollapsed ? 'lg:hidden' : ''
+                              }`}
+                            >
+                              {item.badge}
+                            </span>
+                            {sidebarCollapsed && (
+                              <span
+                                aria-hidden="true"
+                                className="hidden lg:block absolute top-1.5 right-2 w-2 h-2 rounded-full bg-[var(--accent)] z-20"
+                              />
+                            )}
+                          </>
+                        )
+                      )}
+                    </span>
                   </button>
                 );
               })}
@@ -423,7 +547,7 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
             >
               <button
                 type="button"
-                onClick={() => setSecurityModalOpen(true)}
+                onClick={openSecurityModal}
                 aria-label="Segurança 2FA, Alertas e White-Label"
                 title="Segurança (2FA), Alertas & White-Label"
                 className="m-btn w-9 h-9 flex items-center justify-center rounded-[10px] border border-[var(--border)] bg-[var(--surface-secondary)]/60 text-[var(--muted)] hover:text-[var(--accent)] hover:border-[var(--accent)]/40 cursor-pointer"
@@ -443,7 +567,7 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
           </div>
         </div>
       </aside>
-      <WorkspaceSecurityModal open={securityModalOpen} onClose={() => setSecurityModalOpen(false)} />
+      <WorkspaceSecurityModal open={isSecurityOpen} onClose={closeSecurityModal} />
 
       {/* Main Column — offsets cleanly beside fixed rail & stretches edge-to-edge */}
       <div
@@ -517,6 +641,47 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
                       ))}
                   </select>
                 </div>
+              )}
+
+              {onOpenInstallModal && (
+                <button
+                  type="button"
+                  onClick={onOpenInstallModal}
+                  aria-label="Instalar Aplicativo no Celular ou PC"
+                  title="Instalar NexusWA como App no Celular (Android / iPhone) ou PC"
+                  className="m-btn inline-flex items-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-[10px] bg-emerald-500/12 border border-emerald-500/35 hover:bg-emerald-500/20 text-xs font-semibold text-emerald-400 cursor-pointer"
+                >
+                  <AnimatedIconsax name="mobile" size={15} />
+                  <span className="hidden sm:inline">Instalar App</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => onSelectTab('faq')}
+                aria-label="Abrir FAQ e Tutoriais"
+                title="Abrir Manual Completo & FAQ passo a passo"
+                className={`m-btn inline-flex items-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-[10px] border text-xs font-semibold cursor-pointer ${
+                  activeTab === 'faq'
+                    ? 'bg-[var(--accent)] text-[var(--accent-foreground)] border-[var(--accent)]'
+                    : 'bg-[var(--surface-secondary)] border-[var(--border)] hover:border-[var(--accent)]/40 text-[var(--foreground)]'
+                }`}
+              >
+                <AnimatedIconsax name="document" size={15} />
+                <span className="hidden xl:inline">FAQ</span>
+              </button>
+
+              {onOpenOnboarding && (
+                <button
+                  type="button"
+                  onClick={onOpenOnboarding}
+                  aria-label="Abrir Configuração Guiada"
+                  title="Assistente sequencial de configuração inicial"
+                  className="m-btn hidden md:inline-flex items-center gap-1.5 h-9 px-3 rounded-[10px] bg-[var(--accent)]/12 border border-[var(--accent)]/35 hover:bg-[var(--accent)]/18 text-xs font-semibold text-[var(--accent)] cursor-pointer"
+                >
+                  <AnimatedIconsax name="flash" size={15} variant="Bulk" />
+                  <span>Configuração Guiada</span>
+                </button>
               )}
 
               <button

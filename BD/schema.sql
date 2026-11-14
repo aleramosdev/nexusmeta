@@ -86,6 +86,8 @@ CREATE TABLE IF NOT EXISTS users (
   two_factor_secret VARCHAR(255) NULL,
   login_otp_hash VARCHAR(255) NULL,
   login_otp_expires_at DATETIME NULL,
+  token_version INT NOT NULL DEFAULT 1,
+  last_login_at DATETIME NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   INDEX idx_users_tenant (tenant_id),
@@ -192,6 +194,13 @@ CREATE TABLE IF NOT EXISTS whatsapp_groups (
   config_json LONGTEXT NOT NULL,
   last_night_state ENUM('open', 'closed') NULL,
   last_night_action_at DATETIME NULL,
+  invite_code VARCHAR(64) NULL,
+  invite_url VARCHAR(255) NULL,
+  invite_rotated_at DATETIME NULL,
+  invite_next_rotate_at DATETIME NULL,
+  invite_auto_rotate_hours INT NOT NULL DEFAULT 0,
+  invite_auto_revoke_leak BOOLEAN NOT NULL DEFAULT FALSE,
+  invite_last_reason VARCHAR(255) NULL,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY uniq_tenant_group (tenant_id, group_jid),
   INDEX idx_groups_community (community_id),
@@ -206,7 +215,7 @@ CREATE TABLE IF NOT EXISTS community_members (
   member_jid VARCHAR(120) NOT NULL,
   member_phone VARCHAR(40) NULL,
   member_name VARCHAR(180) NULL,
-  presentation_status ENUM('PENDING', 'APPROVED', 'EXEMPT', 'EXPIRED_REMOVED', 'EXPIRED_WARNED') NOT NULL DEFAULT 'PENDING',
+  presentation_status ENUM('PENDING', 'APPROVED', 'EXEMPT', 'REJECTED', 'ON_HOLD', 'EXPIRED_REMOVED', 'EXPIRED_WARNED') NOT NULL DEFAULT 'PENDING',
   joined_at DATETIME NOT NULL,
   deadline_at DATETIME NULL,
   pv_warning_sent_at DATETIME NULL,
@@ -214,6 +223,13 @@ CREATE TABLE IF NOT EXISTS community_members (
   approved_at DATETIME NULL,
   approved_by VARCHAR(120) NULL,
   presentation_text TEXT NULL,
+  last_presentation_text TEXT NULL,
+  hold_reason VARCHAR(255) NULL,
+  hold_until DATETIME NULL,
+  forwarded_to_admins_at DATETIME NULL,
+  review_note TEXT NULL,
+  reviewed_by_user_id VARCHAR(64) NULL,
+  reviewed_at DATETIME NULL,
   warns_count INT NOT NULL DEFAULT 0,
   last_warn_at DATETIME NULL,
   UNIQUE KEY uniq_member_group (tenant_id, group_jid, member_jid),
@@ -226,8 +242,9 @@ CREATE TABLE IF NOT EXISTS blacklist_entries (
   tenant_id VARCHAR(64) NOT NULL,
   scope ENUM('GLOBAL', 'COMMUNITY', 'GROUP') NOT NULL DEFAULT 'GLOBAL',
   target_scope_id VARCHAR(120) NULL,
-  entry_type ENUM('PHONE', 'DDI_BLOCK', 'WHITELIST_EXCEPTION') NOT NULL DEFAULT 'PHONE',
+  entry_type ENUM('PHONE', 'DDI_BLOCK', 'DDD_BLOCK', 'WHITELIST_EXCEPTION') NOT NULL DEFAULT 'PHONE',
   phone_or_ddi VARCHAR(60) NOT NULL,
+  ddd_code VARCHAR(8) NULL,
   lid VARCHAR(120) NULL,
   reason TEXT NULL,
   added_by VARCHAR(120) NULL,
@@ -412,11 +429,22 @@ CREATE TABLE IF NOT EXISTS tenant_commands (
   description VARCHAR(255) NOT NULL DEFAULT '',
   custom_reply LONGTEXT NULL,
   category VARCHAR(40) NOT NULL DEFAULT 'geral',
+  module_key VARCHAR(64) NOT NULL DEFAULT 'core',
+  exec_count INT NOT NULL DEFAULT 0,
+  denied_count INT NOT NULL DEFAULT 0,
+  last_executed_at DATETIME NULL,
   is_system BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY uniq_tenant_cmd_key (tenant_id, command_key, trigger_name),
   INDEX idx_cmds_tenant (tenant_id, is_enabled)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS tenant_command_tombstones (
+  tenant_id VARCHAR(64) NOT NULL,
+  command_key VARCHAR(64) NOT NULL,
+  deleted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (tenant_id, command_key)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS password_reset_tokens (
@@ -476,4 +504,441 @@ CREATE TABLE IF NOT EXISTS member_engagement (
   UNIQUE KEY uniq_eng_member (tenant_id, group_jid, member_jid),
   INDEX idx_eng_group_count (tenant_id, group_jid, message_count),
   INDEX idx_eng_group_last (tenant_id, group_jid, last_message_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- =====================================================================
+-- MÓDULOS AVANÇADOS DE GRUPOS: Mutes, Auto-Respostas, Sticker-Cmd, AFK, Notas,
+-- Leveling, Economia Gold, Cassino, Fazenda, RPG, Relacionamento, Aluguel
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS group_mutes (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  member_jid VARCHAR(120) NOT NULL,
+  reason VARCHAR(255) NULL,
+  muted_by VARCHAR(120) NULL,
+  expires_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_group_mute (tenant_id, group_jid, member_jid),
+  INDEX idx_mute_expires (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS group_auto_responses (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL DEFAULT '*',
+  trigger_words_json LONGTEXT NOT NULL,
+  match_mode ENUM('contains', 'exact', 'starts_with') NOT NULL DEFAULT 'contains',
+  reply_type ENUM('text', 'audio', 'sticker', 'image', 'video') NOT NULL DEFAULT 'text',
+  reply_payload LONGTEXT NOT NULL,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  hit_count INT NOT NULL DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_ar_tenant_group (tenant_id, group_jid, is_active)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS group_sticker_commands (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL DEFAULT '*',
+  sha256 VARCHAR(128) NOT NULL,
+  command_text VARCHAR(255) NOT NULL,
+  created_by VARCHAR(120) NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_sticker_cmd (tenant_id, group_jid, sha256)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS group_afk_users (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  member_jid VARCHAR(120) NOT NULL,
+  reason VARCHAR(255) NULL,
+  since_at DATETIME NOT NULL,
+  UNIQUE KEY uniq_afk_member (tenant_id, group_jid, member_jid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS group_notes (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  title VARCHAR(120) NOT NULL,
+  content LONGTEXT NOT NULL,
+  created_by VARCHAR(120) NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_group_note (tenant_id, group_jid, title)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS group_user_levels (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  member_jid VARCHAR(120) NOT NULL,
+  member_name VARCHAR(180) NULL,
+  xp BIGINT NOT NULL DEFAULT 0,
+  level INT NOT NULL DEFAULT 1,
+  total_messages INT NOT NULL DEFAULT 0,
+  daily_messages INT NOT NULL DEFAULT 0,
+  weekly_messages INT NOT NULL DEFAULT 0,
+  last_xp_at DATETIME NULL,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_lvl_member (tenant_id, group_jid, member_jid),
+  INDEX idx_lvl_rank (tenant_id, group_jid, xp)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS group_economy_users (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  member_jid VARCHAR(120) NOT NULL,
+  member_name VARCHAR(180) NULL,
+  wallet BIGINT NOT NULL DEFAULT 0,
+  bank BIGINT NOT NULL DEFAULT 0,
+  energy INT NOT NULL DEFAULT 100,
+  shield_until DATETIME NULL,
+  xp_boost_multiplier DECIMAL(4, 2) NOT NULL DEFAULT 1.00,
+  xp_boost_until DATETIME NULL,
+  job_role_index INT NOT NULL DEFAULT 0,
+  job_streak INT NOT NULL DEFAULT 0,
+  last_daily_at DATETIME NULL,
+  last_work_at DATETIME NULL,
+  last_mine_at DATETIME NULL,
+  last_fish_at DATETIME NULL,
+  last_rob_at DATETIME NULL,
+  faucet_today BIGINT NOT NULL DEFAULT 0,
+  faucet_date VARCHAR(20) NULL,
+  elo INT NOT NULL DEFAULT 1000,
+  wins INT NOT NULL DEFAULT 0,
+  losses INT NOT NULL DEFAULT 0,
+  achievements_json LONGTEXT NULL,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_eco_member (tenant_id, group_jid, member_jid),
+  INDEX idx_eco_rich (tenant_id, group_jid, wallet, bank)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS group_economy_vault (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  vault_balance BIGINT NOT NULL DEFAULT 0,
+  jackpot_balance BIGINT NOT NULL DEFAULT 0,
+  lottery_pot BIGINT NOT NULL DEFAULT 0,
+  lottery_tickets_json LONGTEXT NULL,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_eco_vault (tenant_id, group_jid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS group_economy_ledger (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  member_jid VARCHAR(120) NOT NULL,
+  tx_type VARCHAR(64) NOT NULL,
+  amount BIGINT NOT NULL,
+  description VARCHAR(255) NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_ledger_member (tenant_id, group_jid, member_jid, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS group_economy_loans (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  member_jid VARCHAR(120) NOT NULL,
+  principal BIGINT NOT NULL,
+  total_due BIGINT NOT NULL,
+  due_at DATETIME NOT NULL,
+  status ENUM('active', 'paid', 'defaulted') NOT NULL DEFAULT 'active',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_loans_member (tenant_id, group_jid, member_jid, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS group_economy_investments (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  member_jid VARCHAR(120) NOT NULL,
+  amount BIGINT NOT NULL,
+  invested_at DATETIME NOT NULL,
+  last_yield_at DATETIME NOT NULL,
+  UNIQUE KEY uniq_invest_member (tenant_id, group_jid, member_jid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS group_economy_inventory (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  member_jid VARCHAR(120) NOT NULL,
+  item_id VARCHAR(80) NOT NULL,
+  item_name VARCHAR(120) NOT NULL,
+  category VARCHAR(40) NOT NULL DEFAULT 'misc',
+  quantity INT NOT NULL DEFAULT 1,
+  durability INT NOT NULL DEFAULT 100,
+  UNIQUE KEY uniq_inv_item (tenant_id, group_jid, member_jid, item_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS group_economy_market (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  seller_jid VARCHAR(120) NOT NULL,
+  item_id VARCHAR(80) NOT NULL,
+  item_name VARCHAR(120) NOT NULL,
+  quantity INT NOT NULL DEFAULT 1,
+  price BIGINT NOT NULL,
+  status ENUM('active', 'sold', 'cancelled') NOT NULL DEFAULT 'active',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_market_group (tenant_id, group_jid, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS group_farm_plots (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  member_jid VARCHAR(120) NOT NULL,
+  plot_index INT NOT NULL DEFAULT 0,
+  crop_id VARCHAR(64) NOT NULL,
+  planted_at DATETIME NOT NULL,
+  ready_at DATETIME NOT NULL,
+  UNIQUE KEY uniq_farm_plot (tenant_id, group_jid, member_jid, plot_index)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS group_rpg_profiles (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  member_jid VARCHAR(120) NOT NULL,
+  hero_class VARCHAR(64) NOT NULL DEFAULT 'Guerreiro',
+  hp INT NOT NULL DEFAULT 100,
+  max_hp INT NOT NULL DEFAULT 100,
+  atk INT NOT NULL DEFAULT 15,
+  def_stat INT NOT NULL DEFAULT 10,
+  dungeon_floor INT NOT NULL DEFAULT 1,
+  pet_name VARCHAR(80) NULL,
+  pet_level INT NOT NULL DEFAULT 1,
+  UNIQUE KEY uniq_rpg_member (tenant_id, group_jid, member_jid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS group_relationships (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  partner_a_jid VARCHAR(120) NOT NULL,
+  partner_b_jid VARCHAR(120) NOT NULL,
+  status ENUM('dating', 'married', 'pending') NOT NULL DEFAULT 'pending',
+  started_at DATETIME NOT NULL,
+  INDEX idx_rel_group (tenant_id, group_jid, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS group_raffles (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  title VARCHAR(180) NOT NULL,
+  prize VARCHAR(255) NOT NULL,
+  created_by VARCHAR(120) NOT NULL,
+  participants_json LONGTEXT NOT NULL,
+  winner_jid VARCHAR(120) NULL,
+  status ENUM('open', 'drawn', 'cancelled') NOT NULL DEFAULT 'open',
+  ends_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_raffle_group (tenant_id, group_jid, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS group_game_sessions (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  game_type VARCHAR(40) NOT NULL,
+  player_jid VARCHAR(120) NULL,
+  state_json LONGTEXT NOT NULL,
+  status ENUM('active', 'finished') NOT NULL DEFAULT 'active',
+  expires_at DATETIME NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_game_active (tenant_id, group_jid, game_type, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS group_rentals (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  expires_at DATETIME NOT NULL,
+  status ENUM('active', 'grace', 'expired') NOT NULL DEFAULT 'active',
+  last_payment_id VARCHAR(120) NULL,
+  notified_expiring BOOLEAN NOT NULL DEFAULT FALSE,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_rental_group (tenant_id, group_jid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- === JWT Refresh Tokens, Revogação JTI & OAuth 2.0 / OIDC Completo ===
+CREATE TABLE IF NOT EXISTS jwt_refresh_tokens (
+  id VARCHAR(64) PRIMARY KEY,
+  user_id VARCHAR(64) NOT NULL,
+  family_id VARCHAR(64) NOT NULL,
+  token_hash VARCHAR(128) NOT NULL UNIQUE,
+  jti VARCHAR(64) NOT NULL,
+  user_agent VARCHAR(255) NULL,
+  ip_address VARCHAR(64) NULL,
+  expires_at DATETIME NOT NULL,
+  revoked_at DATETIME NULL,
+  replaced_by_id VARCHAR(64) NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_refresh_user (user_id, revoked_at),
+  INDEX idx_refresh_family (family_id),
+  INDEX idx_refresh_exp (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS jwt_revoked_tokens (
+  jti VARCHAR(64) PRIMARY KEY,
+  user_id VARCHAR(64) NULL,
+  reason VARCHAR(120) NULL,
+  expires_at DATETIME NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_revoked_exp (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS oauth_accounts (
+  id VARCHAR(64) PRIMARY KEY,
+  user_id VARCHAR(64) NOT NULL,
+  provider VARCHAR(40) NOT NULL,
+  provider_user_id VARCHAR(180) NOT NULL,
+  provider_email VARCHAR(180) NULL,
+  profile_json LONGTEXT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_oauth_provider_sub (provider, provider_user_id),
+  INDEX idx_oauth_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS oauth_states (
+  state VARCHAR(128) PRIMARY KEY,
+  provider VARCHAR(40) NOT NULL,
+  code_verifier VARCHAR(255) NOT NULL,
+  nonce VARCHAR(128) NOT NULL,
+  link_user_id VARCHAR(64) NULL,
+  redirect_after VARCHAR(512) NULL,
+  expires_at DATETIME NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_oauth_state_exp (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS oauth_clients (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  client_id VARCHAR(128) NOT NULL UNIQUE,
+  client_secret_hash VARCHAR(255) NOT NULL,
+  name VARCHAR(120) NOT NULL,
+  redirect_uris_json LONGTEXT NOT NULL,
+  scopes VARCHAR(512) NOT NULL DEFAULT 'openid profile email groups:read messages:send',
+  grant_types VARCHAR(255) NOT NULL DEFAULT 'authorization_code client_credentials refresh_token',
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_oauth_client_tenant (tenant_id, is_active)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS oauth_authorization_codes (
+  code_hash VARCHAR(128) PRIMARY KEY,
+  client_id VARCHAR(128) NOT NULL,
+  user_id VARCHAR(64) NOT NULL,
+  redirect_uri VARCHAR(512) NOT NULL,
+  scope VARCHAR(512) NOT NULL,
+  code_challenge VARCHAR(255) NULL,
+  code_challenge_method VARCHAR(20) NULL,
+  nonce VARCHAR(128) NULL,
+  expires_at DATETIME NOT NULL,
+  used_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_oauth_code_exp (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS security_events (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NULL,
+  user_id VARCHAR(64) NULL,
+  event_type VARCHAR(80) NOT NULL,
+  severity ENUM('low', 'medium', 'high', 'critical') NOT NULL DEFAULT 'medium',
+  ip_address VARCHAR(64) NULL,
+  user_agent VARCHAR(255) NULL,
+  details_json LONGTEXT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_sec_events_type_time (event_type, created_at),
+  INDEX idx_sec_events_tenant (tenant_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS config_snapshots (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  target_type ENUM('group', 'community') NOT NULL,
+  target_id VARCHAR(64) NOT NULL,
+  target_name VARCHAR(200) NOT NULL,
+  actor_name VARCHAR(120) NOT NULL,
+  reason VARCHAR(200) NOT NULL,
+  tone_label VARCHAR(100) NULL,
+  previous_comm_description TEXT NULL,
+  items_json LONGTEXT NOT NULL,
+  applied_keys_json TEXT NULL,
+  rolled_back_at DATETIME NULL,
+  rolled_back_by VARCHAR(120) NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_cfg_snap_tenant_target (tenant_id, target_type, target_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ai_usage_events (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  feature VARCHAR(40) NOT NULL,
+  provider VARCHAR(40) NULL,
+  route_id VARCHAR(64) NULL,
+  model_used VARCHAR(160) NOT NULL,
+  key_source VARCHAR(30) NOT NULL DEFAULT 'tenant_byok',
+  group_jid VARCHAR(128) NULL,
+  prompt_chars INT NOT NULL DEFAULT 0,
+  reply_chars INT NOT NULL DEFAULT 0,
+  estimated_tokens INT NOT NULL DEFAULT 0,
+  estimated_cost_usd DECIMAL(10, 6) NOT NULL DEFAULT 0,
+  saved_by_cache BOOLEAN NOT NULL DEFAULT FALSE,
+  tokens_saved_estimate INT NOT NULL DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_ai_usage_tenant_time (tenant_id, created_at),
+  INDEX idx_ai_usage_feature (tenant_id, feature)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS tenant_ai_routes (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  priority_order INT NOT NULL DEFAULT 1,
+  provider VARCHAR(40) NOT NULL,
+  credential_id VARCHAR(64) NULL,
+  model_id VARCHAR(160) NOT NULL,
+  tier ENUM('free', 'paid') NOT NULL DEFAULT 'free',
+  modality_scope ENUM('all', 'text', 'vision', 'audio', 'json') NOT NULL DEFAULT 'all',
+  custom_base_url VARCHAR(512) NULL,
+  label VARCHAR(120) NULL,
+  is_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  cooldown_until DATETIME NULL,
+  last_error VARCHAR(512) NULL,
+  last_latency_ms INT NULL,
+  total_requests INT NOT NULL DEFAULT 0,
+  total_failures INT NOT NULL DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_ai_routes_tenant_priority (tenant_id, is_enabled, priority_order)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS outbound_queue_jobs (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  instance_id VARCHAR(64) NOT NULL,
+  target_jid VARCHAR(128) NOT NULL,
+  job_type VARCHAR(40) NOT NULL DEFAULT 'text',
+  payload_json LONGTEXT NOT NULL,
+  status ENUM('pending', 'processing', 'completed', 'failed') NOT NULL DEFAULT 'pending',
+  attempts INT NOT NULL DEFAULT 0,
+  max_attempts INT NOT NULL DEFAULT 3,
+  last_error TEXT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_out_queue_status (status, created_at),
+  INDEX idx_out_queue_inst (instance_id, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

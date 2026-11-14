@@ -3,6 +3,8 @@ CREATE TABLE IF NOT EXISTS universal_media_hashes (
   sha256_hash VARCHAR(128) NOT NULL,
   file_sha256_b64 VARCHAR(128) NULL,
   perceptual_hash VARCHAR(128) NULL,
+  dhash_u64 BIGINT UNSIGNED NULL,
+  dhash_prefix SMALLINT UNSIGNED NULL,
   text_normalized_hash VARCHAR(128) NULL,
   media_type ENUM('sticker', 'image', 'video', 'audio', 'document', 'link', 'text') NOT NULL,
   verdict ENUM('APPROVED', 'BLOCKED', 'PENDING_REVIEW') NOT NULL DEFAULT 'PENDING_REVIEW',
@@ -20,6 +22,7 @@ CREATE TABLE IF NOT EXISTS universal_media_hashes (
   UNIQUE KEY uniq_universal_sha256 (sha256_hash),
   INDEX idx_univ_filesha (file_sha256_b64),
   INDEX idx_univ_phash (perceptual_hash),
+  INDEX idx_umh_dhash_prefix (media_type, dhash_prefix),
   INDEX idx_univ_texthash (text_normalized_hash),
   INDEX idx_univ_verdict (verdict, media_type)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -27,7 +30,7 @@ CREATE TABLE IF NOT EXISTS universal_media_hashes (
 CREATE TABLE IF NOT EXISTS universal_list_entries (
   id VARCHAR(64) PRIMARY KEY,
   list_type ENUM('BLACKLIST', 'WHITELIST') NOT NULL,
-  match_type ENUM('PHONE', 'DDI', 'DOMAIN', 'REGEX', 'KEYWORD') NOT NULL,
+  match_type ENUM('PHONE', 'DDI', 'DDD', 'DOMAIN', 'REGEX', 'KEYWORD') NOT NULL,
   pattern_value VARCHAR(255) NOT NULL,
   reason TEXT NULL,
   severity ENUM('low', 'medium', 'high', 'critical') NOT NULL DEFAULT 'medium',

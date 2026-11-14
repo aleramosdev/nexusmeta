@@ -2,18 +2,40 @@ import { downloadMediaMessage } from '@whiskeysockets/baileys';
 import { v4 as uuidv4 } from 'uuid';
 import { exec, query } from '../../../BD/connection.js';
 import { fridayEngine } from '../ai/fridayEngine.js';
+import { aiUsageService } from '../ai/aiUsageService.js';
 import { logService } from '../audit/logService.js';
 import { webhookDispatcher } from '../audit/webhookDispatcher.js';
 import { workflowEngine } from '../automation/workflowEngine.js';
 import { scanBufferForQrCode } from '../security/qrScannerService.js';
 import { universalHashService } from '../security/universalHashService.js';
+import { type GroupRecord, notifyCommunityStaff, rotateGroupInviteLink } from './groupHelper.js';
 import { blacklistService } from './blacklistService.js';
-import { type GroupRecord, notifyCommunityStaff } from './groupHelper.js';
 import { cleanJidDigits, jidResolver } from './jidResolver.js';
 import { sendQueue } from './sendQueue.js';
 
 const URL_REGEX = /((?:https?:\/\/)?(?:www\.)?[a-zA-Z0-9-]+\.[a-zA-Z]{2,}(?:\/[^\s]*)?)/gi;
 const WA_LINK_REGEX = /(chat\.whatsapp\.com\/[A-Za-z0-9]+|wa\.me\/[0-9]+)/i;
+
+const inFlightMediaAnalysis = new Map<string, Promise<any>>();
+
+const AUDIO_SCAM_RE =
+  /(pix\s*(pra|para|meu|chave)|deposita|transfer[eê]ncia\s*urgente|link\s*no\s*(perfil|pv|bio)|arroba\s+|ponto\s+com|wa\.me|chat\.whatsapp|ganhe\s+dinheiro|renda\s+extra|urubu\s+do\s+pix|clona\s+cart[aã]o|aposta\s+certa|tigrinho|casa\s+de\s+aposta)/i;
+
+function isAudioSilentOrTooShort(audioNode: any): { skip: boolean; reason?: string } {
+  const seconds = Number(audioNode?.seconds || 0);
+  if (seconds > 0 && seconds <= 1) {
+    return { skip: true, reason: 'áudio curto <= 1s' };
+  }
+  const wf = audioNode?.waveform;
+  if (wf && (Buffer.isBuffer(wf) || wf instanceof Uint8Array) && wf.length >= 16) {
+    let sum = 0;
+    for (let i = 0; i < wf.length; i++) sum += Number(wf[i] || 0);
+    if (sum / wf.length < 3) {
+      return { skip: true, reason: 'onda sonora silenciosa' };
+    }
+  }
+  return { skip: false };
+}
 
 class ModerationEngine {
   private msgFloodMap = new Map<string, number[]>();
@@ -75,6 +97,18 @@ class ModerationEngine {
       this.raidJoinMap.set(key, []);
       try {
         await sock.groupSettingUpdate(group.groupJid, 'announcement');
+        if (group.config.inviteAutoRevokeOnLeak !== false) {
+          await rotateGroupInviteLink({
+            tenantId,
+            instanceId,
+            sock,
+            groupJid: group.groupJid,
+            groupName: group.name,
+            globalAdminGroupJid,
+            reason: `[ANTI-RAID] Pico de ${recent.length} entradas em ${group.config.antiRaidWindowSeconds || 60}s (0 tokens)`,
+            notifyStaff: false,
+          }).catch(() => {});
+        }
         await sendQueue.sendHumanizedText(
           instanceId,
           sock,
@@ -136,6 +170,18 @@ class ModerationEngine {
     if (bl.blocked) {
       await this.deleteMessageSafely(sock, group.groupJid, msg);
       await this.kickMemberSafely(sock, group.groupJid, senderJid);
+      if (group.botIsAdmin && cfg.inviteAutoRevokeOnLeak) {
+        await rotateGroupInviteLink({
+          tenantId,
+          instanceId,
+          sock,
+          groupJid: group.groupJid,
+          groupName: group.name,
+          globalAdminGroupJid,
+          reason: `[AUTO-REVOKE] Regra ${bl.entryType || 'BLACKLIST'} acionada por ${senderName} (0 tokens)`,
+          notifyStaff: false,
+        }).catch(() => {});
+      }
       await logService.record({
         tenantId,
         instanceId,
@@ -168,6 +214,138 @@ class ModerationEngine {
       messageContent.audioMessage?.contextInfo ||
       messageContent.stickerMessage?.contextInfo ||
       {};
+
+    // 2b. Usuário mutado no grupo
+    if (await this.isUserMuted(tenantId, group.groupJid, senderJid)) {
+      await this.deleteMessageSafely(sock, group.groupJid, msg);
+      return { blocked: true, reason: 'Usuário mutado neste grupo.' };
+    }
+
+    // 2c. Proteções Avançadas de Mensagens & Mídias (100% configuráveis)
+    const ep = cfg.extraProtections;
+    if (ep) {
+      const epPenalty = ep.extraPenalty || 'delete_warn';
+
+      if (ep.stickerOnlyMode && !messageContent.stickerMessage) {
+        return await this.applyViolation({
+          ...params,
+          reason: 'Modo Figurinha ativo: apenas figurinhas são permitidas no grupo.',
+          penalty: epPenalty,
+        });
+      }
+
+      if (
+        ep.antiPayment &&
+        (messageContent.requestPaymentMessage ||
+          messageContent.sendPaymentMessage ||
+          messageContent.declinePaymentRequestMessage ||
+          messageContent.cancelPaymentRequestMessage ||
+          messageContent.viewOnceMessage?.message?.requestPaymentMessage ||
+          messageContent.viewOnceMessageV2?.message?.requestPaymentMessage ||
+          messageContent.interactiveMessage?.nativeFlowMessage?.buttons?.some?.((b: any) =>
+            String(b?.name || '').toLowerCase().includes('payment')
+          ))
+      ) {
+        return await this.applyViolation({
+          ...params,
+          reason: 'Pedido/envio de pagamento bloqueado neste grupo.',
+          penalty: epPenalty,
+        });
+      }
+
+      if (ep.antiCatalog && (messageContent.productMessage || messageContent.orderMessage || messageContent.catalogMessage)) {
+        return await this.applyViolation({
+          ...params,
+          reason: 'Envio de catálogo/produto bloqueado neste grupo.',
+          penalty: epPenalty,
+        });
+      }
+
+      if (
+        ep.antiInteractive &&
+        (messageContent.buttonsMessage ||
+          messageContent.listMessage ||
+          messageContent.interactiveMessage ||
+          messageContent.templateMessage)
+      ) {
+        return await this.applyViolation({
+          ...params,
+          reason: 'Mensagens interativas (botões/listas) bloqueadas neste grupo.',
+          penalty: epPenalty,
+        });
+      }
+
+      if (
+        ep.antiPoll &&
+        (messageContent.pollCreationMessage ||
+          messageContent.pollCreationMessageV2 ||
+          messageContent.pollCreationMessageV3)
+      ) {
+        return await this.applyViolation({
+          ...params,
+          reason: 'Criação de enquetes bloqueada neste grupo.',
+          penalty: epPenalty,
+        });
+      }
+
+      if (ep.antiEvent && messageContent.eventMessage) {
+        return await this.applyViolation({
+          ...params,
+          reason: 'Envio de eventos bloqueado neste grupo.',
+          penalty: epPenalty,
+        });
+      }
+
+      if (
+        ep.antiChannel &&
+        (messageContent.newsletterAdminInviteMessage ||
+          (text && /whatsapp\.com\/channel\//i.test(text)))
+      ) {
+        return await this.applyViolation({
+          ...params,
+          reason: 'Divulgação de canal do WhatsApp bloqueada neste grupo.',
+          penalty: epPenalty,
+        });
+      }
+
+      if (
+        ep.antiStatus &&
+        (messageContent.groupStatusMentionMessage ||
+          messageContent.statusMentionMessage)
+      ) {
+        return await this.applyViolation({
+          ...params,
+          reason: 'Menção de status bloqueada neste grupo.',
+          penalty: epPenalty,
+        });
+      }
+
+      if (ep.antiViewOnceSticker && (messageContent.viewOnceMessage?.message?.stickerMessage || messageContent.viewOnceMessageV2?.message?.stickerMessage)) {
+        return await this.applyViolation({
+          ...params,
+          reason: 'Figurinha de visualização única bloqueada neste grupo.',
+          penalty: epPenalty,
+        });
+      }
+
+      if (messageContent.stickerMessage) {
+        if (ep.antiLottieSticker && messageContent.stickerMessage.isLottie) {
+          return await this.applyViolation({
+            ...params,
+            reason: 'Figurinha animada oficial (Lottie) bloqueada neste grupo.',
+            penalty: epPenalty,
+          });
+        }
+        const stickerLen = Number(messageContent.stickerMessage.fileLength || 0);
+        if (ep.antiGiantSticker && stickerLen > (ep.giantStickerMaxBytes || 500000)) {
+          return await this.applyViolation({
+            ...params,
+            reason: `Figurinha gigante bloqueada (${Math.round(stickerLen / 1024)} KB).`,
+            penalty: epPenalty,
+          });
+        }
+      }
+    }
 
     // 3. Encaminhamentos frequentes & Menções ocultas
     if (cfg.blockFrequentForwards && (contextInfo.forwardingScore || 0) >= 5) {
@@ -252,21 +430,24 @@ class ModerationEngine {
       }
     }
 
-    // 6b. Anti-Spam repetitivo (mensagens identicas em sequencia)
-    if (cfg.antiFloodEnabled && text && text.trim().length >= 12) {
+    // 6b. Anti-Spam repetitivo unificado (configurável em Blindagem)
+    const repeatEnabled = ep?.antiRepeatSpam ?? cfg.antiFloodEnabled;
+    if (repeatEnabled && text && text.trim().length >= 8) {
       const norm = text.trim().toLowerCase().replace(/\s+/g, ' ');
       const key = `${group.groupJid}:${senderJid}`;
       const now = Date.now();
+      const repeatWinMs = Math.max(5, Number(ep?.repeatWindowSeconds || 30)) * 1000;
+      const repeatLimit = Math.max(2, Number(ep?.repeatMaxCount || 3));
       const prev = this.repeatSpamMap.get(key);
-      if (prev && prev.text === norm && now - prev.firstAt <= 45000) {
+      if (prev && prev.text === norm && now - prev.firstAt <= repeatWinMs) {
         prev.count += 1;
         this.repeatSpamMap.set(key, prev);
-        if (prev.count >= 3) {
+        if (prev.count >= repeatLimit) {
           this.repeatSpamMap.delete(key);
           return await this.applyViolation({
             ...params,
-            reason: `Spam repetitivo detectado (${prev.count} mensagens idênticas em sequência).`,
-            penalty: 'strike',
+            reason: `Spam repetitivo detectado (${prev.count} mensagens idênticas em ${Math.round(repeatWinMs / 1000)}s).`,
+            penalty: ep?.extraPenalty === 'mute' || ep?.extraPenalty === 'kick' ? ep.extraPenalty : 'strike',
           });
         }
       } else {
@@ -275,7 +456,47 @@ class ModerationEngine {
       }
     }
 
-    // 7. Anti-Link
+    // 7. Anti-Link + Deteccao de Link de Convite Vazado (0 tokens)
+    if (cfg.inviteAutoRevokeOnLeak && text) {
+      const inviteMatch = text.match(/chat\.whatsapp\.com\/([A-Za-z0-9]{10,40})/i);
+      if (inviteMatch?.[1] && group.botIsAdmin) {
+        const matchedRows = await query<any>(
+          `SELECT id, group_jid, name, assigned_instance_id, invite_code, invite_auto_rotate_hours
+           FROM whatsapp_groups
+           WHERE tenant_id = ? AND bot_is_admin = TRUE AND invite_code = ?
+           LIMIT 3`,
+          [tenantId, inviteMatch[1]]
+        ).catch(() => []);
+        for (const leaked of matchedRows) {
+          let leakedConn: { instanceId: string; sock: any } | null =
+            leaked.group_jid === group.groupJid ? { instanceId, sock } : null;
+          if (!leakedConn) {
+            try {
+              const sm = await import('./sessionManager.js');
+              leakedConn = sm.sessionManager.resolveSocketForGroup(
+                tenantId,
+                leaked.group_jid,
+                leaked.assigned_instance_id
+              );
+            } catch {}
+          }
+          if (leakedConn?.sock) {
+            await rotateGroupInviteLink({
+              tenantId,
+              instanceId: leakedConn.instanceId,
+              sock: leakedConn.sock,
+              groupJid: leaked.group_jid,
+              groupName: leaked.name,
+              globalAdminGroupJid,
+              autoRotateHours: Number(leaked.invite_auto_rotate_hours || 0),
+              reason: `[AUTO-REVOKE VAZAMENTO] Link de convite ${inviteMatch[1]} vazado em ${group.name}`,
+              notifyStaff: true,
+            }).catch(() => {});
+          }
+        }
+      }
+    }
+
     if (cfg.antiLinkMode !== 'off' && text && this.hasDisallowedLink(text, cfg)) {
       return await this.applyViolation({
         ...params,
@@ -297,7 +518,7 @@ class ModerationEngine {
       }
     }
 
-    // 9. Base Universal de Dominios e Palavras-Chave (valida para todos os usuarios)
+    // 9. Base Universal de Dominios, Palavras-Chave e Cache de Texto Normalizado (0 tokens)
     if (text && cfg.enforceGlobalBlacklist !== false) {
       const univText = await universalHashService.checkUniversalTextOrDomain(text);
       if (univText.blocked) {
@@ -307,20 +528,51 @@ class ModerationEngine {
           penalty: 'strike',
         });
       }
+      if (text.trim().length >= 35) {
+        const textNorm = universalHashService.normalizeTextForHash(text);
+        const textSha = textNorm ? universalHashService.computeSha256(textNorm) : '';
+        if (textSha) {
+          const textHit = await universalHashService.lookupMediaOrContent({
+            textNormalizedHash: textSha,
+            mediaType: 'text',
+          });
+          if (textHit.found && textHit.entry?.verdict === 'BLOCKED') {
+            void aiUsageService.recordSavedEvent({
+              tenantId,
+              feature: 'moderacao',
+              tokensSavedEstimate: 450,
+              modelUsed: textHit.cacheLayer || 'text-hash-cache',
+              groupJid: group.groupJid,
+            });
+            return await this.applyViolation({
+              ...params,
+              reason: `Texto spam bloqueado pelo cache universal (${textHit.entry.risk_category || 'spam'}).`,
+              penalty: 'strike',
+            });
+          }
+        }
+      }
     }
 
-    // 10. Banco Universal de Hashes (Figurinhas / Imagens / Videos por hash + QR Code Oculto + Audios PTT) & Escalamento Humano (#15 + #16)
+    // 10. Pipeline 5 Camadas (Camada 0 RAM/Meta -> Camada 1 dHash Hamming <= 5 -> Camada 2 jsQR -> Camada 3 Audio STT -> Camada 4 Vision 512px Q68 + Mutex)
     if (messageContent.videoMessage?.fileSha256) {
       const videoShaB64 = Buffer.from(messageContent.videoMessage.fileSha256).toString('base64');
       const videoHit = await universalHashService.lookupMediaOrContent({ fileSha256B64: videoShaB64 });
       if (videoHit.found && videoHit.entry?.verdict === 'BLOCKED') {
+        void aiUsageService.recordSavedEvent({
+          tenantId,
+          feature: 'moderacao',
+          tokensSavedEstimate: 650,
+          modelUsed: videoHit.cacheLayer || 'video-sha-cache',
+          groupJid: group.groupJid,
+        });
         webhookDispatcher
           .dispatch(tenantId, 'media.hash_matched', {
             groupJid: group.groupJid,
             mediaType: 'video',
             verdict: 'BLOCKED',
             sha256Hash: videoHit.entry.sha256_hash,
-            tokensSaved: 450,
+            tokensSaved: 650,
           })
           .catch(() => {});
         return await this.applyViolation({
@@ -331,25 +583,48 @@ class ModerationEngine {
       }
     }
 
+    const audioMode = cfg.audioSecurityMode || cfg.extraProtections?.audioSecurityMode || (cfg.aiAnalyzeAudio === false ? 'off' : 'smart_free');
     const mediaTarget = messageContent.stickerMessage
       ? { type: 'sticker' as const, node: messageContent.stickerMessage, mime: messageContent.stickerMessage.mimetype || 'image/webp' }
       : messageContent.imageMessage
       ? { type: 'image' as const, node: messageContent.imageMessage, mime: messageContent.imageMessage.mimetype || 'image/jpeg' }
-      : messageContent.audioMessage && cfg.aiAnalyzeAudio !== false
+      : messageContent.audioMessage && audioMode !== 'off'
       ? { type: 'audio' as const, node: messageContent.audioMessage, mime: messageContent.audioMessage.mimetype || 'audio/ogg; codecs=opus' }
       : null;
 
     if (mediaTarget) {
+      // Camada 0b: Pre-triagem instantanea de audio curto / silencioso sem baixar buffer nem chamar IA
+      if (mediaTarget.type === 'audio') {
+        const audioSkip = isAudioSilentOrTooShort(mediaTarget.node);
+        if (audioSkip.skip) {
+          void aiUsageService.recordSavedEvent({
+            tenantId,
+            feature: 'audio_stt',
+            tokensSavedEstimate: 550,
+            modelUsed: 'audio-metadata-fastpath',
+            groupJid: group.groupJid,
+          });
+          return { blocked: false };
+        }
+      }
+
       const fileShaB64 = mediaTarget.node.fileSha256
         ? Buffer.from(mediaTarget.node.fileSha256).toString('base64')
         : null;
 
-      // Primeiro consulta rapida pelo fileSha256 sem baixar mídia nem gastar tokens
+      // Camada 0: Consulta rapida (RAM LRU / fileSha256) sem baixar midia nem gastar tokens
       const quickHit = fileShaB64
         ? await universalHashService.lookupMediaOrContent({ fileSha256B64: fileShaB64 })
         : { found: false };
 
       if (quickHit.found && quickHit.entry) {
+        void aiUsageService.recordSavedEvent({
+          tenantId,
+          feature: 'moderacao',
+          tokensSavedEstimate: 650,
+          modelUsed: quickHit.cacheLayer || 'file-sha-cache',
+          groupJid: group.groupJid,
+        });
         if (quickHit.entry.verdict === 'BLOCKED') {
           webhookDispatcher
             .dispatch(tenantId, 'media.hash_matched', {
@@ -357,7 +632,7 @@ class ModerationEngine {
               mediaType: mediaTarget.type,
               verdict: 'BLOCKED',
               sha256Hash: quickHit.entry.sha256_hash,
-              tokensSaved: 450,
+              tokensSaved: 650,
             })
             .catch(() => {});
           return await this.applyViolation({
@@ -372,23 +647,38 @@ class ModerationEngine {
       }
 
       const shouldAnalyzeVisual = mediaTarget.type !== 'audio' && cfg.aiAnalyzeStickersAndImages !== false;
-      const shouldAnalyzeAudio = mediaTarget.type === 'audio' && cfg.aiAnalyzeAudio !== false;
+      const shouldAnalyzeAudio = mediaTarget.type === 'audio' && audioMode !== 'off';
 
       if (shouldAnalyzeVisual || shouldAnalyzeAudio) {
         try {
           const mediaBuffer = (await downloadMediaMessage(msg, 'buffer', {})) as Buffer;
           if (mediaBuffer && mediaBuffer.length > 0 && mediaBuffer.length <= 4 * 1024 * 1024) {
             const sha256Hash = universalHashService.computeSha256(mediaBuffer);
-            const perceptualHash =
-              mediaTarget.type === 'audio' ? '' : universalHashService.computePerceptualFingerprint(mediaBuffer);
+            const fp =
+              mediaTarget.type === 'audio'
+                ? { perceptualHash: '', dhashU64: null, dhashPrefix: null }
+                : await universalHashService.computeMediaFingerprints(mediaBuffer);
+            const perceptualHash = fp.perceptualHash;
+            const dhashU64 = fp.dhashU64;
+            const dhashPrefix = fp.dhashPrefix;
 
+            // Camada 1: Lookup por SHA-256 ou similaridade perceptual dHash Hamming <= 5
             const deepHit = await universalHashService.lookupMediaOrContent({
               sha256Hash,
               fileSha256B64: fileShaB64,
               perceptualHash: perceptualHash || null,
+              dhashU64,
+              mediaType: mediaTarget.type,
             });
 
             if (deepHit.found && deepHit.entry) {
+              void aiUsageService.recordSavedEvent({
+                tenantId,
+                feature: 'moderacao',
+                tokensSavedEstimate: 650,
+                modelUsed: deepHit.cacheLayer || 'dhash-cache',
+                groupJid: group.groupJid,
+              });
               if (deepHit.entry.verdict === 'BLOCKED') {
                 return await this.applyViolation({
                   ...params,
@@ -404,7 +694,7 @@ class ModerationEngine {
                 return { blocked: true, reason: 'Mídia em quarentena aguardando revisão dos administradores.' };
               }
             } else {
-              // Varredura offline gratuita de QR Code oculto em imagens/figurinhas (0 tokens)
+              // Camada 2: Varredura offline multi-escala de QR Code em imagens/figurinhas (0 tokens)
               if (mediaTarget.type !== 'audio') {
                 const qrPayload = await scanBufferForQrCode(mediaBuffer);
                 if (qrPayload) {
@@ -421,6 +711,8 @@ class ModerationEngine {
                       sha256Hash,
                       fileSha256B64: fileShaB64,
                       perceptualHash: perceptualHash || null,
+                      dhashU64,
+                      dhashPrefix,
                       mediaType: mediaTarget.type,
                       verdict: 'BLOCKED',
                       riskCategory: 'hidden_qr_link',
@@ -428,7 +720,27 @@ class ModerationEngine {
                       aiSummary: qrReason,
                       samplePreview: qrPayload.slice(0, 160),
                       sourceTenantId: tenantId,
+                      tokensSavedEstimate: 800,
                     });
+                    void aiUsageService.recordSavedEvent({
+                      tenantId,
+                      feature: 'moderacao',
+                      tokensSavedEstimate: 800,
+                      modelUsed: 'jsqr-offline-0token',
+                      groupJid: group.groupJid,
+                    });
+                    if (group.botIsAdmin && cfg.inviteAutoRevokeOnLeak) {
+                      await rotateGroupInviteLink({
+                        tenantId,
+                        instanceId,
+                        sock,
+                        groupJid: group.groupJid,
+                        groupName: group.name,
+                        globalAdminGroupJid,
+                        reason: '[AUTO-REVOKE] QR Code malicioso / link vazado detectado offline (0 tokens)',
+                        notifyStaff: false,
+                      }).catch(() => {});
+                    }
                     return await this.applyViolation({
                       ...params,
                       reason: qrReason,
@@ -438,15 +750,111 @@ class ModerationEngine {
                 }
               }
 
-              // Analisa UMA UNICA VEZ com IA para povoar o Banco Universal
-              const analysis = await fridayEngine.analyzeMediaOrContentSafety({
-                tenantId,
-                mediaType: mediaTarget.type,
-                mimeType: mediaTarget.mime,
-                mediaBuffer,
-                textContent: text,
-                groupName: group.name,
-              });
+              // Camada 3 & 4: Triagem Audio Economica (Whisper Free -> Regex / Humano) + Vision Compacto 512px Q68 + Single-Flight Mutex
+              const runAnalysis = async (): Promise<{
+                verdict: 'APPROVED' | 'BLOCKED' | 'NEEDS_REVIEW';
+                category: string;
+                confidence: number;
+                reason: string;
+                transcription?: string;
+              }> => {
+                if (mediaTarget.type === 'audio') {
+                  if (audioMode === 'review_only') {
+                    return {
+                      verdict: 'NEEDS_REVIEW',
+                      category: 'audio_human_triage',
+                      confidence: 50,
+                      reason: 'Áudio encaminhado diretamente para Triagem Humana (economia 0-token).',
+                    };
+                  }
+                  if (audioMode === 'smart_free') {
+                    const stt =
+                      typeof (fridayEngine as any).transcribeAudioIfFreeRoute === 'function'
+                        ? await (fridayEngine as any).transcribeAudioIfFreeRoute(tenantId, mediaBuffer, mediaTarget.mime)
+                        : null;
+                    if (stt?.text) {
+                      const tx = String(stt.text);
+                      const hitUniv =
+                        cfg.enforceGlobalBlacklist !== false
+                          ? await universalHashService.checkUniversalTextOrDomain(tx)
+                          : { blocked: false };
+                      const hasLink = this.hasDisallowedLink(tx, cfg);
+                      const hasScam = AUDIO_SCAM_RE.test(tx);
+                      if (hitUniv.blocked || hasLink || hasScam) {
+                        return {
+                          verdict: 'BLOCKED',
+                          category: hitUniv.blocked ? 'universal_audio_block' : 'audio_scam_or_link',
+                          confidence: 94,
+                          reason: ('reason' in hitUniv && hitUniv.reason) || 'Transcrição de áudio detectou golpe, link ou violação.',
+                          transcription: tx,
+                        };
+                      }
+                      const suspiciousAudioKeywords = /(golpe|nude|pack|porn|droga|trafic|arma|hack|clonar)/i.test(tx);
+                      if (!suspiciousAudioKeywords) {
+                        void aiUsageService.recordSavedEvent({
+                          tenantId,
+                          feature: 'audio_stt',
+                          tokensSavedEstimate: 450,
+                          modelUsed: `${stt.model || 'whisper-free'}-local-clean`,
+                          groupJid: group.groupJid,
+                        });
+                        return {
+                          verdict: 'APPROVED',
+                          category: 'clean',
+                          confidence: 90,
+                          reason: 'Áudio verificado via STT gratuito sem sinais de risco.',
+                          transcription: tx,
+                        };
+                      }
+                      return {
+                        verdict: 'NEEDS_REVIEW',
+                        category: 'audio_suspicious_keywords',
+                        confidence: 60,
+                        reason: 'Transcrição de áudio com termos sensíveis encaminhada aos admins.',
+                        transcription: tx,
+                      };
+                    }
+                    // Sem rota Whisper gratuita no modo smart_free: envia direto para Triagem Humana (0 LLM pago!)
+                    void aiUsageService.recordSavedEvent({
+                      tenantId,
+                      feature: 'audio_stt',
+                      tokensSavedEstimate: 700,
+                      modelUsed: 'human-triage-no-paid-audio',
+                      groupJid: group.groupJid,
+                    });
+                    return {
+                      verdict: 'NEEDS_REVIEW',
+                      category: 'audio_no_free_stt',
+                      confidence: 55,
+                      reason: 'Áudio enviado para triagem humana (nenhuma rota Whisper gratuita configurada).',
+                    };
+                  }
+                }
+
+                const preparedBuffer =
+                  mediaTarget.type !== 'audio'
+                    ? await universalHashService.preprocessImageForVision(mediaBuffer)
+                    : mediaBuffer;
+
+                return await fridayEngine.analyzeMediaOrContentSafety({
+                  tenantId,
+                  mediaType: mediaTarget.type,
+                  mimeType: mediaTarget.mime,
+                  mediaBuffer: preparedBuffer,
+                  textContent: text,
+                  groupName: group.name,
+                });
+              };
+
+              const mutexKey = `${tenantId}:${sha256Hash}`;
+              let pendingPromise = inFlightMediaAnalysis.get(mutexKey);
+              if (!pendingPromise) {
+                pendingPromise = runAnalysis().finally(() => {
+                  inFlightMediaAnalysis.delete(mutexKey);
+                });
+                inFlightMediaAnalysis.set(mutexKey, pendingPromise);
+              }
+              const analysis = await pendingPromise;
               const previewSummary = analysis.transcription
                 ? `[Transcrição áudio]: ${analysis.transcription.slice(0, 180)}`
                 : text || `[${mediaTarget.type} avaliada]`;
@@ -456,6 +864,8 @@ class ModerationEngine {
                   sha256Hash,
                   fileSha256B64: fileShaB64,
                   perceptualHash,
+                  dhashU64,
+                  dhashPrefix,
                   mediaType: mediaTarget.type,
                   verdict: 'APPROVED',
                   riskCategory: analysis.category,
@@ -469,6 +879,8 @@ class ModerationEngine {
                   sha256Hash,
                   fileSha256B64: fileShaB64,
                   perceptualHash,
+                  dhashU64,
+                  dhashPrefix,
                   mediaType: mediaTarget.type,
                   verdict: 'BLOCKED',
                   riskCategory: analysis.category,
@@ -577,7 +989,7 @@ class ModerationEngine {
     senderName: string;
     text: string;
     reason: string;
-    penalty: 'delete_warn' | 'strike' | 'kick';
+    penalty: 'delete_warn' | 'strike' | 'mute' | 'kick';
   }): Promise<{ blocked: boolean; reason: string }> {
     const { tenantId, instanceId, sock, group, globalAdminGroupJid, msg, senderJid, senderName, text, reason, penalty } = params;
     await this.deleteMessageSafely(sock, group.groupJid, msg);
@@ -594,6 +1006,17 @@ class ModerationEngine {
         group.groupJid,
         `[BLOQUEADO] *${senderName}* foi removido(a).\nMotivo: ${reason}`,
         { simulateTyping: true, readKey: msg?.key }
+      );
+    } else if (penalty === 'mute') {
+      const muteMinutes = Math.max(1, Number(group.config.extraProtections?.muteMinutesOnPenalty || 15));
+      await this.muteUser(tenantId, group.groupJid, senderJid, muteMinutes, reason, 'moderation');
+      actionTaken = `muted_${muteMinutes}m`;
+      await sendQueue.sendHumanizedText(
+        instanceId,
+        sock,
+        group.groupJid,
+        `[MUTADO] ${mentionTag} foi silenciado(a) por *${muteMinutes} min*.\nMotivo: ${reason}`,
+        { mentions: [senderJid], simulateTyping: true, readKey: msg?.key }
       );
     } else if (penalty === 'strike' && group.config.strikesEnabled) {
       const warns = await this.incrementStrike(tenantId, group, senderJid, senderName);
@@ -718,6 +1141,78 @@ class ModerationEngine {
     } catch {
       return false;
     }
+  }
+
+  public async muteUser(
+    tenantId: string,
+    groupJid: string,
+    memberJid: string,
+    minutes: number | null,
+    reason?: string,
+    mutedBy?: string
+  ): Promise<void> {
+    const expiresAt = minutes && minutes > 0 ? new Date(Date.now() + minutes * 60_000) : null;
+    await exec(
+      `INSERT INTO group_mutes (id, tenant_id, group_jid, member_jid, reason, muted_by, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE reason = VALUES(reason), muted_by = VALUES(muted_by), expires_at = VALUES(expires_at)`,
+      [uuidv4(), tenantId, groupJid, memberJid, reason || null, mutedBy || null, expiresAt]
+    );
+  }
+
+  public async unmuteUser(tenantId: string, groupJid: string, memberJid: string): Promise<void> {
+    await exec(`DELETE FROM group_mutes WHERE tenant_id = ? AND group_jid = ? AND member_jid = ?`, [
+      tenantId,
+      groupJid,
+      memberJid,
+    ]);
+  }
+
+  public async isUserMuted(tenantId: string, groupJid: string, memberJid: string): Promise<boolean> {
+    try {
+      const rows = await query<any>(
+        `SELECT id, expires_at FROM group_mutes WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? LIMIT 1`,
+        [tenantId, groupJid, memberJid]
+      );
+      if (!rows.length) return false;
+      const exp = rows[0].expires_at ? new Date(rows[0].expires_at).getTime() : null;
+      if (exp && Date.now() > exp) {
+        await this.unmuteUser(tenantId, groupJid, memberJid);
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public async listMutedUsers(tenantId: string, groupJid: string): Promise<any[]> {
+    return query<any>(
+      `SELECT id, member_jid, reason, muted_by, expires_at, created_at
+       FROM group_mutes
+       WHERE tenant_id = ? AND group_jid = ? AND (expires_at IS NULL OR expires_at > NOW())`,
+      [tenantId, groupJid]
+    );
+  }
+
+  public async listAllTenantMutes(tenantId: string): Promise<any[]> {
+    await exec(`DELETE FROM group_mutes WHERE tenant_id = ? AND expires_at IS NOT NULL AND expires_at <= NOW()`, [
+      tenantId,
+    ]).catch(() => {});
+    return query<any>(
+      `SELECT m.id, m.group_jid, m.member_jid, m.reason, m.muted_by, m.expires_at, m.created_at,
+              COALESCE(g.name, m.group_jid) AS group_name
+       FROM group_mutes m
+       LEFT JOIN whatsapp_groups g ON g.tenant_id = m.tenant_id AND g.group_jid = m.group_jid
+       WHERE m.tenant_id = ?
+       ORDER BY m.created_at DESC
+       LIMIT 200`,
+      [tenantId]
+    );
+  }
+
+  public async unmuteById(tenantId: string, muteId: string): Promise<void> {
+    await exec(`DELETE FROM group_mutes WHERE id = ? AND tenant_id = ?`, [muteId, tenantId]);
   }
 }
 

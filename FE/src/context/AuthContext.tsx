@@ -159,6 +159,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshSession = useCallback(async () => {
+    // Captura token emitido pelo fluxo OAuth 2.0 / OIDC Callback (#oauth_token=...)
+    if (typeof window !== 'undefined' && window.location.hash.includes('oauth_token=')) {
+      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+      const oauthToken = hashParams.get('oauth_token');
+      if (oauthToken) {
+        setStoredToken(oauthToken);
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+    }
+
     const token = getStoredToken();
     if (!token) {
       setUser(null);
@@ -304,6 +314,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = () => {
+    const currentToken = getStoredToken();
+    fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(currentToken ? { Authorization: `Bearer ${currentToken}` } : {}),
+      },
+      body: JSON.stringify({}),
+    }).catch(() => {});
+
     setStoredToken(null);
     setImpersonateTenantId(null);
     setUser(null);

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>/?tab=overview</loc><changefreq>daily</changefreq><priority>1.0</priority></url>
+  <url><loc>/?tab=multichip</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>/?tab=ai</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>/?tab=groups</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>/?tab=commands</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>/?tab=reviews</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>/?tab=workflows</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>/?tab=webhooks</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>/?tab=logs</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>/?tab=billing</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>/?tab=faq</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>
+</urlset>

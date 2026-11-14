@@ -21,7 +21,7 @@ interface UniversalListItem {
 }
 
 export function BlacklistTab() {
-  const { darkMode } = useAuth();
+  const {} = useAuth();
   const [entries, setEntries] = useState<BlacklistEntry[]>([]);
   const [universalEntries, setUniversalEntries] = useState<UniversalListItem[]>([]);
   const [communities, setCommunities] = useState<Community[]>([]);

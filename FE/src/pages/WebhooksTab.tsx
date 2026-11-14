@@ -5,6 +5,7 @@ import { CopyButton } from '@/components/animate-ui/buttons/AnimatedButtons';
 import { FieldHelp, GuideBanner } from '@/components/HelpGuide';
 import { useAuth } from '@/context/AuthContext';
 import { apiFetch } from '@/services/api';
+import type { DeepNavigationTarget } from '@/types';
 
 interface EventCatalogItem {
   key: string;
@@ -81,9 +82,29 @@ interface GatewayKeyItem {
   createdAt: string;
 }
 
-export function WebhooksTab() {
+export function WebhooksTab({
+  initialTarget,
+  onConsumeTarget,
+}: {
+  initialTarget?: DeepNavigationTarget | null;
+  onConsumeTarget?: () => void;
+} = {}) {
   const { webhooksTick, isImpersonating } = useAuth();
   const [subTab, setSubTab] = useState<'templates' | 'outbound' | 'inbound' | 'deliveries' | 'api_keys'>('outbound');
+
+  useEffect(() => {
+    if (!initialTarget) return;
+    if (
+      initialTarget.subTab === 'templates' ||
+      initialTarget.subTab === 'outbound' ||
+      initialTarget.subTab === 'inbound' ||
+      initialTarget.subTab === 'deliveries' ||
+      initialTarget.subTab === 'api_keys'
+    ) {
+      setSubTab(initialTarget.subTab);
+    }
+    onConsumeTarget?.();
+  }, [initialTarget, onConsumeTarget]);
   const [catalog, setCatalog] = useState<EventCatalogItem[]>([]);
   const [outboundTemplates, setOutboundTemplates] = useState<OutboundTemplate[]>([]);
   const [inboundTemplates, setInboundTemplates] = useState<InboundTemplate[]>([]);

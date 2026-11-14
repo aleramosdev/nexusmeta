@@ -1,22 +1,137 @@
+import crypto from 'node:crypto';
 import dotenv from 'dotenv';
+import { z } from 'zod';
 
 dotenv.config();
 
+const DEFAULT_DEV_JWT_SECRET = 'nexuswa_super_secret_key_change_in_prod_2026';
+const DEFAULT_DEV_ENC_SECRET = 'nexuswa_aes256_master_secret_2026';
+
+function toBool(value: unknown, fallback = false): boolean {
+  if (typeof value === 'boolean') return value;
+  const s = String(value || '').trim().toLowerCase();
+  if (!s) return fallback;
+  return ['1', 'true', 'yes', 'on'].includes(s);
+}
+
+export function parseCorsOrigins(raw: string): string[] {
+  return String(raw || '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+}
+
+const envSchema = z.object({
+  HOST: z.string().trim().default('0.0.0.0'),
+  PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  HTTPS_ENABLED: z.string().optional(),
+  HTTPS_PORT: z.coerce.number().int().min(1).max(65535).default(3443),
+  FORCE_HTTPS: z.string().optional(),
+  TLS_KEY_PATH: z.string().optional(),
+  TLS_CERT_PATH: z.string().optional(),
+  TLS_CA_PATH: z.string().optional(),
+
+  NODE_ENV: z.string().default('development'),
+  LOG_LEVEL: z.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal']).default('info'),
+  DEBUG_SQL: z.string().optional(),
+  SLOW_QUERY_MS: z.coerce.number().int().min(10).max(60000).default(250),
+
+  JWT_SECRET: z.string().optional(),
+  JWT_REFRESH_SECRET: z.string().optional(),
+  JWT_EXPIRES_IN: z.string().default('15m'),
+  JWT_REFRESH_EXPIRES_IN: z.string().default('7d'),
+  JWT_ISSUER: z.string().default('nexuswa-saas'),
+  JWT_AUDIENCE: z.string().default('nexuswa-panel'),
+
+  CORS_ORIGIN: z.string().default('*'),
+  PUBLIC_APP_URL: z.string().optional(),
+});
+
+const parsed = envSchema.parse(process.env);
+
+const rawJwtSecret = (parsed.JWT_SECRET || DEFAULT_DEV_JWT_SECRET).trim();
+const rawEncSecret = (
+  process.env.ENCRYPTION_KEY ||
+  process.env.APP_ENCRYPTION_KEY ||
+  rawJwtSecret ||
+  DEFAULT_DEV_ENC_SECRET
+).trim();
+
+// Derivação criptográfica separada para Refresh Token caso JWT_REFRESH_SECRET não seja explícito
+const derivedRefreshSecret =
+  (parsed.JWT_REFRESH_SECRET || '').trim() ||
+  crypto.createHmac('sha256', rawJwtSecret).update('nexuswa_refresh_domain_v2').digest('hex');
+
+// Segurança fail-fast opcional quando STRICT_PROD_SECRETS=true
+if (toBool(process.env.STRICT_PROD_SECRETS, false) && parsed.NODE_ENV === 'production') {
+  if (rawJwtSecret === DEFAULT_DEV_JWT_SECRET || rawJwtSecret.length < 24) {
+    throw new Error('[SECURITY FATAL] JWT_SECRET fraco ou padrão em produção com STRICT_PROD_SECRETS=true.');
+  }
+  if (rawEncSecret === DEFAULT_DEV_ENC_SECRET || rawEncSecret.length < 24) {
+    throw new Error('[SECURITY FATAL] ENCRYPTION_KEY fraca ou padrão em produção com STRICT_PROD_SECRETS=true.');
+  }
+}
+
+const publicAppUrl =
+  (parsed.PUBLIC_APP_URL || '').trim() ||
+  (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : `http://localhost:${parsed.PORT}`);
+
 export const env = {
-  port: parseInt(process.env.PORT || '3000', 10),
-  nodeEnv: process.env.NODE_ENV || 'development',
-  jwtSecret: process.env.JWT_SECRET || 'nexuswa_super_secret_key_change_in_prod_2026',
-  jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
-  encryptionSecret:
-    process.env.ENCRYPTION_KEY ||
-    process.env.APP_ENCRYPTION_KEY ||
-    process.env.JWT_SECRET ||
-    'nexuswa_aes256_master_secret_2026',
+  host: parsed.HOST,
+  port: parsed.PORT,
+  httpsEnabled: toBool(parsed.HTTPS_ENABLED, false),
+  httpsPort: parsed.HTTPS_PORT,
+  forceHttps: toBool(parsed.FORCE_HTTPS, false),
+  tlsKeyPath: (parsed.TLS_KEY_PATH || '').trim(),
+  tlsCertPath: (parsed.TLS_CERT_PATH || '').trim(),
+  tlsCaPath: (parsed.TLS_CA_PATH || '').trim(),
+
+  nodeEnv: parsed.NODE_ENV,
+  logLevel: parsed.LOG_LEVEL,
+  debugSql: toBool(parsed.DEBUG_SQL, parsed.NODE_ENV === 'development'),
+  slowQueryMs: parsed.SLOW_QUERY_MS,
+
+  jwtSecret: rawJwtSecret,
+  jwtRefreshSecret: derivedRefreshSecret,
+  jwtExpiresIn: parsed.JWT_EXPIRES_IN,
+  jwtRefreshExpiresIn: parsed.JWT_REFRESH_EXPIRES_IN,
+  jwtIssuer: parsed.JWT_ISSUER,
+  jwtAudience: parsed.JWT_AUDIENCE,
+  usingDefaultSecrets:
+    rawJwtSecret === DEFAULT_DEV_JWT_SECRET || rawEncSecret === DEFAULT_DEV_ENC_SECRET,
+
+  encryptionSecret: rawEncSecret,
   universalDbName: (process.env.UNIVERSAL_DB_NAME || '').trim(),
-  corsOrigin: process.env.CORS_ORIGIN || '*',
-  publicAppUrl:
-    process.env.PUBLIC_APP_URL ||
-    (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : 'http://localhost:3000'),
+
+  corsOrigin: parsed.CORS_ORIGIN,
+  corsAllowedOrigins: parseCorsOrigins(parsed.CORS_ORIGIN),
+  publicAppUrl,
+
+  // MySQL SSL
+  mysqlSsl: toBool(process.env.MYSQL_SSL, false),
+  mysqlSslCa: (process.env.MYSQL_SSL_CA || '').trim(),
+  mysqlSslRejectUnauthorized: toBool(process.env.MYSQL_SSL_REJECT_UNAUTHORIZED, true),
+
+  // OAuth 2.0 / OIDC Providers
+  oauth: {
+    google: {
+      clientId: (process.env.OAUTH_GOOGLE_CLIENT_ID || '').trim(),
+      clientSecret: (process.env.OAUTH_GOOGLE_CLIENT_SECRET || '').trim(),
+    },
+    github: {
+      clientId: (process.env.OAUTH_GITHUB_CLIENT_ID || '').trim(),
+      clientSecret: (process.env.OAUTH_GITHUB_CLIENT_SECRET || '').trim(),
+    },
+    oidc: {
+      name: (process.env.OAUTH_OIDC_NAME || 'SSO Corporativo').trim(),
+      clientId: (process.env.OAUTH_OIDC_CLIENT_ID || '').trim(),
+      clientSecret: (process.env.OAUTH_OIDC_CLIENT_SECRET || '').trim(),
+      issuer: (process.env.OAUTH_OIDC_ISSUER || '').trim(),
+      authorizeUrl: (process.env.OAUTH_OIDC_AUTHORIZE_URL || '').trim(),
+      tokenUrl: (process.env.OAUTH_OIDC_TOKEN_URL || '').trim(),
+      userinfoUrl: (process.env.OAUTH_OIDC_USERINFO_URL || '').trim(),
+    },
+  },
 
   // AI
   globalGeminiApiKey: (process.env.GEMINI_API_KEY || '').trim(),

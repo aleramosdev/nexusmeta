@@ -21,6 +21,8 @@ export type LogCategory =
   | 'workflow'
   | 'review'
   | 'media_hash'
+  | 'security'
+  | 'group_ops'
   | 'system';
 
 export type LogSeverity = 'info' | 'warn' | 'action' | 'error';
@@ -54,17 +56,41 @@ export interface GroupTemplates {
   nightOpenedMessage: string;
 }
 
+export interface ShopCustomItem {
+  id: string;
+  code: string;
+  name: string;
+  description: string;
+  price: number;
+  effect: 'shield' | 'energy' | 'boost_xp' | 'custom_message';
+  durationHours?: number;
+  customReply?: string;
+  enabled: boolean;
+}
+
+export interface GroupCommandOverride {
+  enabled?: boolean;
+  permission?: 'ALL' | 'ADMINS' | 'OWNER';
+  cooldownSeconds?: number;
+  customReply?: string;
+  deleteTriggerMsg?: boolean;
+}
+
 export interface GroupConfig {
-  // Controle geral
+  // Controle geral e modularidade granular
   botEnabled: boolean;
   commandsEnabled: boolean;
   deleteCommandMessages: boolean;
+  disabledCommandKeys?: string[];
+  commandOverrides?: Record<string, GroupCommandOverride>;
+  disabledModules?: string[];
 
   // Apresentacao & Boas-vindas encorpadas
   welcomeBannerEnabled: boolean;
   presentationEnabled: boolean;
   presentationMinutes: number;
-  presentationActionOnExpire: 'kick' | 'warn_only' | 'notify_admins';
+  presentationActionOnExpire: 'kick' | 'warn_only' | 'notify_admins' | 'on_hold';
+  presentationEvalMode?: 'deterministic_zero_token' | 'hybrid_economic' | 'human_review_only' | 'full_ai';
   pvWarningMinutesBefore: number;
   pvWarningEnabled: boolean;
   midwayReminderEnabled: boolean;
@@ -76,14 +102,17 @@ export interface GroupConfig {
   reactOnApproved: boolean;
   approvedEmoji: string;
 
-  // Entrada & Historico Automatico
+  // Entrada & Links (Historico Nativo do WhatsApp — zero envio em PV)
   autoApproveJoinRequests: boolean;
   autoSendHistoryOnJoin: boolean;
   historyMessagesCount: number;
+  inviteAutoRotateHours?: number;
+  inviteAutoRevokeOnLeak?: boolean;
 
   // Moderacao Inteligente & Banco Universal de Hash
   aiAnalyzeStickersAndImages: boolean;
   aiAnalyzeAudio: boolean;
+  audioSecurityMode?: 'smart_free' | 'review_only' | 'ai_multimodal' | 'off';
   quarantineUncertainMedia: boolean;
 
   // Blindagem & Moderacao
@@ -136,6 +165,154 @@ export interface GroupConfig {
 
   // Templates de mensagens personalizados do grupo
   templates: GroupTemplates;
+
+  // === MÓDULOS AVANÇADOS DE GRUPOS (100% configuráveis por grupo) ===
+  extraProtections: {
+    antiPayment: boolean;
+    antiCatalog: boolean;
+    antiInteractive: boolean;
+    antiPoll: boolean;
+    antiEvent: boolean;
+    antiChannel: boolean;
+    antiStatus: boolean;
+    antiGiantSticker: boolean;
+    giantStickerMaxBytes: number;
+    antiLottieSticker: boolean;
+    antiViewOnceSticker: boolean;
+    antiRepeatSpam: boolean;
+    repeatMaxCount: number;
+    repeatWindowSeconds: number;
+    antiCall: boolean;
+    antiAdminTheft: boolean;
+    authorizedPromoters: string[];
+    stickerOnlyMode: boolean;
+    extraPenalty: 'delete_warn' | 'strike' | 'mute' | 'kick';
+    muteMinutesOnPenalty: number;
+    audioSecurityMode?: 'smart_free' | 'review_only' | 'ai_multimodal' | 'off';
+  };
+
+  x9: {
+    enabled: boolean;
+    notifyDeleted: boolean;
+    notifyEdited: boolean;
+    notifyPromoted: boolean;
+    notifyDemoted: boolean;
+    notifyPinned: boolean;
+    notifyLinkChanged: boolean;
+    notifyJoinApproval: boolean;
+  };
+
+  greeting: {
+    enabled: boolean;
+    sendAudio: boolean;
+    cooldownMinutes: number;
+    morningMessage: string;
+    afternoonMessage: string;
+    nightMessage: string;
+  };
+
+  autoResponse: {
+    enabled: boolean;
+    useGlobalPresets: boolean;
+    cooldownSeconds: number;
+  };
+
+  autoSticker: {
+    enabled: boolean;
+    deleteOriginal: boolean;
+    packName: string;
+    authorName: string;
+    stickerCommandsEnabled: boolean;
+  };
+
+  autoDownload: {
+    enabled: boolean;
+    platforms: string[];
+  };
+
+  inactivity: {
+    enabled: boolean;
+    daysThreshold: number;
+    minMessages: number;
+    autoKick: boolean;
+  };
+
+  leveling: {
+    enabled: boolean;
+    xpPerMessage: number;
+    xpCooldownSeconds: number;
+    announceLevelUp: boolean;
+    dailyRankingEnabled: boolean;
+    weeklyRankingEnabled: boolean;
+    goldRewardPerLevel: number;
+  };
+
+  economy: {
+    enabled: boolean;
+    currencyName: string;
+    currencyEmoji: string;
+    minBet: number;
+    maxBet: number;
+    dailyReward: number;
+    maxRobbery: number;
+    faucetDailyCap: number;
+    demurrageEnabled: boolean;
+    demurrageRatePct: number;
+    loanInterestPct: number;
+    investYieldMinPct: number;
+    investYieldMaxPct: number;
+    energyEnabled: boolean;
+    maxEnergy: number;
+    modules: {
+      bank: boolean;
+      jobs: boolean;
+      mining: boolean;
+      fishing: boolean;
+      farm: boolean;
+      rpg: boolean;
+      arena: boolean;
+      dungeon: boolean;
+      craft: boolean;
+      market: boolean;
+      duels: boolean;
+      casino: boolean;
+      robbery: boolean;
+      loans: boolean;
+      investments: boolean;
+      vault: boolean;
+      lottery: boolean;
+      rain: boolean;
+      emojiGold: boolean;
+      achievements: boolean;
+    };
+    customShopItems?: ShopCustomItem[];
+  };
+
+  fun: {
+    enabled: boolean;
+    chatGamesEnabled: boolean;
+    html5GamesEnabled: boolean;
+    relationshipEnabled: boolean;
+    metersEnabled: boolean;
+    rafflesEnabled: boolean;
+    footballEnabled: boolean;
+    simiEnabled: boolean;
+    nsfwEnabled: boolean;
+    disabledGameSlugs?: string[];
+  };
+
+  groupRental: {
+    enabled: boolean;
+    priceMonthly: number;
+    graceDays: number;
+    autoRenewPix: boolean;
+  };
+}
+
+export interface TenantOnboardingState {
+  completedAt?: string | null;
+  dismissedAt?: string | null;
+  lastStep?: number;
 }
 
 export interface TenantGlobalSettings {
@@ -148,6 +325,10 @@ export interface TenantGlobalSettings {
   globalAdminGroupJid?: string | null;
   globalBlockInternational: boolean;
   allowedDdis: string[];
+  onboarding?: TenantOnboardingState;
+  disabledModuleIds?: string[];
+  disabledAutoResponsePresets?: string[];
+  editedAutoResponsePresets?: Record<string, { triggers?: string[]; replies?: string[]; replyType?: string }>;
 }
 
 export interface Tenant {
@@ -203,6 +384,10 @@ export interface AuthPayload {
   tenantId: string | null;
   username: string;
   email: string;
+  jti?: string;
+  tokenVersion?: number;
+  scope?: string;
+  oauthClientId?: string;
 }
 
 export interface AuditLogInput {
@@ -219,4 +404,197 @@ export interface AuditLogInput {
   title: string;
   actionTaken?: string | null;
   details?: Record<string, any>;
+}
+
+export type AdvisorTone =
+  | 'animador'
+  | 'criativo'
+  | 'serio'
+  | 'brincalhao'
+  | 'acolhedor'
+  | 'vendas'
+  | 'educativo';
+
+export interface AiConfigRecommendation {
+  targetType: 'group' | 'community';
+  targetId: string;
+  targetName: string;
+  tone: AdvisorTone;
+  toneLabel: string;
+  generationMode: 'ai_gemini' | 'heuristic_fallback';
+  detectedCategory: string;
+  analysisSummary: string;
+  highlights: string[];
+  configPatch: {
+    botEnabled: boolean;
+    commandsEnabled: boolean;
+    deleteCommandMessages: boolean;
+    aiEnabled: boolean;
+    aiTriggerMode: 'mention_or_reply' | 'active_debate' | 'keywords';
+    aiKeywords: string[];
+    aiCooldownSeconds: number;
+    aiCustomGroupPersona: string;
+    welcomeBannerEnabled: boolean;
+    presentationEnabled: boolean;
+    presentationMinutes: number;
+    presentationActionOnExpire: 'kick' | 'warn_only' | 'notify_admins';
+    pvWarningEnabled: boolean;
+    pvWarningMinutesBefore: number;
+    midwayReminderEnabled: boolean;
+    exemptVeteransFromCommunity: boolean;
+    requireIntroFields: boolean;
+    welcomeRequiredFields: string[];
+    introCriteriaPrompt: string;
+    autoApproveJoinRequests: boolean;
+    autoSendHistoryOnJoin: boolean;
+    antiLinkMode: 'off' | 'whatsapp_groups_only' | 'whitelist_only' | 'block_all';
+    antiLinkPenalty: 'delete_warn' | 'strike' | 'kick';
+    antiFloodEnabled: boolean;
+    antiFloodMaxMessages: number;
+    antiFloodWindowSeconds: number;
+    antiToxicEnabled: boolean;
+    strikesEnabled: boolean;
+    maxStrikesBeforeKick: number;
+    antiRaidEnabled: boolean;
+    enforceGlobalBlacklist: boolean;
+    nightModeEnabled: boolean;
+    nightCloseTime: string;
+    nightOpenTime: string;
+    nightTimezone: string;
+    x9: { enabled: boolean };
+    greeting: {
+      enabled: boolean;
+      cooldownMinutes: number;
+      morningMessage: string;
+      afternoonMessage: string;
+      nightMessage: string;
+    };
+    autoSticker: { enabled: boolean };
+    leveling: { enabled: boolean };
+    economy: { enabled: boolean };
+    fun: { enabled: boolean };
+    templates: GroupTemplates;
+  };
+  communitySummarySuggestion?: string | null;
+  analyzedSignals: {
+    participantsCount: number;
+    linkedGroupsCount: number;
+    recentMessagesCount: number;
+    hasDescription: boolean;
+    isAnnouncementGroup?: boolean;
+  };
+  currentDiffs?: ConfigDiffItem[];
+}
+
+export interface ConfigDiffItem {
+  field: string;
+  label: string;
+  beforeValue: string;
+  afterValue: string;
+}
+
+export interface ConfigSnapshotSummary {
+  id: string;
+  tenantId: string;
+  targetType: 'group' | 'community';
+  targetId: string;
+  targetName: string;
+  actorName: string;
+  reason: string;
+  toneLabel: string | null;
+  affectedCount: number;
+  appliedKeys: string[];
+  rolledBackAt: string | null;
+  rolledBackBy: string | null;
+  createdAt: string;
+}
+
+export interface InstanceQueueTelemetry {
+  pendingCount: number;
+  processedCount: number;
+  failedCount: number;
+  minDelayMs: number;
+  maxDelayMs: number;
+  lastDelayMs: number | null;
+  lastSentAt: string | null;
+  lastError: string | null;
+}
+
+export interface UpcomingGroupEvent {
+  id: string;
+  eventType: 'night_close' | 'night_open' | 'presentation_expire' | 'scheduled_message';
+  groupJid: string;
+  groupName: string;
+  title: string;
+  subtitle: string;
+  timezone: string;
+  scheduledForIso: string;
+  minutesUntil: number;
+  severity: 'info' | 'warn' | 'action';
+}
+
+export interface AiUsageBreakdown {
+  periodDays: number;
+  totalCalls: number;
+  totalEstimatedTokens: number;
+  totalEstimatedCostUsd: number;
+  callsSavedTotal?: number;
+  tokensSavedTotal?: number;
+  byFeature: Array<{ feature: string; calls: number; estimatedTokens: number; estimatedCostUsd: number }>;
+  byModel: Array<{ model: string; calls: number; estimatedTokens: number; estimatedCostUsd: number }>;
+  dailySeries: Array<{ date: string; calls: number; estimatedTokens: number }>;
+}
+
+export type AiProviderId =
+  | 'gemini'
+  | 'groq'
+  | 'openrouter'
+  | 'mistral'
+  | 'openai'
+  | 'anthropic'
+  | 'deepseek'
+  | 'custom';
+
+export type AiTier = 'free' | 'paid';
+export type AiModality = 'text' | 'vision' | 'audio' | 'json' | 'tools';
+export type AiModalityScope = 'all' | 'text' | 'vision' | 'audio' | 'json';
+
+export interface AiCatalogModel {
+  provider: AiProviderId;
+  modelId: string;
+  label: string;
+  tier: AiTier;
+  modalities: AiModality[];
+  contextWindow?: number;
+  notes?: string;
+}
+
+export interface AiProviderInfo {
+  id: AiProviderId;
+  name: string;
+  description: string;
+  supportsDiscovery: boolean;
+  defaultBaseUrl: string | null;
+  hasFreeTier: boolean;
+  docsHint: string;
+}
+
+export interface TenantAiRoute {
+  id: string;
+  tenantId: string;
+  priorityOrder: number;
+  provider: AiProviderId;
+  credentialId: string | null;
+  credentialLabel?: string | null;
+  modelId: string;
+  tier: AiTier;
+  modalityScope: AiModalityScope;
+  customBaseUrl: string | null;
+  label: string | null;
+  isEnabled: boolean;
+  cooldownUntil: string | null;
+  lastError: string | null;
+  lastLatencyMs: number | null;
+  totalRequests: number;
+  totalFailures: number;
 }

@@ -23,7 +23,7 @@ export interface GroupRecord {
 
 export function mergeGroupConfig(raw: any): GroupConfig {
   const base = createDefaultGroupConfig();
-  if (!raw || typeof raw!== 'object') return base;
+  if (!raw || typeof raw !== 'object') return base;
   return {
     ...base,
     ...raw,
@@ -31,6 +31,62 @@ export function mergeGroupConfig(raw: any): GroupConfig {
       ...DEFAULT_TEMPLATES,
       ...(raw.templates || {}),
     },
+    extraProtections: {
+      ...base.extraProtections,
+      ...(raw.extraProtections || {}),
+    },
+    x9: {
+      ...base.x9,
+      ...(raw.x9 || {}),
+    },
+    greeting: {
+      ...base.greeting,
+      ...(raw.greeting || {}),
+    },
+    autoResponse: {
+      ...base.autoResponse,
+      ...(raw.autoResponse || {}),
+    },
+    autoSticker: {
+      ...base.autoSticker,
+      ...(raw.autoSticker || {}),
+    },
+    autoDownload: {
+      ...base.autoDownload,
+      ...(raw.autoDownload || {}),
+    },
+    inactivity: {
+      ...base.inactivity,
+      ...(raw.inactivity || {}),
+    },
+    leveling: {
+      ...base.leveling,
+      ...(raw.leveling || {}),
+    },
+    economy: {
+      ...base.economy,
+      ...(raw.economy || {}),
+      modules: {
+        ...base.economy.modules,
+        ...(raw.economy?.modules || {}),
+      },
+      customShopItems: Array.isArray(raw.economy?.customShopItems)
+        ? raw.economy.customShopItems
+        : base.economy.customShopItems,
+    },
+    fun: {
+      ...base.fun,
+      ...(raw.fun || {}),
+      disabledGameSlugs: Array.isArray(raw.fun?.disabledGameSlugs) ? raw.fun.disabledGameSlugs : [],
+    },
+    groupRental: {
+      ...base.groupRental,
+      ...(raw.groupRental || {}),
+    },
+    disabledCommandKeys: Array.isArray(raw.disabledCommandKeys) ? raw.disabledCommandKeys : [],
+    disabledModules: Array.isArray(raw.disabledModules) ? raw.disabledModules : [],
+    commandOverrides:
+      raw.commandOverrides && typeof raw.commandOverrides === 'object' ? raw.commandOverrides : {},
   };
 }
 
@@ -211,8 +267,95 @@ export interface BulkRevokeResultItem {
   error?: string;
 }
 
+export async function persistGroupInviteLink(params: {
+  tenantId?: string | null;
+  groupJid: string;
+  inviteCode: string | null;
+  inviteUrl: string | null;
+  reason?: string;
+  autoRotateHours?: number;
+}): Promise<void> {
+  const hours = Math.max(0, Number(params.autoRotateHours || 0));
+  const nextRotateAt = hours > 0 ? new Date(Date.now() + hours * 3600_000) : null;
+  const where = params.tenantId ? 'tenant_id = ? AND group_jid = ?' : 'group_jid = ?';
+  const args: any[] = [
+    params.inviteCode,
+    params.inviteUrl,
+    nextRotateAt,
+    params.reason ? params.reason.slice(0, 250) : null,
+  ];
+  if (params.tenantId) args.push(params.tenantId);
+  args.push(params.groupJid);
+
+  await exec(
+    `UPDATE whatsapp_groups
+     SET invite_code = COALESCE(?, invite_code),
+         invite_url = COALESCE(?, invite_url),
+         invite_rotated_at = NOW(),
+         invite_next_rotate_at = COALESCE(?, invite_next_rotate_at),
+         invite_last_reason = COALESCE(?, invite_last_reason)
+     WHERE ${where}`,
+    args
+  ).catch(() => {});
+}
+
+export async function rotateGroupInviteLink(params: {
+  tenantId: string;
+  instanceId: string;
+  sock: any;
+  groupJid: string;
+  groupName?: string;
+  globalAdminGroupJid?: string | null;
+  autoRotateHours?: number;
+  reason: string;
+  notifyStaff?: boolean;
+}): Promise<{ ok: boolean; inviteCode: string | null; inviteUrl: string | null; error?: string }> {
+  if (!params.sock || typeof params.sock.groupRevokeInvite !== 'function') {
+    return { ok: false, inviteCode: null, inviteUrl: null, error: 'Sessão indisponível para revogar link.' };
+  }
+  try {
+    const code = await params.sock.groupRevokeInvite(params.groupJid);
+    const cleanCode = code ? String(code) : null;
+    const inviteUrl = cleanCode ? `https://chat.whatsapp.com/${cleanCode}` : null;
+    const group = await getGroupRecord(params.tenantId, params.groupJid).catch(() => null);
+    const hours =
+      params.autoRotateHours !== undefined
+        ? params.autoRotateHours
+        : Number(group?.config.inviteAutoRotateHours || 0);
+
+    await persistGroupInviteLink({
+      tenantId: params.tenantId,
+      groupJid: params.groupJid,
+      inviteCode: cleanCode,
+      inviteUrl,
+      reason: params.reason,
+      autoRotateHours: hours,
+    });
+
+    if (params.notifyStaff && group) {
+      await notifyCommunityStaff({
+        tenantId: params.tenantId,
+        instanceId: params.instanceId,
+        sock: params.sock,
+        group,
+        globalAdminGroupJid: params.globalAdminGroupJid || null,
+        text: `[LINK-RESET 0-TOKEN] *Link do grupo redefinido automaticamente*\nGrupo: *${params.groupName || group.name}*\nMotivo: ${params.reason}\nNovo link: ${inviteUrl || '(atualizado)'}`,
+      });
+    }
+
+    return { ok: true, inviteCode: cleanCode, inviteUrl };
+  } catch (err: any) {
+    return {
+      ok: false,
+      inviteCode: null,
+      inviteUrl: null,
+      error: err?.message || 'Erro ao revogar link do grupo.',
+    };
+  }
+}
+
 /**
- * Revoga e regenera em lote os links de convite dos grupos/comunidades informados.
+ * Revoga e regenera em lote os links de convite dos grupos/comunidades informados com jitter anti-ban e persistencia 0-token.
  */
 export async function revokeInviteLinksBatch(params: {
   targets: BulkRevokeTarget[];
@@ -221,9 +364,16 @@ export async function revokeInviteLinksBatch(params: {
     preferredInstanceId?: string | null
   ) => { instanceId: string; sock: any } | null;
   delayMs?: number;
+  tenantId?: string;
+  reason?: string;
 }): Promise<BulkRevokeResultItem[]> {
   const results: BulkRevokeResultItem[] = [];
-  const delayMs = params.delayMs ?? 150;
+  const baseDelay =
+    params.delayMs !== undefined
+      ? params.delayMs
+      : process.env.NODE_ENV === 'test'
+      ? 0
+      : 1800;
 
   for (let i = 0; i < params.targets.length; i++) {
     const t = params.targets[i];
@@ -254,12 +404,21 @@ export async function revokeInviteLinksBatch(params: {
 
     try {
       const code = await conn.sock.groupRevokeInvite(t.groupJid);
+      const cleanCode = code ? String(code) : null;
+      const inviteUrl = cleanCode ? `https://chat.whatsapp.com/${cleanCode}` : undefined;
+      await persistGroupInviteLink({
+        tenantId: params.tenantId,
+        groupJid: t.groupJid,
+        inviteCode: cleanCode,
+        inviteUrl: inviteUrl || null,
+        reason: params.reason || 'Redefinição manual / em lote (0 tokens)',
+      });
       results.push({
         groupId,
         groupJid: t.groupJid,
         name: t.name,
         ok: true,
-        inviteUrl: code ? `https://chat.whatsapp.com/${code}` : undefined,
+        inviteUrl,
       });
     } catch (err: any) {
       results.push({
@@ -271,8 +430,12 @@ export async function revokeInviteLinksBatch(params: {
       });
     }
 
-    if (delayMs > 0 && i < params.targets.length - 1) {
-      await new Promise((r) => setTimeout(r, delayMs));
+    if (baseDelay > 0 && i < params.targets.length - 1) {
+      const waitMs =
+        params.delayMs !== undefined || process.env.NODE_ENV === 'test'
+          ? baseDelay
+          : baseDelay + Math.floor(Math.random() * 1400);
+      await new Promise((r) => setTimeout(r, waitMs));
     }
   }
 

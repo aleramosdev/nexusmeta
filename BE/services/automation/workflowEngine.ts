@@ -5,8 +5,6 @@ import { logService } from '../audit/logService.js';
 import { realtimeHub } from '../audit/realtimeHub.js';
 import { isSafePublicHttpUrl, isSafeRegexPattern } from '../security/urlSafety.js';
 import { universalHashService } from '../security/universalHashService.js';
-import { blacklistService } from '../whatsapp/blacklistService.js';
-import { getGroupRecord } from '../whatsapp/groupHelper.js';
 import { moderationEngine } from '../whatsapp/moderationEngine.js';
 import { sendQueue } from '../whatsapp/sendQueue.js';
 import { sessionManager } from '../whatsapp/sessionManager.js';
@@ -57,7 +55,6 @@ export const WORKFLOW_NODE_CATALOG = [
   { type: 'transform.template', category: 'logic', label: 'Montar Variável / Texto', defaultConfig: { varName: 'customText', template: 'Olá {{senderName}}, bem-vindo ao {{groupName}}!' } },
   // WHATSAPP
   { type: 'wa.send_text', category: 'whatsapp', label: 'Enviar Mensagem Humanizada', defaultConfig: { target: 'group', customJid: '', message: 'Olá {{senderName}}!' } },
-  { type: 'wa.send_history', category: 'whatsapp', label: 'Enviar Histórico Recente do Grupo', defaultConfig: { target: 'sender_pv', count: 12 } },
   { type: 'wa.approve_join', category: 'whatsapp', label: 'Aprovar Entrada Pendente', defaultConfig: {} },
   { type: 'wa.kick_member', category: 'whatsapp', label: 'Expulsar Participante', defaultConfig: { reason: 'Removido por automação n8n' } },
   { type: 'wa.lock_group', category: 'whatsapp', label: 'Fechar Grupo (Somente Admins)', defaultConfig: {} },
@@ -74,46 +71,42 @@ export const WORKFLOW_NODE_CATALOG = [
 ];
 
 export const WORKFLOW_TEMPLATES = [
-  // === 1. ONBOARDING & HISTÓRICO ===
+  // === 1. ONBOARDING & BOAS-VINDAS NO GRUPO ===
   {
     id: 'tpl-welcome-history',
-    category: 'Onboarding & Histórico',
+    category: 'Onboarding & Boas-Vindas',
     difficulty: 'Iniciante',
-    name: '1. Boas-Vindas + Histórico Automático na Entrada',
-    description: 'Quando um membro entra ou é aprovado, aguarda 2s simulando humano, envia as últimas 15 mensagens no privado e dá boas-vindas no grupo.',
+    name: '1. Boas-Vindas Humanizadas no Grupo',
+    description: 'Quando um membro entra ou é aprovado, aguarda 2s simulando humano e dá boas-vindas com regras diretamente no grupo (sem spammar PV).',
     howToUse: 'Importe, ajuste o texto do nó "Saudar no Grupo" se quiser e clique em Ativar Fluxo no topo.',
     triggerType: 'trigger.member_join',
     nodes: [
       { id: 'n1', type: 'trigger.member_join', category: 'trigger', label: 'Membro Entrou', x: 60, y: 120, config: {} },
       { id: 'n2', type: 'delay.wait', category: 'logic', label: 'Pausa Humana 2s', x: 320, y: 120, config: { seconds: 2 } },
-      { id: 'n3', type: 'wa.send_history', category: 'whatsapp', label: 'Enviar Histórico PV', x: 580, y: 60, config: { target: 'sender_pv', count: 15 } },
-      { id: 'n4', type: 'wa.send_text', category: 'whatsapp', label: 'Saudar no Grupo', x: 580, y: 210, config: { target: 'group', message: 'Seja bem-vindo(a), {{senderName}}! Enviei no seu privado as últimas conversas para você já entrar por dentro do assunto.' } },
+      { id: 'n4', type: 'wa.send_text', category: 'whatsapp', label: 'Saudar no Grupo', x: 580, y: 120, config: { target: 'group', message: 'Seja bem-vindo(a), {{senderName}}! Leia as regras fixadas e faça sua apresentação aqui no grupo.' } },
     ],
     edges: [
       { id: 'e1', source: 'n1', target: 'n2', sourceHandle: 'output' },
-      { id: 'e2', source: 'n2', target: 'n3', sourceHandle: 'output' },
       { id: 'e3', source: 'n2', target: 'n4', sourceHandle: 'output' },
     ],
   },
   {
     id: 'tpl-auto-approve-br-only',
-    category: 'Onboarding & Histórico',
+    category: 'Onboarding & Boas-Vindas',
     difficulty: 'Iniciante',
     name: '2. Aprovar Solicitação de Entrada Apenas DDI Brasil (+55)',
-    description: 'Quando alguém pede para entrar num grupo fechado, aprova automaticamente números brasileiros (+55) e envia histórico. Estrangeiros vão para revisão.',
+    description: 'Quando alguém pede para entrar num grupo fechado, aprova automaticamente números brasileiros (+55). Estrangeiros vão para revisão.',
     howToUse: 'Ative o bloqueio de entrada manual no WhatsApp do grupo e ligue este fluxo.',
     triggerType: 'trigger.join_request',
     nodes: [
       { id: 'n1', type: 'trigger.join_request', category: 'trigger', label: 'Pedido de Entrada', x: 50, y: 140, config: {} },
       { id: 'n2', type: 'condition.if', category: 'logic', label: 'Telefone começa com 55?', x: 300, y: 140, config: { field: 'senderPhone', operator: 'regex', value: '^55' } },
       { id: 'n3', type: 'wa.approve_join', category: 'whatsapp', label: 'Aprovar Entrada', x: 570, y: 60, config: {} },
-      { id: 'n4', type: 'wa.send_history', category: 'whatsapp', label: 'Enviar 12 Msgs PV', x: 830, y: 60, config: { target: 'sender_pv', count: 12 } },
       { id: 'n5', type: 'security.create_review', category: 'security', label: 'Enviar Estrangeiro p/ Staff', x: 570, y: 230, config: { reason: 'Solicitação de número internacional para verificação manual.' } },
     ],
     edges: [
       { id: 'e1', source: 'n1', target: 'n2', sourceHandle: 'output' },
       { id: 'e2', source: 'n2', target: 'n3', sourceHandle: 'true' },
-      { id: 'e3', source: 'n3', target: 'n4', sourceHandle: 'output' },
       { id: 'e4', source: 'n2', target: 'n5', sourceHandle: 'false' },
     ],
   },
@@ -165,12 +158,10 @@ export const WORKFLOW_TEMPLATES = [
       { id: 'n1', type: 'trigger.join_request', category: 'trigger', label: 'Solicitou Entrada', x: 60, y: 130, config: {} },
       { id: 'n2', type: 'delay.wait', category: 'logic', label: 'Pausa Natural 5s', x: 310, y: 130, config: { seconds: 5 } },
       { id: 'n3', type: 'wa.approve_join', category: 'whatsapp', label: 'Aceitar no Grupo', x: 560, y: 130, config: {} },
-      { id: 'n4', type: 'wa.send_history', category: 'whatsapp', label: 'Enviar Resumo Histórico', x: 810, y: 130, config: { target: 'sender_pv', count: 10 } },
     ],
     edges: [
       { id: 'e1', source: 'n1', target: 'n2', sourceHandle: 'output' },
       { id: 'e2', source: 'n2', target: 'n3', sourceHandle: 'output' },
-      { id: 'e3', source: 'n3', target: 'n4', sourceHandle: 'output' },
     ],
   },
 
@@ -418,23 +409,21 @@ export const WORKFLOW_TEMPLATES = [
     ],
   },
   {
-    id: 'tpl-history-on-demand-keyword',
+    id: 'tpl-rules-reminder-keyword',
     category: 'Grupos & Comunidades',
     difficulty: 'Iniciante',
-    name: '18. Reenviar Histórico do Grupo por Palavra-Chave',
-    description: 'Se alguém digitar "perdi a conversa" ou "resumo", envia as últimas 20 mensagens armazenadas diretamente no privado da pessoa.',
-    howToUse: 'Basta ativar para economizar seu tempo explicando o que já foi falado no grupo.',
+    name: '18. Enviar Regras do Grupo por Palavra-Chave',
+    description: 'Se alguém perguntar sobre regras no chat, publica orientações objetivas diretamente no próprio grupo (0 tokens de IA).',
+    howToUse: 'Ative para responder dúvidas repetitivas sem gastar tokens e usando apenas o grupo.',
     triggerType: 'trigger.whatsapp_message',
     nodes: [
       { id: 'n1', type: 'trigger.whatsapp_message', category: 'trigger', label: 'Mensagem Grupo', x: 60, y: 140, config: {} },
-      { id: 'n2', type: 'condition.if', category: 'logic', label: 'Pediu Resumo/Histórico?', x: 310, y: 140, config: { field: 'text', operator: 'regex', value: '(perdi a conversa|manda o historico|me atualiza|resumo do grupo)' } },
-      { id: 'n3', type: 'wa.send_history', category: 'whatsapp', label: 'Enviar 20 Msgs no PV', x: 590, y: 80, config: { target: 'sender_pv', count: 20 } },
-      { id: 'n4', type: 'wa.send_text', category: 'whatsapp', label: 'Avisar no Grupo', x: 850, y: 80, config: { target: 'group', message: '{{senderName}}, enviei as últimas mensagens no seu privado!' } },
+      { id: 'n2', type: 'condition.if', category: 'logic', label: 'Perguntou Regras?', x: 310, y: 140, config: { field: 'text', operator: 'regex', value: '(quais as regras|onde estao as regras|como me apresento)' } },
+      { id: 'n4', type: 'wa.send_text', category: 'whatsapp', label: 'Responder no Grupo', x: 610, y: 140, config: { target: 'group', message: '{{senderName}}, confira as regras na descrição do grupo ou digite !regras aqui no chat!' } },
     ],
     edges: [
       { id: 'e1', source: 'n1', target: 'n2', sourceHandle: 'output' },
-      { id: 'e2', source: 'n2', target: 'n3', sourceHandle: 'true' },
-      { id: 'e3', source: 'n3', target: 'n4', sourceHandle: 'output' },
+      { id: 'e2', source: 'n2', target: 'n4', sourceHandle: 'true' },
     ],
   },
   {
@@ -596,11 +585,23 @@ function interpolateTemplate(tpl: string, ctx: Record<string, any>): string {
 
 class WorkflowEngine {
   private readonly runningCronSet = new Set<string>();
+  private cronTimer: NodeJS.Timeout | null = null;
 
   public startCronWatchdog(): void {
-    setInterval(() => {
+    if (this.cronTimer) return;
+    this.cronTimer = setInterval(() => {
       this.tickScheduleTriggers().catch(() => {});
     }, 60_000);
+    if (typeof this.cronTimer.unref === 'function') {
+      this.cronTimer.unref();
+    }
+  }
+
+  public stopCronWatchdog(): void {
+    if (this.cronTimer) {
+      clearInterval(this.cronTimer);
+      this.cronTimer = null;
+    }
   }
 
   private async tickScheduleTriggers(): Promise<void> {
@@ -749,18 +750,8 @@ class WorkflowEngine {
               }
               output = { targetJid: jid, preview: msgText.slice(0, 150), dryRun: Boolean(options?.isDryRun) };
             } else if (node.type === 'wa.send_history') {
-              const count = Math.min(30, Math.max(1, Number(node.config?.count || 12)));
-              if (!options?.isDryRun && ctx.groupJid && (ctx.senderJid || ctx.groupJid)) {
-                await sessionManager.sendRecentGroupHistoryToMember({
-                  tenantId,
-                  instanceId: ctx.instanceId,
-                  groupJid: ctx.groupJid,
-                  targetJid: node.config?.target === 'group' ? ctx.groupJid : ctx.senderJid,
-                  memberName: ctx.senderName || 'Membro',
-                  limit: count,
-                });
-              }
-              output = { sentCount: count, dryRun: Boolean(options?.isDryRun) };
+              // No-op seguro para fluxos antigos importados: envio no PV descontinuado em favor do Historico Nativo em grupo.
+              output = { sentCount: 0, deprecated: true, dryRun: Boolean(options?.isDryRun) };
             } else if (node.type === 'wa.approve_join') {
               if (!options?.isDryRun && ctx.groupJid && ctx.senderJid) {
                 const resolved = sessionManager.resolveSocketForGroup(tenantId, ctx.groupJid, ctx.instanceId);
@@ -789,9 +780,15 @@ class WorkflowEngine {
             } else if (node.type === 'ai.ask') {
               const sys = interpolateTemplate(String(node.config?.systemPrompt || ''), ctx);
               const pr = interpolateTemplate(String(node.config?.promptTemplate || '{{text}}'), ctx);
+              const cacheTtlSeconds = Number(node.config?.cacheTtlSeconds || 0) || undefined;
               const answer = options?.isDryRun
                 ? `[Simulação IA]: Resposta gerada para "${pr.slice(0, 60)}"`
-                : await fridayEngine.runCustomPrompt({ tenantId, prompt: pr, systemInstruction: sys });
+                : await fridayEngine.runCustomPrompt({
+                    tenantId,
+                    prompt: pr,
+                    systemInstruction: sys,
+                    cacheTtlSeconds,
+                  });
               ctx.aiReply = answer;
               ctx.vars.aiReply = answer;
               output = { aiReply: answer.slice(0, 220) };

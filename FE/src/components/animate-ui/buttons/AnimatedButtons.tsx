@@ -14,6 +14,7 @@ interface RippleButtonProps {
   onClick?: (e?: any) => void;
   disabled?: boolean;
   type?: 'button' | 'submit' | 'reset';
+  form?: string;
   title?: string;
 }
 
@@ -25,6 +26,7 @@ export function RippleButton({
   onClick,
   disabled,
   type = 'button',
+  form,
   title,
 }: RippleButtonProps) {
   const heroVariant =
@@ -41,6 +43,7 @@ export function RippleButton({
   return (
     <Button
       type={type}
+      form={form}
       size={size}
       variant={heroVariant}
       isDisabled={disabled}

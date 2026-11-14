@@ -125,23 +125,23 @@ export function AnimatedTabs<T extends string>({
       onSelectionChange={(key) => onChange(String(key) as T)}
       className={cn('w-fit max-w-full min-w-0', className)}
     >
-      <Tabs.ListContainer className="w-full max-w-full overflow-x-auto pb-0.5">
+      <Tabs.ListContainer className="w-full max-w-full bg-transparent rounded-none p-0 overflow-x-auto">
         <Tabs.List
           aria-label="Navegação por abas"
           className={cn(
             'bg-[var(--surface-secondary)] border border-[var(--border)] p-1 rounded-xl gap-1',
-            wrap ? 'flex flex-wrap !w-full !min-w-0' : 'inline-flex w-max min-w-full flex-nowrap'
+            wrap ? 'flex flex-wrap w-full min-w-0' : 'inline-flex w-max min-w-full flex-nowrap'
           )}
         >
           {tabs.map((tab) => (
             <Tabs.Tab
               key={tab.id}
               id={tab.id}
-              className="!w-auto shrink-0 whitespace-nowrap text-xs font-medium px-3 py-1.5 rounded-lg flex items-center gap-1.5 cursor-pointer"
+              className="w-auto shrink-0 whitespace-nowrap text-xs font-medium px-3 py-1.5 rounded-lg inline-flex items-center justify-center gap-1.5 text-[var(--muted)] data-[selected=true]:text-[var(--foreground)] data-[hovered=true]:text-[var(--foreground)] cursor-pointer"
             >
               {tab.icon && <AnimatedIconsax name={tab.icon} size={14} />}
               <span>{tab.label}</span>
-              <Tabs.Indicator />
+              <Tabs.Indicator className="rounded-lg bg-[var(--surface)] border border-[var(--border)] shadow-sm" />
             </Tabs.Tab>
           ))}
         </Tabs.List>
@@ -154,25 +154,36 @@ export function AnimatedSwitch({
   checked,
   onCheckedChange,
   label,
+  description,
 }: {
   checked: boolean;
   onCheckedChange: (next: boolean) => void;
   label?: string;
+  description?: string;
 }) {
   return (
     <Switch
       isSelected={checked}
       onChange={onCheckedChange}
       size="sm"
-      className="w-full max-w-full min-w-0 cursor-pointer select-none"
+      className="w-fit max-w-full min-w-0 cursor-pointer select-none"
     >
-      <Switch.Content className="flex items-start gap-2.5 w-full min-w-0">
+      <Switch.Content className="inline-flex items-start gap-2.5 max-w-full min-w-0">
         <Switch.Control className="shrink-0 mt-0.5">
           <Switch.Thumb />
         </Switch.Control>
-        {label && (
-          <span className="text-xs font-medium text-[var(--foreground)] leading-snug min-w-0 break-words">
-            {label}
+        {(label || description) && (
+          <span className="flex flex-col gap-0.5 min-w-0">
+            {label && (
+              <span className="text-xs font-medium text-[var(--foreground)] leading-snug min-w-0 break-words">
+                {label}
+              </span>
+            )}
+            {description && (
+              <span className="text-[11px] text-[var(--muted)] leading-snug min-w-0 break-words">
+                {description}
+              </span>
+            )}
           </span>
         )}
       </Switch.Content>
@@ -217,26 +228,37 @@ export function AnimatedAccordion({
 }
 
 const SHEET_SIZE_CLASSES = {
-  md: '!max-w-lg',
-  lg: '!max-w-2xl',
-  xl: '!max-w-4xl',
-  '2xl': '!max-w-5xl',
+  md: 'max-w-lg',
+  lg: 'max-w-2xl',
+  xl: 'max-w-4xl',
+  '2xl': 'max-w-5xl',
+  '3xl': 'max-w-6xl',
 } as const;
 
 export function AnimatedSheet({
   open,
   onClose,
+  onBeforeClose,
   title,
   subtitle,
+  icon,
+  badge,
+  headerExtra,
   size = 'lg',
+  noBodyPadding = false,
   footer,
   children,
 }: {
   open: boolean;
   onClose: () => void;
+  onBeforeClose?: () => boolean;
   title: string;
   subtitle?: string;
-  size?: 'md' | 'lg' | 'xl' | '2xl';
+  icon?: IconsaxName;
+  badge?: React.ReactNode;
+  headerExtra?: React.ReactNode;
+  size?: 'md' | 'lg' | 'xl' | '2xl' | '3xl';
+  noBodyPadding?: boolean;
   footer?: React.ReactNode;
   children: React.ReactNode;
 }) {
@@ -245,37 +267,66 @@ export function AnimatedSheet({
     <Modal
       isOpen={open}
       onOpenChange={(next) => {
-        if (!next) onClose();
+        if (!next) {
+          if (onBeforeClose && !onBeforeClose()) return;
+          onClose();
+        }
       }}
     >
-      <Modal.Backdrop className="bg-black/65 backdrop-blur-sm">
+      <Modal.Backdrop variant="blur" className="bg-black/70 backdrop-blur-sm">
         <Modal.Container
           placement="center"
           scroll="inside"
-          className={cn('!w-full p-2.5 sm:p-6 mx-auto', maxWidthClass)}
+          className="w-full max-w-full p-2 sm:p-6 mx-auto"
         >
           <Modal.Dialog
             className={cn(
-              'w-full max-h-[90vh] flex flex-col overflow-hidden bg-[var(--overlay)] border border-[var(--border)] text-[var(--overlay-foreground)] rounded-2xl shadow-2xl p-4 sm:p-6',
+              'w-full max-h-[92dvh] flex flex-col overflow-hidden bg-[var(--overlay)] border border-[var(--border)] text-[var(--overlay-foreground)] rounded-2xl shadow-2xl p-0',
+              noBodyPadding && 'h-[min(860px,90dvh)]',
               maxWidthClass
             )}
           >
-            <Modal.CloseTrigger />
-            <Modal.Header className="shrink-0 border-b border-[var(--separator)] pb-3.5 pr-10 min-w-0">
-              <div className="min-w-0">
-                <Modal.Heading className="text-base font-bold text-[var(--foreground)] break-words">
-                  {title}
-                </Modal.Heading>
-                {subtitle && (
-                  <div className="text-xs text-[var(--muted)] mt-0.5 break-all font-mono">{subtitle}</div>
-                )}
+            <Modal.CloseTrigger
+              aria-label="Fechar janela"
+              className="z-20 end-3.5 top-3.5 w-8 h-8 rounded-lg bg-[var(--surface-secondary)] border border-[var(--border)] text-[var(--muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-tertiary)]"
+            />
+            <Modal.Header className="shrink-0 bg-[var(--surface)] border-b border-[var(--separator)] px-5 sm:px-6 pt-4 pb-3.5 pr-14 min-w-0 flex flex-col gap-3">
+              <div className="flex flex-wrap items-start justify-between gap-3 min-w-0">
+                <div className="flex items-start gap-3 min-w-0">
+                  {icon && (
+                    <div className="w-9 h-9 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)] flex items-center justify-center text-[var(--accent)] shrink-0 mt-0.5">
+                      <AnimatedIconsax name={icon} size={18} variant="Bulk" />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <Modal.Heading className="text-sm sm:text-base font-bold text-[var(--foreground)] break-words leading-snug">
+                        {title}
+                      </Modal.Heading>
+                      {badge}
+                    </div>
+                    {subtitle && (
+                      <div className="text-[11px] text-[var(--muted)] mt-0.5 break-all font-mono">
+                        {subtitle}
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
+              {headerExtra && <div className="w-full min-w-0">{headerExtra}</div>}
             </Modal.Header>
-            <Modal.Body className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden pt-4 pb-2 px-0.5 space-y-4 !m-0">
+            <Modal.Body
+              className={cn(
+                'flex-1 min-h-0 m-0',
+                noBodyPadding
+                  ? 'p-0 overflow-hidden flex flex-col'
+                  : 'overflow-y-auto overflow-x-hidden px-5 sm:px-6 py-5 space-y-4'
+              )}
+            >
               {children}
             </Modal.Body>
             {footer && (
-              <Modal.Footer className="shrink-0 border-t border-[var(--separator)] pt-3.5 mt-2 flex flex-wrap items-center justify-end gap-2">
+              <Modal.Footer className="shrink-0 bg-[var(--surface)] border-t border-[var(--separator)] px-5 sm:px-6 py-3.5 mt-0 flex flex-wrap items-center justify-between gap-2.5">
                 {footer}
               </Modal.Footer>
             )}
@@ -290,13 +341,22 @@ export function AnimatedDialog({
   open,
   onClose,
   title,
+  subtitle,
+  icon,
+  footer,
+  size = 'md',
   children,
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
+  subtitle?: string;
+  icon?: IconsaxName;
+  footer?: React.ReactNode;
+  size?: 'sm' | 'md' | 'lg';
   children: React.ReactNode;
 }) {
+  const widthClass = size === 'lg' ? 'max-w-2xl' : size === 'sm' ? 'max-w-md' : 'max-w-lg';
   return (
     <Modal
       isOpen={open}
@@ -304,18 +364,39 @@ export function AnimatedDialog({
         if (!next) onClose();
       }}
     >
-      <Modal.Backdrop className="bg-black/65 backdrop-blur-sm">
-        <Modal.Container placement="center" scroll="inside" className="!w-full !max-w-lg p-3 sm:p-6 mx-auto">
-          <Modal.Dialog className="w-full !max-w-lg max-h-[88vh] flex flex-col overflow-hidden bg-[var(--overlay)] border border-[var(--border)] text-[var(--overlay-foreground)] rounded-2xl shadow-2xl p-4 sm:p-6">
-            <Modal.CloseTrigger />
-            <Modal.Header className="shrink-0 border-b border-[var(--separator)] pb-3 pr-10 min-w-0">
-              <Modal.Heading className="text-base font-bold text-[var(--foreground)] break-words">
-                {title}
-              </Modal.Heading>
+      <Modal.Backdrop variant="blur" className="bg-black/70 backdrop-blur-sm">
+        <Modal.Container placement="center" scroll="inside" className="w-full max-w-full p-3 sm:p-5 mx-auto">
+          <Modal.Dialog
+            className={cn(
+              'w-full max-h-[90dvh] flex flex-col overflow-hidden bg-[var(--overlay)] border border-[var(--border)] text-[var(--overlay-foreground)] rounded-2xl shadow-2xl p-0',
+              widthClass
+            )}
+          >
+            <Modal.CloseTrigger
+              aria-label="Fechar janela"
+              className="z-20 end-3.5 top-3.5 w-8 h-8 rounded-lg bg-[var(--surface-secondary)] border border-[var(--border)] text-[var(--muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-tertiary)]"
+            />
+            <Modal.Header className="shrink-0 bg-[var(--surface)] border-b border-[var(--separator)] px-5 sm:px-6 pt-4 pb-3.5 pr-14 min-w-0 flex flex-row items-start gap-3">
+              {icon && (
+                <div className="w-8 h-8 rounded-lg bg-[var(--surface-secondary)] border border-[var(--border)] flex items-center justify-center text-[var(--accent)] shrink-0 mt-0.5">
+                  <AnimatedIconsax name={icon} size={16} variant="Bulk" />
+                </div>
+              )}
+              <div className="min-w-0">
+                <Modal.Heading className="text-sm sm:text-base font-bold text-[var(--foreground)] break-words">
+                  {title}
+                </Modal.Heading>
+                {subtitle && <div className="text-[11px] text-[var(--muted)] mt-0.5">{subtitle}</div>}
+              </div>
             </Modal.Header>
-            <Modal.Body className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden pt-4 pb-1 px-0.5 space-y-4 !m-0">
+            <Modal.Body className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-5 sm:px-6 py-5 space-y-4 m-0">
               {children}
             </Modal.Body>
+            {footer && (
+              <Modal.Footer className="shrink-0 bg-[var(--surface)] border-t border-[var(--separator)] px-5 sm:px-6 py-3.5 mt-0 flex flex-wrap items-center justify-end gap-2">
+                {footer}
+              </Modal.Footer>
+            )}
           </Modal.Dialog>
         </Modal.Container>
       </Modal.Backdrop>

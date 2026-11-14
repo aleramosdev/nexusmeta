@@ -1,0 +1,79 @@
+{
+  "name": "NexusWA — Automação, Moderação e IA para Comunidades WhatsApp",
+  "short_name": "NexusWA",
+  "description": "Plataforma completa de automação, multi-chips, moderação com IA em 5 camadas e gerenciamento de comunidades no WhatsApp.",
+  "lang": "pt-BR",
+  "dir": "ltr",
+  "id": "/?source=pwa",
+  "start_url": "/?tab=overview&source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#090d16",
+  "theme_color": "#10b981",
+  "categories": ["business", "productivity", "utilities"],
+  "prefer_related_applications": false,
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icons/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Visão Geral",
+      "short_name": "Início",
+      "description": "Abrir painel principal e indicadores em tempo real",
+      "url": "/?tab=overview",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Chips WhatsApp",
+      "short_name": "Chips",
+      "description": "Gerenciar conexões, QR Code e pacing anti-ban",
+      "url": "/?tab=multichip",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Comunidades & Grupos",
+      "short_name": "Grupos",
+      "description": "Configurar grupos, apresentações e blindagem",
+      "url": "/?tab=groups",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Controle de Moderação",
+      "short_name": "Moderação",
+      "description": "Triagem humana, apresentações e listas DDD/DDI",
+      "url": "/?tab=reviews",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "FAQ & Tutoriais",
+      "short_name": "Tutoriais",
+      "description": "Manual completo passo a passo de todas as funções",
+      "url": "/?tab=faq",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}

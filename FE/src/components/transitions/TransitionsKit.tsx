@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { AnimatedIconsax } from '@/components/icons/AnimatedIconsax';
 import { cn } from '@/lib/utils';
 
 function readCssMs(varName: string, fallback: number): number {
@@ -155,36 +156,13 @@ export function SuccessCheck({
   size?: number;
   className?: string;
 }) {
-  const wrapRef = useRef<HTMLSpanElement | null>(null);
-  const pathRef = useRef<SVGPathElement | null>(null);
-
-  useLayoutEffect(() => {
-    const path = pathRef.current;
-    const wrap = wrapRef.current;
-    if (!path || !wrap) return;
-    try {
-      const len = Math.ceil(path.getTotalLength() + 1);
-      wrap.style.setProperty('--check-path-len', String(len));
-    } catch {}
-  }, []);
-
   return (
     <span
-      ref={wrapRef}
-      className={cn('t-success-check', className)}
+      className={cn('t-success-check inline-flex items-center justify-center', className)}
       data-state={active ? 'in' : 'out'}
       aria-hidden="true"
     >
-      <svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-        <path
-          ref={pathRef}
-          d="M5 12.5L9.5 17L19 7.5"
-          stroke="currentColor"
-          strokeWidth="2.4"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
+      <AnimatedIconsax name="tickCircle" size={size} variant="Bold" preset="pop" active={active} />
     </span>
   );
 }

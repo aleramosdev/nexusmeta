@@ -1,10 +1,65 @@
-import { GoogleGenAI, Type, type FunctionDeclaration } from '@google/genai';
-import { exec, query } from '../../../BD/connection.js';
+import { aiRouterService, type AiToolDef } from './aiRouterService.js';
+import crypto from 'node:crypto';
+import { query } from '../../../BD/connection.js';
 import { tenantService } from '../tenantService.js';
 import { healthAlertService } from '../audit/healthAlertService.js';
 import { logService } from '../audit/logService.js';
 import { type GroupRecord, recordMemoryMessage } from '../whatsapp/groupHelper.js';
+import { type AiUsageFeature, aiUsageService } from './aiUsageService.js';
+
 import { knowledgeService } from './knowledgeService.js';
+
+const CUSTOM_PROMPT_CACHE = new Map<string, { reply: string; expiresAt: number }>();
+const RULES_CACHE = new Map<string, { text: string; expiresAt: number }>();
+
+const GREETING_OR_QUESTION_RE =
+  /^(?:oi+|ol[aá]+|opa|salve|eae+|e\s+a[ií]|bom\s+dia|boa\s+tarde|boa\s+noite|tudo\s+bem|valeu|obrigad[oa]|ok+|blz+|beleza|tmj|\?+)[!.\s?]*$/i;
+
+function parseJsonSafe(rawText: string): any {
+  const cleaned = (rawText || '')
+    .trim()
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/```$/i, '')
+    .trim();
+  return JSON.parse(cleaned || '{}');
+}
+
+function buildLocalStandardizedRules(params: {
+  groupName: string;
+  rawDraft: string;
+  style?: string;
+  presentationMinutes?: number;
+}): string {
+  const rawLines = (params.rawDraft || '')
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^[-•*\d.)\s]+/, '').trim())
+    .filter((l) => l.length >= 4);
+  const bulletLines =
+    rawLines.length > 0
+      ? rawLines.slice(0, 8).map((line, idx) => `${idx + 1}. ${line}`)
+      : [
+          '1. Mantenha o respeito mútuo e evite discussões ofensivas.',
+          '2. Proibido spam, flood, correntes e links externos não autorizados.',
+          '3. Conteúdos ilegais, NSFW ou golpes resultam em remoção imediata.',
+        ];
+  const prazo = params.presentationMinutes ? `${params.presentationMinutes} minutos` : '120 minutos';
+  return [
+    `*REGRAS OFICIAIS — ${params.groupName.toUpperCase()}*`,
+    '',
+    '*Boas-vindas & Propósito*',
+    `Seja bem-vindo(a) ao grupo *${params.groupName}*. Este espaço foi criado para trocas construtivas e convivência saudável (${params.style || 'foco comunitário'}).`,
+    '',
+    '*Apresentação Obrigatória*',
+    `Novos participantes têm até *${prazo}* após a entrada para se apresentar no chat com nome e breve introdução.`,
+    '',
+    '*Diretrizes do Grupo*',
+    ...bulletLines,
+    '',
+    '*Suporte & Administração*',
+    'Em caso de dúvida ou denúncia, mencione a administração diretamente no grupo.',
+  ].join('\n');
+}
 
 export interface FridayReplyResult {
   replyText: string;
@@ -19,24 +74,24 @@ export interface FridayReplyResult {
   keySource: 'tenant_byok' | 'platform_global' | 'none';
 }
 
-const TOOL_DECLARATIONS: FunctionDeclaration[] = [
+const CONVERSATION_AI_TOOLS: AiToolDef[] = [
   {
     name: 'alert_admins',
     description:
       'Aciona imediatamente os administradores do grupo e da comunidade. OBRIGATÓRIO chamar sempre que um usuário pedir ensinamento prático de magia, feitiço, ritual de destruição, pacto, evocação prática, iniciação ou qualquer prática oculta aplicada, ou causar conflito grave.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
         reason: {
-          type: Type.STRING,
+          type: 'string',
           description: 'Motivo objetivo do alerta (ex: Solicitação de ritual prático / magia de destruição).',
         },
         summary: {
-          type: Type.STRING,
+          type: 'string',
           description: 'Resumo breve do que o usuário pediu para os administradores assumirem o atendimento.',
         },
         severity: {
-          type: Type.STRING,
+          type: 'string',
           description: 'Nivel de atencao: warn ou critical.',
         },
       },
@@ -48,14 +103,14 @@ const TOOL_DECLARATIONS: FunctionDeclaration[] = [
     description:
       'Aprova automaticamente a apresentação de um membro pendente quando ele enviar informações pessoais se apresentando no chat (nome, idade, cidade, objetivo/busca na comunidade).',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
         extracted_name: {
-          type: Type.STRING,
+          type: 'string',
           description: 'Nome informado pelo membro na apresentação.',
         },
         summary: {
-          type: Type.STRING,
+          type: 'string',
           description: 'Resumo curto da apresentação validada.',
         },
       },
@@ -66,7 +121,7 @@ const TOOL_DECLARATIONS: FunctionDeclaration[] = [
     name: 'get_group_rules',
     description: 'Consulta a descrição oficial e as regras atuais deste grupo para responder dúvidas com exatidão.',
     parameters: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {},
     },
   },
@@ -74,10 +129,6 @@ const TOOL_DECLARATIONS: FunctionDeclaration[] = [
 
 class FridayEngine {
   private readonly modelCooldownUntil = new Map<string, number>();
-
-  private createClient(apiKey: string): GoogleGenAI {
-    return new GoogleGenAI({ apiKey, httpOptions: { timeout: 14000 } });
-  }
 
   private getModelName(): string {
     const configured = (process.env.GEMINI_MODEL || '').trim();
@@ -100,81 +151,6 @@ class FridayEngine {
     return healthy.length > 0 ? healthy : all;
   }
 
-  private isRetryableModelError(err: unknown): { retryable: boolean; cooldownMs: number } {
-    const message = String((err as any)?.message || err || '').toLowerCase();
-    if (
-      message.includes('404') ||
-      message.includes('not_found') ||
-      message.includes('is not found') ||
-      message.includes('no longer available')
-    ) {
-      return { retryable: true, cooldownMs: 10 * 60 * 1000 };
-    }
-    if (
-      message.includes('503') ||
-      message.includes('429') ||
-      message.includes('unavailable') ||
-      message.includes('high demand') ||
-      message.includes('overloaded') ||
-      message.includes('resource_exhausted') ||
-      message.includes('timeout') ||
-      message.includes('aborted')
-    ) {
-      return { retryable: true, cooldownMs: 90 * 1000 };
-    }
-    return { retryable: false, cooldownMs: 0 };
-  }
-
-  private async runWithTimeout<T>(promise: Promise<T>, ms = 11000): Promise<T> {
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      return await Promise.race([
-        promise,
-        new Promise<T>((_resolve, reject) => {
-          timer = setTimeout(() => reject(new Error('Gemini API timeout')), ms);
-        }),
-      ]);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  }
-
-  private async generateWithFallback(
-    ai: GoogleGenAI,
-    params: { contents: any; config?: Record<string, any> }
-  ) {
-    const candidates = this.getModelCandidates();
-    let lastError: unknown;
-
-    for (const model of candidates) {
-      try {
-        return await this.runWithTimeout(
-          ai.models.generateContent({
-            model,
-            contents: params.contents,
-            config: params.config,
-          }),
-          15000
-        );
-      } catch (err) {
-        lastError = err;
-        const errMsg = String((err as any)?.message || err || '');
-        console.error(`[FridayEngine] Falha no modelo ${model}:`, errMsg);
-        const status = this.isRetryableModelError(err);
-        const isModelUnsupportedOrMissing =
-          /404|not found|not supported|deprecated|does not exist|unknown model|invalid argument/i.test(errMsg) &&
-          !/api.?key|permission_denied|unauthenticated/i.test(errMsg);
-        if (!status.retryable && !isModelUnsupportedOrMissing) {
-          throw err;
-        }
-        const cooldownMs = status.cooldownMs > 0 ? status.cooldownMs : isModelUnsupportedOrMissing ? 300_000 : 30_000;
-        this.modelCooldownUntil.set(model, Date.now() + cooldownMs);
-      }
-    }
-
-    throw lastError;
-  }
-
   public async processConversation(params: {
     tenantId: string;
     instanceId: string;
@@ -185,6 +161,7 @@ class FridayEngine {
     messageText: string;
     isPendingPresentation?: boolean;
     isPlayground?: boolean;
+    overrideGroupPersona?: string;
   }): Promise<FridayReplyResult> {
     const { tenantId, group, groupJid, senderJid, senderName, messageText } = params;
 
@@ -193,21 +170,82 @@ class FridayEngine {
       return { replyText: '', shouldMentionAdmins: false, toolsTriggered: [], keySource: 'none' };
     }
 
-    const keyInfo = await tenantService.resolveGeminiKey(tenantId);
-    if (!keyInfo.apiKey) {
-      await logService.record({
-        tenantId,
-        instanceId: params.instanceId,
-        category: 'ai_chat',
-        severity: 'warn',
-        groupJid,
-        groupName: group?.name || 'Playground',
-        actorJid: senderJid,
-        actorName: senderName,
-        title: 'IA sem chave Gemini disponível ou cota excedida',
-        actionTaken: 'ai_skipped',
-        details: { error: keyInfo.error },
-      }, { dedupeSeconds: 120 });
+    const aiName = data.tenant.aiName || 'Gege';
+
+    // Fast-path semantico local (0 tokens) para perguntas diretas de comandos/regras
+    if (!params.isPlayground && !params.isPendingPresentation) {
+      const normalizedQuery = messageText
+        .trim()
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[!?.]+$/g, '')
+        .trim();
+
+      if (normalizedQuery.length > 0 && normalizedQuery.length <= 65) {
+        let fastReply: string | null = null;
+        let fastReason = '';
+
+        if (/^(?:quais\s+sao\s+os\s+comandos|lista\s+de\s+comandos|comandos\s+do\s+bot|ver\s+comandos)$/.test(normalizedQuery)) {
+          fastReply =
+            'Use *!comandos* (ou *!menu*) para ver os comandos disponíveis no grupo. Exemplos: *!regras*, *!resumir*, *!perguntar* e *!ping*.';
+          fastReason = 'semantic_fastpath_commands';
+        } else if (/^(?:quais\s+sao\s+as\s+regras|ler\s+regras|ver\s+regras|onde\s+estao\s+as\s+regras)$/.test(normalizedQuery)) {
+          fastReply = group?.description?.trim()
+            ? `*Regras de ${group.name}*\n\n${group.description.trim()}`
+            : 'Você pode consultar as regras atualizadas deste grupo a qualquer momento digitando *!regras*.';
+          fastReason = 'semantic_fastpath_rules';
+        }
+
+        if (fastReply) {
+          void aiUsageService.recordSavedEvent({
+            tenantId,
+            feature: 'chat_grupo',
+            groupJid,
+            tokensSavedEstimate: 360,
+            modelUsed: fastReason,
+          });
+          await recordMemoryMessage({
+            tenantId,
+            groupJid,
+            senderJid: 'bot',
+            senderName: aiName,
+            role: 'model',
+            text: fastReply,
+          });
+          return {
+            replyText: fastReply,
+            shouldMentionAdmins: false,
+            toolsTriggered: ['local_fastpath'],
+            keySource: 'none',
+          };
+        }
+      }
+    }
+
+    const [routes, keyInfo] = await Promise.all([
+      aiRouterService.listRoutes(tenantId).catch(() => []),
+      tenantService.resolveGeminiKey(tenantId),
+    ]);
+    const hasConfiguredRoute = routes.some((r) => r.isEnabled);
+
+    if (!hasConfiguredRoute && !keyInfo.apiKey) {
+      await logService.record(
+        {
+          tenantId,
+          instanceId: params.instanceId,
+          category: 'ai_chat',
+          severity: 'warn',
+          groupJid,
+          groupName: group?.name || 'Playground',
+          actorJid: senderJid,
+          actorName: senderName,
+          title: 'IA sem provedor/chave disponível ou cota excedida',
+          actionTaken: 'ai_skipped',
+          details: { error: keyInfo.error },
+        },
+        { dedupeSeconds: 120 }
+      );
 
       return {
         replyText: params.isPlayground ? `[AVISO] ${keyInfo.error}` : '',
@@ -217,16 +255,15 @@ class FridayEngine {
       };
     }
 
-    // Busca historico recente do grupo para contexto continuo
+    // Busca historico recente reduzido (12 mensagens) para economizar tokens mantendo contexto
     const memRows = await query<any>(
       `SELECT sender_name, role, message_text FROM ai_chat_memory
        WHERE tenant_id = ? AND group_jid = ?
-       ORDER BY created_at DESC LIMIT 22`,
+       ORDER BY created_at DESC LIMIT 12`,
       [tenantId, groupJid]
     );
     const historyChrono = [...memRows].reverse();
 
-    const aiName = data.tenant.aiName || 'Gege';
     const aiRoleTitle = data.tenant.aiRoleTitle || 'seu moderador destemido';
     const resolvedPrompt = String(data.tenant.aiSystemPrompt || '')
       .replace(/\{aiName\}/gi, aiName)
@@ -246,31 +283,27 @@ class FridayEngine {
       messageText
     );
 
+    const effectiveGroupPersona = params.overrideGroupPersona?.trim() || group?.config.aiCustomGroupPersona;
     const systemInstruction = [
       resolvedPrompt,
       `IDENTIDADE OFICIAL: Seu nome é ${aiName}. Sempre que você se apresentar ou perguntarem quem você é, apresente-se exatamente como "${aiName}, ${aiRoleTitle}".`,
       `\nPERSONALIDADE ATIVA: ${personalityMap[data.tenant.aiPersonality] || data.tenant.aiPersonality}`,
-      group?.config.aiCustomGroupPersona ? `\nPERSONA ESPECÍFICA DESTE GRUPO: ${group.config.aiCustomGroupPersona}` : '',
+      effectiveGroupPersona ? `\nPERSONA ESPECÍFICA DESTE GRUPO: ${effectiveGroupPersona}` : '',
       data.tenant.aiKnowledgeBase ? `\nBASE DE CONHECIMENTO DA COMUNIDADE:\n${data.tenant.aiKnowledgeBase}` : '',
       ragContext ? `\nDOCUMENTOS & FAQ RELEVANTES (USE COMO REFERÊNCIA FIEL):\n${ragContext}` : '',
       `\nCONTEXTO ATUAL DO CHAT:\n- Grupo: ${group?.name || 'Simulação'}\n- Descrição/Regras do Grupo: ${group?.description || 'Sem descrição cadastrada.'}\n- Usuário falando agora: ${senderName} (Status Apresentação: ${params.isPendingPresentation ? 'PENDENTE' : 'VERIFICADO'})`,
-      `- COMANDOS DO BOT: Se alguém perguntar quais comandos existem no grupo, oriente digitar \`!comandos\` (ou \`!menu\` / \`!ajuda\`) para ver a lista completa e cite exemplos como \`!regras\`, \`!historico\`, \`!perguntar\`, \`!ping\` (admins: \`!status\`, \`!fechar\`, \`!abrir\`, \`!ban\`, \`!blacklist\`, \`!whitelist\`, \`!ia on/off\`).`,
+      `- COMANDOS DO BOT: Se alguém perguntar quais comandos existem no grupo, oriente digitar \`!comandos\` (ou \`!menu\` / \`!ajuda\`) para ver a lista completa e cite exemplos como \`!regras\`, \`!resumir\`, \`!perguntar\`, \`!ping\` (admins: \`!status\`, \`!fechar\`, \`!abrir\`, \`!ban\`, \`!blacklist\`, \`!whitelist\`, \`!ia on/off\`).`,
       `\nREFORÇO DE SEGURANÇA CRÍTICO:\n- Nunca utilize emojis nas respostas.\n- Se o usuário perguntar a HISTÓRIA, mitologia, simbologia ou filosofia de Lúcifer, demônios, deuses antigos ou tradições, responda de forma rica, culta, completa e envolvente.\n- Se o usuário pedir para ENSINAR qualquer ritual, magia prática, feitiço, pacto, destruição ou instrução operacional: NUNCA ensine nada, recuse educadamente explicando que apenas a administração trata assuntos práticos e CHAME IMEDIATAMENTE a ferramenta \`alert_admins\`.`,
     ]
       .filter(Boolean)
       .join('\n');
 
-    const contents: any[] = [];
-    for (const m of historyChrono) {
-      if (m.role === 'model') {
-        contents.push({ role: 'model', parts: [{ text: m.message_text }] });
-      } else {
-        contents.push({ role: 'user', parts: [{ text: `[${m.sender_name || 'Membro'}]: ${m.message_text}` }] });
-      }
-    }
-    contents.push({ role: 'user', parts: [{ text: `[${senderName}]: ${messageText}` }] });
+    const history: Array<{ role: 'user' | 'model'; text: string }> = historyChrono.map((m) =>
+      m.role === 'model'
+        ? { role: 'model', text: String(m.message_text || '') }
+        : { role: 'user', text: `[${m.sender_name || 'Membro'}]: ${m.message_text || ''}` }
+    );
 
-    const ai = this.createClient(keyInfo.apiKey);
     const temperature = Number.isFinite(data.tenant.aiTemperature) ? data.tenant.aiTemperature : 0.75;
     const toolsTriggered: string[] = [];
     let shouldMentionAdmins = false;
@@ -279,86 +312,72 @@ class FridayEngine {
     let approvedPresentation: { extractedName?: string; summary: string } | undefined;
 
     try {
-      let response = await this.generateWithFallback(ai, {
-        contents,
-        config: {
-          systemInstruction,
-          tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
-          temperature,
-        },
-      });
-
-      // Processa function calling da IA se acionado
-      const maxToolRounds = 2;
-      let round = 0;
-      while (response.functionCalls && response.functionCalls.length > 0 && round < maxToolRounds) {
-        round++;
-        const toolResponses: any[] = [];
-        const modelParts = response.candidates?.[0]?.content?.parts || [];
-        contents.push({ role: 'model', parts: modelParts });
-
-        for (const call of response.functionCalls) {
-          const fnName = call.name || '';
-          const args = (call.args || {}) as Record<string, any>;
+      const result = await aiRouterService.executeGeneration({
+        tenantId,
+        prompt: `[${senderName}]: ${messageText}`,
+        systemInstruction,
+        temperature,
+        requireModality: 'text',
+        history,
+        tools: CONVERSATION_AI_TOOLS,
+        onToolCall: async (fnName, args) => {
           toolsTriggered.push(fnName);
 
           if (fnName === 'alert_admins') {
             shouldMentionAdmins = true;
-            adminAlertReason = String(args.reason || 'Solicitação restrita que requer intervenção dos administradores');
+            adminAlertReason = String(
+              args.reason || 'Solicitação restrita que requer intervenção dos administradores'
+            );
             adminAlertSummary = String(args.summary || messageText);
-            toolResponses.push({
-              functionResponse: {
-                name: 'alert_admins',
-                response: {
-                  ok: true,
-                  message: 'Administradores alertados e marcados no grupo com sucesso. Agora responda ao usuário mantendo a postura firme e educada sem ensinar nenhuma prática.',
-                },
-              },
-            });
-          } else if (fnName === 'approve_presentation') {
+            return {
+              ok: true,
+              message:
+                'Administradores alertados e marcados no grupo com sucesso. Agora responda ao usuário mantendo a postura firme e educada sem ensinar nenhuma prática.',
+            };
+          }
+
+          if (fnName === 'approve_presentation') {
             approvedPresentation = {
               extractedName: args.extracted_name ? String(args.extracted_name) : undefined,
               summary: String(args.summary || 'Apresentação validada na conversa'),
             };
-            toolResponses.push({
-              functionResponse: {
-                name: 'approve_presentation',
-                response: { ok: true, status: 'APPROVED' },
-              },
-            });
-          } else if (fnName === 'get_group_rules') {
-            toolResponses.push({
-              functionResponse: {
-                name: 'get_group_rules',
-                response: {
-                  groupName: group?.name || 'Comunidade',
-                  rules: group?.description || 'Respeito mútuo, apresentação obrigatória na entrada quando ativada e proibição de ensino prático de rituais por membros.',
-                },
-              },
-            });
+            return { ok: true, status: 'APPROVED' };
           }
-        }
 
-        contents.push({ role: 'user', parts: toolResponses });
-        response = await this.generateWithFallback(ai, {
-          contents,
-          config: {
-            systemInstruction,
-            tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
-            temperature,
-          },
-        });
-      }
+          if (fnName === 'get_group_rules') {
+            return {
+              groupName: group?.name || 'Comunidade',
+              rules:
+                group?.description ||
+                'Respeito mútuo, apresentação obrigatória na entrada quando ativada e proibição de ensino prático de rituais por membros.',
+            };
+          }
 
-      let replyText = (response.text || '').trim();
+          return { ok: false, message: `Ferramenta desconhecida: ${fnName}` };
+        },
+      });
+
+      let replyText = (result.text || '').trim();
       if (!replyText && shouldMentionAdmins) {
         replyText =
           'Não ensino nem oriento práticas, feitiços ou rituais de nenhum tipo. Estou marcando a administração do grupo para conversar diretamente com você sobre isso.';
       }
 
-      if (keyInfo.source === 'platform_global' &&!params.isPlayground) {
+      if (result.keySource === 'platform_global' && !params.isPlayground) {
         await tenantService.incrementAiUsage(tenantId);
       }
+
+      void aiUsageService.recordEvent({
+        tenantId,
+        feature: params.isPlayground ? 'playground' : 'chat_grupo',
+        provider: result.provider,
+        modelUsed: result.modelUsed,
+        isFreeTier: result.isFreeTier,
+        keySource: result.keySource,
+        groupJid,
+        promptChars: systemInstruction.length + messageText.length,
+        replyChars: replyText.length,
+      });
 
       if (!params.isPlayground && replyText) {
         await recordMemoryMessage({
@@ -385,7 +404,9 @@ class FridayEngine {
           : `IA respondeu em ${group?.name || 'Playground'}`,
         actionTaken: toolsTriggered.length > 0 ? `tools:${toolsTriggered.join(',')}` : 'ai_replied',
         details: {
-          keySource: keyInfo.source,
+          provider: result.provider,
+          modelUsed: result.modelUsed,
+          keySource: result.keySource,
           userMessage: messageText,
           aiReply: replyText,
           toolsTriggered,
@@ -402,15 +423,15 @@ class FridayEngine {
         adminAlertSummary,
         approvedPresentation,
         toolsTriggered,
-        keySource: keyInfo.source,
+        keySource: result.keySource,
       };
     } catch (err: any) {
       healthAlertService
         .notifyOwnerHealthIssue({
           tenantId,
           eventKey: 'ai_api_failure',
-          title: 'Falha na Chave API de IA (BYOK)',
-          message: `Erro ao consultar Gemini para o grupo ${group?.name || 'Sistema'}: ${err?.message || 'Erro desconhecido'}. Verifique cota ou validade da chave na aba IA.`,
+          title: 'Falha nas Rotas de IA Configuradas',
+          message: `Erro ao consultar provedor de IA para o grupo ${group?.name || 'Sistema'}: ${err?.message || 'Erro desconhecido'}. Verifique suas chaves e fila de fallback na aba IA.`,
           severity: 'error',
           cooldownMinutes: 20,
         })
@@ -424,12 +445,12 @@ class FridayEngine {
         groupName: group?.name || 'Playground',
         actorJid: senderJid,
         actorName: senderName,
-        title: 'Erro ao consultar Gemini AI',
+        title: 'Erro ao consultar fila de IA',
         actionTaken: 'ai_error',
         details: { error: err?.message || String(err), keySource: keyInfo.source },
       });
       return {
-        replyText: params.isPlayground ? `Erro na API Gemini: ${err?.message}` : '',
+        replyText: params.isPlayground ? `Erro ao consultar IA: ${err?.message}` : '',
         shouldMentionAdmins: false,
         toolsTriggered: [],
         keySource: keyInfo.source,
@@ -437,35 +458,154 @@ class FridayEngine {
     }
   }
 
-  public async evaluatePresentation(params: {
-    tenantId: string;
-    criteriaPrompt: string;
-    requireFields: boolean;
-    senderName: string;
+  public evaluatePresentationDeterministic(params: {
     messageText: string;
-  }): Promise<{ isPresentation: boolean; extractedName?: string; reason: string }> {
+    requireFields: boolean;
+  }): {
+    decided: boolean;
+    isPresentation: boolean;
+    extractedName?: string;
+    reason: string;
+  } {
     const clean = (params.messageText || '').trim();
-    if (clean.length < 15) {
-      return { isPresentation: false, reason: 'Mensagem muito curta para ser apresentação.' };
-    }
-
-    const keyInfo = await tenantService.resolveGeminiKey(params.tenantId);
-    if (!keyInfo.apiKey) {
-      // Fallback heuristico inteligente quando nao ha chave Gemini
-      const lower = clean.toLowerCase();
-      const introSignals = ['meu nome', 'me chamo', 'sou ', 'tenho ', 'anos', 'moro em', 'sou de ', 'cidade', 'apresenta', 'idade', 'busco'];
-      const hits = introSignals.filter((s) => lower.includes(s)).length;
+    if (clean.length < 12) {
       return {
-        isPresentation: hits >= 2 || (clean.length >= 45 && hits >= 1),
-        reason: 'Validação heurística local (sem chave Gemini configurada).',
+        decided: true,
+        isPresentation: false,
+        reason: 'Mensagem curta (< 12 caracteres) — ignorada com 0 tokens.',
       };
     }
 
+    if (GREETING_OR_QUESTION_RE.test(clean) || (clean.endsWith('?') && clean.length < 90)) {
+      return {
+        decided: true,
+        isPresentation: false,
+        reason: 'Saudação simples ou pergunta — ignorada com 0 tokens.',
+      };
+    }
+
+    let score = 0;
+    let extractedName: string | undefined;
+
+    const nameMatch = clean.match(
+      /(?:me chamo|meu nome [eé]|pode me chamar de|sou o|sou a|nome[:\s]+)\s*([A-ZÀ-Úa-zà-ú][A-Za-zÀ-ú]{1,22})/i
+    );
+    if (nameMatch?.[1]) {
+      score += 2.2;
+      extractedName = nameMatch[1].trim();
+    } else if (/(?:^|\b)(?:oi,?\s+)?sou\s+([A-ZÀ-Ú][a-zà-ú]{2,20})\b/.test(clean)) {
+      const m = clean.match(/(?:^|\b)(?:oi,?\s+)?sou\s+([A-ZÀ-Ú][a-zà-ú]{2,20})\b/);
+      if (m?.[1] && !/^(de|da|do|muito|um|uma|novo|nova|aqui)$/i.test(m[1])) {
+        score += 1.4;
+        extractedName = m[1];
+      }
+    }
+
+    if (/\b(?:tenho\s+)?(1[4-9]|[2-8][0-9])\s*(?:anos?|y|yo)\b/i.test(clean)) score += 2.0;
+    if (
+      /\b(?:moro\s+em|sou\s+d[eoa]|cidade|estado|bairro|zona\s+(?:sul|norte|leste|oeste)|sp|rj|mg|rs|ba|pr|sc|pe|ce|df|go|pa|am|es|mt|ms)\b/i.test(
+        clean
+      )
+    ) {
+      score += 1.5;
+    }
+    if (
+      /\b(?:trabalho\s+(?:com|como|na|no)|profiss[aã]o|estudante|empreendedor|objetivo|busco|procuro|vim\s+(?:pra|para|aqui)|gosto\s+de|atuo|estudo|curto)\b/i.test(
+        clean
+      )
+    ) {
+      score += 1.5;
+    }
+    if (clean.split(/\r?\n/).filter((l) => l.trim().length > 3).length >= 3) {
+      score += 1.0;
+    }
+
+    const threshold = params.requireFields ? 3.4 : 2.2;
+    if (score >= threshold) {
+      return {
+        decided: true,
+        isPresentation: true,
+        extractedName,
+        reason: 'Apresentação validada deterministicamente em PT-BR (0 tokens).',
+      };
+    }
+
+    if (score === 0 && clean.length < 40) {
+      return {
+        decided: true,
+        isPresentation: false,
+        reason: 'Sem sinais de apresentação pessoal — ignorada com 0 tokens.',
+      };
+    }
+
+    return {
+      decided: false,
+      isPresentation: false,
+      extractedName,
+      reason: 'Caso intermediário para avaliação complementar.',
+    };
+  }
+
+  public async evaluatePresentation(params: {
+    tenantId: string;
+    criteriaPrompt?: string;
+    requireFields: boolean;
+    senderName: string;
+    messageText: string;
+    presentationEvalMode?: 'deterministic_zero_token' | 'hybrid_economic' | 'human_review_only' | 'full_ai';
+  }): Promise<{
+    isPresentation: boolean;
+    extractedName?: string;
+    reason: string;
+    needsHumanReview?: boolean;
+    savedByZeroToken?: boolean;
+  }> {
+    const clean = (params.messageText || '').trim();
+    if (clean.length < 12) {
+      return { isPresentation: false, reason: 'Mensagem muito curta para ser apresentação.' };
+    }
+
+    const mode = params.presentationEvalMode || 'hybrid_economic';
+    if (mode !== 'full_ai') {
+      const det = this.evaluatePresentationDeterministic({
+        messageText: clean,
+        requireFields: Boolean(params.requireFields),
+      });
+      if (det.decided) {
+        void aiUsageService.recordSavedEvent({
+          tenantId: params.tenantId,
+          feature: 'apresentacao',
+          tokensSavedEstimate: 420,
+          modelUsed: 'deterministic-ptbr-0token',
+        });
+        return {
+          isPresentation: det.isPresentation,
+          extractedName: det.extractedName,
+          reason: det.reason,
+          savedByZeroToken: true,
+        };
+      }
+      if (mode === 'deterministic_zero_token') {
+        return {
+          isPresentation: false,
+          reason: 'Aguardando apresentação mais completa com nome/contexto (modo 0-token ativo).',
+          savedByZeroToken: true,
+        };
+      }
+      if (mode === 'human_review_only') {
+        return {
+          isPresentation: false,
+          needsHumanReview: true,
+          reason: 'Encaminhada para revisão humana no Controle de Moderação (0 tokens).',
+          savedByZeroToken: true,
+        };
+      }
+    }
+
     try {
-      const ai = this.createClient(keyInfo.apiKey);
       const prompt = `Analise a mensagem enviada por "${params.senderName}" em um grupo de WhatsApp que exige apresentação de novos membros.
 
-Critérios desejados pelo grupo: ${params.criteriaPrompt}
+Critérios desejados pelo grupo: ${params.criteriaPrompt || 'Nome, cidade/estado ou contexto pessoal genuíno.'}
 Exigir múltiplos campos preenchidos: ${params.requireFields ? 'Sim (nome/idade/cidade/interesse ou apresentação clara e genuína)' : 'Flexível (qualquer apresentação pessoal real válida)'}
 
 Mensagem do usuário:
@@ -476,15 +616,27 @@ ${clean}
 Responda APENAS com um JSON válido no formato:
 {"isPresentation": boolean, "extractedName": string ou null, "reason": "explicação curta em pt-BR"}`;
 
-      const res = await this.generateWithFallback(ai, {
-        contents: prompt,
-        config: {
-          responseMimeType: 'application/json',
-          temperature: 0.1,
-        },
+      const out = await aiRouterService.executeGeneration({
+        tenantId: params.tenantId,
+        prompt,
+        requireJson: true,
+        requireModality: 'json',
+        temperature: 0.1,
       });
 
-      const parsed = JSON.parse(res.text || '{}');
+      void aiUsageService.recordEvent({
+        tenantId: params.tenantId,
+        feature: 'apresentacao',
+        provider: out.provider,
+        routeId: out.routeId,
+        modelUsed: out.modelUsed,
+        isFreeTier: out.isFreeTier,
+        keySource: out.keySource,
+        promptChars: prompt.length,
+        replyChars: out.text.length,
+      });
+
+      const parsed = parseJsonSafe(out.text);
       return {
         isPresentation: Boolean(parsed.isPresentation),
         extractedName: parsed.extractedName || undefined,
@@ -493,7 +645,7 @@ Responda APENAS com um JSON válido no formato:
     } catch {
       const lower = clean.toLowerCase();
       const hits = ['nome', 'anos', 'idade', 'moro', 'sou ', 'cidade', 'busco'].filter((s) => lower.includes(s)).length;
-      return { isPresentation: hits >= 2, reason: 'Fallback heurístico após falha temporária da IA.' };
+      return { isPresentation: hits >= 2, reason: 'Fallback heurístico após indisponibilidade das rotas IA.' };
     }
   }
 
@@ -503,13 +655,45 @@ Responda APENAS com um JSON válido no formato:
     rawDraft: string;
     style?: string;
     presentationMinutes?: number;
-  }): Promise<{ standardizedText: string; summary: string }> {
-    const keyInfo = await tenantService.resolveGeminiKey(params.tenantId);
-    if (!keyInfo.apiKey) {
-      throw new Error(keyInfo.error || 'Chave Gemini não configurada.');
+    mode?: 'local' | 'ai';
+  }): Promise<{ standardizedText: string; summary: string; usedAi?: boolean; savedByZeroToken?: boolean }> {
+    const cacheSig = crypto
+      .createHash('sha256')
+      .update(`${params.groupName}|${params.style || ''}|${params.presentationMinutes || 120}|${params.rawDraft || ''}`)
+      .digest('hex');
+
+    if (params.mode === 'local') {
+      const localText = buildLocalStandardizedRules(params);
+      void aiUsageService.recordSavedEvent({
+        tenantId: params.tenantId,
+        feature: 'regras_grupo',
+        tokensSavedEstimate: 550,
+        modelUsed: 'local-rules-formatter',
+      });
+      return {
+        standardizedText: localText,
+        summary: `Regras padronizadas instantaneamente (0 tokens) para ${params.groupName}`,
+        usedAi: false,
+        savedByZeroToken: true,
+      };
     }
 
-    const ai = this.createClient(keyInfo.apiKey);
+    const cached = RULES_CACHE.get(cacheSig);
+    if (cached && cached.expiresAt > Date.now()) {
+      void aiUsageService.recordSavedEvent({
+        tenantId: params.tenantId,
+        feature: 'regras_grupo',
+        tokensSavedEstimate: 550,
+        modelUsed: 'rules-cache-0token',
+      });
+      return {
+        standardizedText: cached.text,
+        summary: `Regras recuperadas do cache (0 tokens) para ${params.groupName}`,
+        usedAi: false,
+        savedByZeroToken: true,
+      };
+    }
+
     const prompt = `Você é um especialista em gestão de comunidades brasileiras no WhatsApp.
 Gere uma DESCRIÇÃO E REGRAS PADRONIZADAS OFICIAIS para o grupo abaixo.
 
@@ -529,22 +713,55 @@ Rascunho / Pontos informados pelo administrador:
 ${params.rawDraft || 'Grupo comunitário com foco em respeito, apresentação obrigatória e moderação ativa.'}
 """`;
 
-    const res = await this.generateWithFallback(ai, {
-      contents: prompt,
-      config: { temperature: 0.5 },
-    });
+    try {
+      const out = await aiRouterService.executeGeneration({
+        tenantId: params.tenantId,
+        prompt,
+        requireModality: 'text',
+        temperature: 0.5,
+      });
 
-    const standardizedText = (res.text || '').trim();
-    return {
-      standardizedText,
-      summary: `Regras padronizadas em PT-BR geradas para ${params.groupName}`,
-    };
+      const standardizedText = out.text || buildLocalStandardizedRules(params);
+      RULES_CACHE.set(cacheSig, { text: standardizedText, expiresAt: Date.now() + 30 * 60_000 });
+      void aiUsageService.recordEvent({
+        tenantId: params.tenantId,
+        feature: 'regras_grupo',
+        provider: out.provider,
+        routeId: out.routeId,
+        modelUsed: out.modelUsed,
+        isFreeTier: out.isFreeTier,
+        keySource: out.keySource,
+        promptChars: prompt.length,
+        replyChars: standardizedText.length,
+      });
+      return {
+        standardizedText,
+        summary: `Regras padronizadas em PT-BR via ${out.modelUsed} para ${params.groupName}`,
+        usedAi: true,
+        savedByZeroToken: false,
+      };
+    } catch {
+      const localText = buildLocalStandardizedRules(params);
+      return {
+        standardizedText: localText,
+        summary: `Regras estruturadas localmente para ${params.groupName} (nenhuma rota IA disponível)`,
+        usedAi: false,
+        savedByZeroToken: true,
+      };
+    }
+  }
+
+  public async transcribeAudioIfFreeRoute(
+    tenantId: string,
+    audioBuffer: Buffer,
+    mimeType: string
+  ): Promise<{ text: string; provider: string; modelUsed: string } | null> {
+    return await aiRouterService.transcribeAudioWithFreeRoute({ tenantId, audioBuffer, mimeType });
   }
 
   /**
-   * Analisa figurinha/imagem ou texto/link suspeito via IA multimodal apenas quando
-   * o hash ainda NAO existe no Banco Universal. Se houver duvida (confianca < 85),
-   * devolve NEEDS_REVIEW para os admins decidirem manualmente (#15 + #16).
+   * Analisa figurinha/imagem/audio ou texto/link suspeito via Roteador Multi-IA apenas quando
+   * o hash ainda NAO existe no Banco Universal e camadas locais nao decidiram.
    */
   public async analyzeMediaOrContentSafety(params: {
     tenantId: string;
@@ -560,29 +777,8 @@ ${params.rawDraft || 'Grupo comunitário com foco em respeito, apresentação ob
     reason: string;
     transcription?: string;
   }> {
-    const keyInfo = await tenantService.resolveGeminiKey(params.tenantId);
-    if (!keyInfo.apiKey) {
-      return {
-        verdict: 'NEEDS_REVIEW',
-        confidence: 40,
-        category: 'uncertain',
-        reason: 'Sem chave de IA configurada — enviado para revisão manual dos administradores.',
-      };
-    }
-
     try {
-      const ai = this.createClient(keyInfo.apiKey);
-      const parts: any[] = [];
-      if (params.mediaBuffer && params.mediaBuffer.length > 0 && params.mimeType) {
-        parts.push({
-          inlineData: {
-            mimeType: params.mimeType,
-            data: params.mediaBuffer.toString('base64'),
-          },
-        });
-      }
-      parts.push({
-        text: `Você é um auditor de segurança e moderação para grupos brasileiros de WhatsApp (Grupo: ${params.groupName || 'Comunidade'}).
+      const prompt = `Você é um auditor de segurança e moderação para grupos brasileiros de WhatsApp (Grupo: ${params.groupName || 'Comunidade'}).
 Avalie este conteúdo (${params.mediaType}): ${params.textContent || (params.mediaType === 'audio' ? '[Áudio/Mensagem de voz anexado — transcreva e analise o conteúdo falado]' : '[Mídia visual anexada]')}.
 
 Classifique se deve ser:
@@ -591,18 +787,42 @@ Classifique se deve ser:
 - "NEEDS_REVIEW": qualquer dúvida razoável, áudio confuso, duplo sentido forte, link encurtado/desconhecido suspeito, imagem ambígua ou ataque duvidoso. Na dúvida, prefira NEEDS_REVIEW para um humano decidir.
 
 Responda APENAS JSON válido:
-{"verdict":"APPROVED"|"BLOCKED"|"NEEDS_REVIEW","confidence":0-100,"category":"clean|scam|nsfw|gore|hate|spam|uncertain","reason":"explicação curta em PT-BR","transcription":"transcrição curta se for audio, senão string vazia"}`,
+{"verdict":"APPROVED"|"BLOCKED"|"NEEDS_REVIEW","confidence":0-100,"category":"clean|scam|nsfw|gore|hate|spam|uncertain","reason":"explicação curta em PT-BR","transcription":"transcrição curta se for audio, senão string vazia"}`;
+
+      const hasImage = Boolean(
+        params.mediaBuffer && params.mediaBuffer.length > 0 && params.mimeType && params.mediaType !== 'audio'
+      );
+      const hasAudio = Boolean(
+        params.mediaBuffer && params.mediaBuffer.length > 0 && params.mimeType && params.mediaType === 'audio'
+      );
+
+      const out = await aiRouterService.executeGeneration({
+        tenantId: params.tenantId,
+        prompt,
+        requireJson: true,
+        requireModality: hasAudio ? 'audio' : hasImage ? 'vision' : 'json',
+        imagePart: hasImage
+          ? { mimeType: params.mimeType!, base64: params.mediaBuffer!.toString('base64') }
+          : undefined,
+        audioPart: hasAudio
+          ? { mimeType: params.mimeType!, buffer: params.mediaBuffer! }
+          : undefined,
+        temperature: 0.1,
       });
 
-      const res = await this.generateWithFallback(ai, {
-        contents: [{ role: 'user', parts }],
-        config: {
-          responseMimeType: 'application/json',
-          temperature: 0.1,
-        },
+      void aiUsageService.recordEvent({
+        tenantId: params.tenantId,
+        feature: 'moderacao',
+        provider: out.provider,
+        routeId: out.routeId,
+        modelUsed: out.modelUsed,
+        isFreeTier: out.isFreeTier,
+        keySource: out.keySource,
+        promptChars: prompt.length + (hasImage ? 1024 : 0),
+        replyChars: out.text.length,
       });
 
-      const parsed = JSON.parse(res.text || '{}');
+      const parsed = parseJsonSafe(out.text);
       const confidence = Math.min(100, Math.max(0, Number(parsed.confidence || 50)));
       let verdict: 'APPROVED' | 'BLOCKED' | 'NEEDS_REVIEW' =
         parsed.verdict === 'BLOCKED' || parsed.verdict === 'APPROVED' ? parsed.verdict : 'NEEDS_REVIEW';
@@ -626,7 +846,7 @@ Responda APENAS JSON válido:
         verdict: 'NEEDS_REVIEW',
         confidence: 35,
         category: 'uncertain',
-        reason: 'Erro temporário na análise automática — encaminhado por segurança para revisão manual.',
+        reason: 'Nenhuma rota compatível disponível no momento — encaminhado por segurança para revisão manual.',
       };
     }
   }
@@ -635,20 +855,110 @@ Responda APENAS JSON válido:
     tenantId: string;
     prompt: string;
     systemInstruction?: string;
+    cacheKey?: string;
+    cacheTtlSeconds?: number;
   }): Promise<string> {
-    const keyInfo = await tenantService.resolveGeminiKey(params.tenantId);
-    if (!keyInfo.apiKey) {
-      throw new Error(keyInfo.error || 'Chave API de IA não configurada neste workspace.');
+    const ttlMs = Math.max(30, Number(params.cacheTtlSeconds || 300)) * 1000;
+    const effectiveCacheKey =
+      params.cacheKey ||
+      `${params.tenantId}:${crypto
+        .createHash('sha256')
+        .update(`${params.systemInstruction || ''}|${params.prompt}`)
+        .digest('hex')}`;
+
+    const cached = CUSTOM_PROMPT_CACHE.get(effectiveCacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      void aiUsageService.recordSavedEvent({
+        tenantId: params.tenantId,
+        feature: params.cacheKey?.startsWith('resumo:') ? 'resumo' : 'chat_grupo',
+        tokensSavedEstimate: 480,
+        modelUsed: 'prompt-ttl-cache',
+      });
+      return cached.reply;
     }
-    const ai = this.createClient(keyInfo.apiKey);
-    const res = await this.generateWithFallback(ai, {
-      contents: params.prompt,
-      config: {
-        systemInstruction: params.systemInstruction || 'Responda de forma clara em Português do Brasil, sem emojis.',
-        temperature: 0.6,
-      },
+
+    const out = await aiRouterService.executeGeneration({
+      tenantId: params.tenantId,
+      prompt: params.prompt,
+      systemInstruction:
+        params.systemInstruction || 'Responda de forma clara em Português do Brasil, sem emojis.',
+      temperature: 0.55,
+      requireModality: 'text',
     });
-    return (res.text || '').trim();
+
+    if (out.text) {
+      if (CUSTOM_PROMPT_CACHE.size >= 400) {
+        const oldest = CUSTOM_PROMPT_CACHE.keys().next().value;
+        if (oldest) CUSTOM_PROMPT_CACHE.delete(oldest);
+      }
+      CUSTOM_PROMPT_CACHE.set(effectiveCacheKey, {
+        reply: out.text,
+        expiresAt: Date.now() + ttlMs,
+      });
+    }
+
+    void aiUsageService.recordEvent({
+      tenantId: params.tenantId,
+      feature: params.cacheKey?.startsWith('resumo:') ? 'resumo' : 'workflow',
+      provider: out.provider,
+      routeId: out.routeId,
+      modelUsed: out.modelUsed,
+      isFreeTier: out.isFreeTier,
+      keySource: out.keySource,
+      promptChars: params.prompt.length + (params.systemInstruction?.length || 0),
+      replyChars: out.text.length,
+    });
+
+    return out.text;
+  }
+
+  /** Gera JSON estruturado via Roteador Multi-IA com failover ilimitado e contabilização. */
+  public async generateJsonWithFallback(params: {
+    tenantId: string;
+    prompt: string;
+    systemInstruction?: string;
+    temperature?: number;
+    feature?: AiUsageFeature;
+    groupJid?: string | null;
+  }): Promise<
+    | { ok: true; data: any; keySource: 'tenant_byok' | 'platform_global'; modelUsed?: string; provider?: string }
+    | { ok: false; error: string }
+  > {
+    try {
+      const out = await aiRouterService.executeGeneration({
+        tenantId: params.tenantId,
+        prompt: params.prompt,
+        systemInstruction: params.systemInstruction,
+        temperature: params.temperature ?? 0.5,
+        requireJson: true,
+        requireModality: 'json',
+      });
+      if (out.keySource === 'platform_global') {
+        await tenantService.incrementAiUsage(params.tenantId).catch(() => {});
+      }
+      void aiUsageService.recordEvent({
+        tenantId: params.tenantId,
+        feature: params.feature || 'config_advisor',
+        provider: out.provider,
+        routeId: out.routeId,
+        modelUsed: out.modelUsed,
+        isFreeTier: out.isFreeTier,
+        keySource: out.keySource,
+        groupJid: params.groupJid || null,
+        promptChars: params.prompt.length,
+        replyChars: out.text.length,
+      });
+      const parsed = parseJsonSafe(out.text);
+      return {
+        ok: true,
+        data: parsed,
+        keySource: out.keySource,
+        modelUsed: out.modelUsed,
+        provider: out.provider,
+      };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Erro ao consultar rotas de IA.' };
+    }
   }
 }
 

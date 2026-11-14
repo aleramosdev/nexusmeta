@@ -9,7 +9,7 @@ import { GuideBanner } from '@/components/HelpGuide';
 import type { PaymentRecord, Plan } from '@/types';
 
 export function BillingTab() {
-  const { tenant, plan, refreshSession, darkMode } = useAuth();
+  const { tenant, plan, refreshSession } = useAuth();
   const [plans, setPlans] = useState<Plan[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [selectedPlanId, setSelectedPlanId] = useState<string>(plan?.id || 'plan-pro');
@@ -344,6 +344,14 @@ export function BillingTab() {
         open={Boolean(pixCheckout)}
         onClose={() => setPixCheckout(null)}
         title={`PIX Instantâneo — R$ ${Number(pixCheckout?.amount || 0).toFixed(2).replace('.', ',')}`}
+        subtitle="Pague pelo app do seu banco para liberação automática da assinatura."
+        icon="cardCoin"
+        size="md"
+        footer={
+          <RippleButton type="button" variant="secondary" onClick={() => setPixCheckout(null)}>
+            <span>Fechar</span>
+          </RippleButton>
+        }
       >
         {pixCheckout && (
           <div className="space-y-4">

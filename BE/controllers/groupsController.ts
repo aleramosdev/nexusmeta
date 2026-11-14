@@ -1,0 +1,594 @@
+import type { Request, Response } from 'express';
+import { v4 as uuidv4 } from 'uuid';
+import { ForbiddenError, NotFoundError, ValidationError } from '../middlewares/http.middleware.js';
+import { deepMergePlain, groupsRepository } from '../repositories/groupsRepository.js';
+import { fridayEngine } from '../services/ai/fridayEngine.js';
+import { buildCsvDocument } from '../services/audit/csvHelper.js';
+import { logService } from '../services/audit/logService.js';
+import { tenantService } from '../services/tenantService.js';
+import { type BulkRevokeTarget, mergeGroupConfig, revokeInviteLinksBatch } from '../services/whatsapp/groupHelper.js';
+import { groupScheduler } from '../services/whatsapp/groupScheduler.js';
+import { sendQueue } from '../services/whatsapp/sendQueue.js';
+import { sessionManager } from '../services/whatsapp/sessionManager.js';
+
+class GroupsController {
+  public async listCommunities(req: Request, res: Response): Promise<void> {
+    const rows = await groupsRepository.listCommunities(req.effectiveTenantId!);
+    res.json({
+      success: true,
+      communities: rows.map((r) => {
+        const groupsCount = Number(r.groups_count || 0);
+        const adminGroupsCount = Number(r.admin_groups_count || 0);
+        return {
+          id: r.id,
+          tenantId: r.tenant_id,
+          waParentJid: r.wa_parent_jid || null,
+          name: r.name,
+          description: r.description || '',
+          adminGroupJid: r.admin_group_jid || null,
+          adminGroupName: r.admin_group_name || null,
+          groupsCount,
+          adminGroupsCount,
+          memberGroupsCount: Math.max(0, groupsCount - adminGroupsCount),
+          totalParticipants: Number(r.total_participants || 0),
+          createdAt: r.created_at,
+        };
+      }),
+    });
+  }
+
+  public async syncAll(req: Request, res: Response): Promise<void> {
+    const summary = await sessionManager.syncTenantConnectedInstances(req.effectiveTenantId!);
+    res.json({ success: true, ...summary });
+  }
+
+  public async bulkRevokeLinks(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const allAdminGroups = Boolean(req.body?.allAdminGroups);
+    const groupIds: string[] = Array.isArray(req.body?.groupIds)
+      ? Array.from(new Set(req.body.groupIds.map((x: any) => String(x || '').trim()).filter(Boolean)))
+      : [];
+    const communityIds: string[] = Array.isArray(req.body?.communityIds)
+      ? Array.from(new Set(req.body.communityIds.map((x: any) => String(x || '').trim()).filter(Boolean)))
+      : [];
+
+    if (!allAdminGroups && groupIds.length === 0 && communityIds.length === 0) {
+      throw new ValidationError('Selecione ao menos uma comunidade, um grupo ou escolha todos onde é administrador.');
+    }
+
+    const rows = await groupsRepository.findBulkRevokeTargets({
+      tenantId,
+      allAdminGroups,
+      groupIds,
+      communityIds,
+    });
+    if (rows.length === 0) {
+      throw new NotFoundError('Nenhum grupo elegível encontrado para redefinir o link.');
+    }
+
+    const targets: BulkRevokeTarget[] = rows.map((r) => ({
+      id: r.id,
+      groupJid: r.group_jid,
+      name: r.name,
+      assignedInstanceId: r.assigned_instance_id || null,
+      botIsAdmin: Boolean(r.bot_is_admin),
+    }));
+
+    const results = await revokeInviteLinksBatch({
+      targets,
+      resolveSocket: (groupJid, preferredInstanceId) =>
+        sessionManager.resolveSocketForGroup(tenantId, groupJid, preferredInstanceId),
+      tenantId,
+      reason: 'Redefinição em lote pelo painel (0 tokens)',
+    });
+
+    const succeeded = results.filter((r) => r.ok).length;
+    const failed = results.length - succeeded;
+
+    await logService.record({
+      tenantId,
+      category: 'system',
+      severity: 'action',
+      actorName: req.user!.username,
+      title: `Links redefinidos em lote: ${succeeded}/${results.length} grupo(s)/comunidade(s)`,
+      actionTaken: 'bulk_revoke_invite_links',
+      details: { allAdminGroups, groupIds, communityIds, total: results.length, succeeded, failed },
+    });
+
+    res.json({ success: true, total: results.length, succeeded, failed, results });
+  }
+
+  public async bulkConfigCommunity(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const patch = req.body?.config || {};
+    const onlyAdminGroups = req.body?.onlyAdminGroups !== false;
+    const rows = await groupsRepository.listCommunityGroupsConfig(tenantId, String(req.params.id), onlyAdminGroups);
+
+    for (const r of rows) {
+      let currentCfg: any = {};
+      try {
+        currentCfg = JSON.parse(r.config_json || '{}');
+      } catch {}
+      const nextCfg = mergeGroupConfig(deepMergePlain(currentCfg, patch));
+      await groupsRepository.updateGroupConfigJson(tenantId, r.id, JSON.stringify(nextCfg));
+      await groupsRepository
+        .syncGroupInviteSchedule?.({
+          tenantId,
+          groupId: r.id,
+          autoRotateHours: Number(nextCfg.inviteAutoRotateHours || 0),
+          autoRevokeLeak: Boolean(nextCfg.inviteAutoRevokeOnLeak),
+        })
+        ?.catch(() => {});
+    }
+
+    await logService.record({
+      tenantId,
+      category: 'system',
+      severity: 'action',
+      actorName: req.user!.username,
+      title: `Configuração em massa aplicada a ${rows.length} grupo(s) da comunidade`,
+      actionTaken: 'community_bulk_config',
+      details: { communityId: req.params.id, patch, updatedCount: rows.length },
+    });
+
+    res.json({ success: true, updatedCount: rows.length });
+  }
+
+  public async createCommunity(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const name = String(req.body?.name || '').trim();
+    if (!name) throw new ValidationError('Nome da comunidade é obrigatório.');
+
+    if (req.user!.role !== 'SUPER_ADMIN') {
+      const data = await tenantService.getById(tenantId);
+      const count = await groupsRepository.countCommunities(tenantId);
+      const maxComm = data?.plan?.maxCommunities || 2;
+      if (count >= maxComm) {
+        throw new ForbiddenError(`Seu plano permite no máximo ${maxComm} comunidade(s).`);
+      }
+    }
+
+    const id = uuidv4();
+    const { description, adminGroupJid, adminGroupName } = req.body || {};
+    await groupsRepository.createCommunity({
+      id,
+      tenantId,
+      name,
+      description: description || null,
+      adminGroupJid: adminGroupJid || null,
+      adminGroupName: adminGroupName || null,
+    });
+
+    if (Array.isArray(req.body?.groupIds) && req.body.groupIds.length > 0) {
+      await groupsRepository.assignGroupsToCommunity(tenantId, id, req.body.groupIds, false);
+    }
+
+    await logService.record({
+      tenantId,
+      category: 'system',
+      severity: 'action',
+      actorName: req.user!.username,
+      title: `Comunidade "${name}" criada`,
+      actionTaken: 'community_created',
+      details: { adminGroupJid, adminGroupName },
+    });
+
+    res.json({ success: true, id });
+  }
+
+  public async updateCommunity(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const { name, description, adminGroupJid, adminGroupName, groupIds } = req.body || {};
+    await groupsRepository.updateCommunity({
+      id: String(req.params.id),
+      tenantId,
+      name,
+      description,
+      adminGroupJid,
+      adminGroupName,
+    });
+    if (Array.isArray(groupIds)) {
+      await groupsRepository.assignGroupsToCommunity(tenantId, String(req.params.id), groupIds, true);
+    }
+    res.json({ success: true });
+  }
+
+  public async deleteCommunity(req: Request, res: Response): Promise<void> {
+    await groupsRepository.deleteCommunity(req.effectiveTenantId!, String(req.params.id));
+    res.json({ success: true });
+  }
+
+  public async updateGlobalSettings(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const data = await tenantService.getById(tenantId);
+    if (!data) throw new NotFoundError('Tenant não encontrado.');
+    const merged = deepMergePlain(data.tenant.globalSettings, req.body || {});
+    await groupsRepository.updateTenantGlobalSettings(tenantId, JSON.stringify(merged));
+    res.json({ success: true, globalSettings: merged });
+  }
+
+  public async listGroups(req: Request, res: Response): Promise<void> {
+    const rows = await groupsRepository.listGroups(req.effectiveTenantId!);
+    const groups = rows.map((r) => {
+      let cfg: any = {};
+      let participatingInstances: any[] = [];
+      try {
+        cfg = JSON.parse(r.config_json || '{}');
+      } catch {}
+      try {
+        participatingInstances = JSON.parse(r.participating_instances_json || '[]');
+      } catch {}
+      return {
+        id: r.id,
+        tenantId: r.tenant_id,
+        groupJid: r.group_jid,
+        communityId: r.community_id || null,
+        communityName: r.community_name || null,
+        waParentJid: r.wa_parent_jid || null,
+        isCommunity: Boolean(r.is_community),
+        isCommunityAnnounce: Boolean(r.is_community_announce),
+        adminGroupJidOverride: r.admin_group_jid_override || null,
+        effectiveAdminGroupJid: r.admin_group_jid_override || r.community_admin_group_jid || null,
+        name: r.name,
+        description: r.description || '',
+        participantsCount: Number(r.participants_count || 0),
+        adminsCount: Number(r.admins_count || 0),
+        assignedInstanceId: r.assigned_instance_id || null,
+        botIsAdmin: Boolean(r.bot_is_admin),
+        botRole: r.bot_role || (r.bot_is_admin ? 'ADMIN' : 'MEMBER'),
+        isLocked: Boolean(r.is_locked),
+        participatingInstances: Array.isArray(participatingInstances) ? participatingInstances : [],
+        syncedAt: r.synced_at ? new Date(r.synced_at).toISOString() : null,
+        lastNightState: r.last_night_state || null,
+        inviteCode: r.invite_code || null,
+        inviteUrl: r.invite_url || null,
+        inviteRotatedAt: r.invite_rotated_at ? new Date(r.invite_rotated_at).toISOString() : null,
+        inviteNextRotateAt: r.invite_next_rotate_at ? new Date(r.invite_next_rotate_at).toISOString() : null,
+        inviteAutoRotateHours: Number(r.invite_auto_rotate_hours ?? mergeGroupConfig(cfg).inviteAutoRotateHours ?? 0),
+        inviteAutoRevokeLeak: Boolean(r.invite_auto_revoke_leak ?? mergeGroupConfig(cfg).inviteAutoRevokeOnLeak),
+        inviteLastReason: r.invite_last_reason || null,
+        config: mergeGroupConfig(cfg),
+        updatedAt: r.updated_at,
+      };
+    });
+    res.json({ success: true, groups });
+  }
+
+  public async updateGroup(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const row = await groupsRepository.findGroupById(tenantId, String(req.params.id));
+    if (!row) throw new NotFoundError('Grupo não encontrado.');
+
+    let currentCfg: any = {};
+    try {
+      currentCfg = JSON.parse(row.config_json || '{}');
+    } catch {}
+    const nextCfg = req.body?.config ? mergeGroupConfig(deepMergePlain(currentCfg, req.body.config)) : mergeGroupConfig(currentCfg);
+
+    const communityId = req.body?.communityId !== undefined ? req.body.communityId || null : row.community_id;
+    const assignedInstanceId =
+      req.body?.assignedInstanceId !== undefined ? req.body.assignedInstanceId || null : row.assigned_instance_id;
+    const adminGroupJidOverride =
+      req.body?.adminGroupJidOverride !== undefined ? req.body.adminGroupJidOverride || null : row.admin_group_jid_override;
+
+    await groupsRepository.updateGroupFields({
+      groupId: String(req.params.id),
+      tenantId,
+      communityId,
+      assignedInstanceId,
+      adminGroupJidOverride,
+      configJson: JSON.stringify(nextCfg),
+    });
+
+    await groupsRepository
+      .syncGroupInviteSchedule?.({
+        tenantId,
+        groupId: String(req.params.id),
+        autoRotateHours: Number(nextCfg.inviteAutoRotateHours || 0),
+        autoRevokeLeak: Boolean(nextCfg.inviteAutoRevokeOnLeak),
+      })
+      ?.catch(() => {});
+
+    await logService.record({
+      tenantId,
+      category: 'system',
+      severity: 'info',
+      groupJid: row.group_jid,
+      groupName: row.name,
+      actorName: req.user!.username,
+      title: `Configurações atualizadas para o grupo "${row.name}"`,
+      actionTaken: 'group_config_updated',
+      details: {
+        presentationEnabled: nextCfg.presentationEnabled,
+        presentationMinutes: nextCfg.presentationMinutes,
+        nightModeEnabled: nextCfg.nightModeEnabled,
+        antiLinkMode: nextCfg.antiLinkMode,
+        aiEnabled: nextCfg.aiEnabled,
+      },
+    });
+
+    res.json({ success: true, config: nextCfg });
+  }
+
+  public async updateGroupSetting(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const row = await groupsRepository.findGroupById(tenantId, String(req.params.id));
+    if (!row) throw new NotFoundError('Grupo não encontrado.');
+
+    const action = req.body?.action === 'close' ? 'announcement' : 'not_announcement';
+    const conn = sessionManager.resolveSocketForGroup(tenantId, row.group_jid, row.assigned_instance_id);
+    if (!conn) throw new ValidationError('Nenhum chip conectado para gerenciar este grupo.');
+
+    await conn.sock.groupSettingUpdate(row.group_jid, action);
+    const notice =
+      action === 'announcement'
+        ? '[FECHADO] Grupo fechado manualmente via Painel Administrativo.'
+        : '[ABERTO] Grupo reaberto manualmente via Painel Administrativo.';
+    await sendQueue.sendHumanizedText(conn.instanceId, conn.sock, row.group_jid, notice, { simulateTyping: false });
+    await groupsRepository.updateGroupLockState(row.id, action === 'announcement' ? 'closed' : 'open', action === 'announcement');
+
+    await logService.record({
+      tenantId,
+      instanceId: conn.instanceId,
+      category: 'group_schedule',
+      severity: 'action',
+      groupJid: row.group_jid,
+      groupName: row.name,
+      actorName: req.user!.username,
+      title: `Grupo "${row.name}" ${action === 'announcement' ? 'fechado' : 'aberto'} manualmente`,
+      actionTaken: action === 'announcement' ? 'manual_close' : 'manual_open',
+    });
+
+    res.json({ success: true });
+  }
+
+  public async standardizeRules(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const row = await groupsRepository.findGroupById(tenantId, String(req.params.id));
+    if (!row) throw new NotFoundError('Grupo não encontrado.');
+
+    let cfg: any = {};
+    try {
+      cfg = JSON.parse(row.config_json || '{}');
+    } catch {}
+
+    const result = await fridayEngine.standardizeGroupRules({
+      tenantId,
+      groupName: row.name,
+      rawDraft: String(req.body?.rawDraft || row.description || ''),
+      style: String(req.body?.style || 'Profissional, claro, acolhedor e firme'),
+      presentationMinutes: Number(cfg.presentationMinutes || 120),
+      mode: req.body?.mode === 'local' ? 'local' : 'ai',
+    });
+
+    if (req.body?.applyToWhatsApp) {
+      const conn = sessionManager.resolveSocketForGroup(tenantId, row.group_jid, row.assigned_instance_id);
+      if (!conn) {
+        throw new ValidationError('Chip desconectado; regras geradas mas não aplicadas no WhatsApp.');
+      }
+      await conn.sock.groupUpdateDescription(row.group_jid, result.standardizedText);
+      await groupsRepository.updateGroupDescription(row.id, result.standardizedText);
+      await logService.record({
+        tenantId,
+        instanceId: conn.instanceId,
+        category: 'ai_decision',
+        severity: 'action',
+        groupJid: row.group_jid,
+        groupName: row.name,
+        actorName: req.user!.username,
+        title: `Descrição e Regras padronizadas (PT-BR) aplicadas em "${row.name}"`,
+        actionTaken: 'rules_standardized_applied',
+        details: { text: result.standardizedText },
+      });
+    }
+
+    res.json({ success: true, ...result });
+  }
+
+  public async listJoinRequests(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const row = await groupsRepository.findGroupById(tenantId, String(req.params.id));
+    if (!row) throw new NotFoundError('Grupo não encontrado.');
+    const conn = sessionManager.resolveSocketForGroup(tenantId, row.group_jid, row.assigned_instance_id);
+    if (!conn) throw new ValidationError('Nenhum chip conectado no momento para listar solicitações.');
+    const requests = await (conn.sock as any).groupRequestParticipantsList(row.group_jid).catch(() => []);
+    res.json({ success: true, requests: Array.isArray(requests) ? requests : [] });
+  }
+
+  public async decideJoinRequests(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const participantJids: string[] = Array.isArray(req.body?.participantJids) ? req.body.participantJids : [];
+    const action = req.body?.action === 'reject' ? 'reject' : 'approve';
+    if (!participantJids.length) throw new ValidationError('Selecione ao menos um participante.');
+
+    const row = await groupsRepository.findGroupById(tenantId, String(req.params.id));
+    if (!row) throw new NotFoundError('Grupo não encontrado.');
+
+    let cfg: any = {};
+    try {
+      cfg = mergeGroupConfig(JSON.parse(row.config_json || '{}'));
+    } catch {
+      cfg = mergeGroupConfig({});
+    }
+
+    const conn = sessionManager.resolveSocketForGroup(tenantId, row.group_jid, row.assigned_instance_id);
+    if (!conn) throw new ValidationError('Nenhum chip conectado para executar esta ação.');
+
+    const result = await (conn.sock as any).groupRequestParticipantsUpdate(row.group_jid, participantJids, action);
+
+    await logService.record({
+      tenantId,
+      instanceId: conn.instanceId,
+      category: 'presentation',
+      severity: 'action',
+      groupJid: row.group_jid,
+      groupName: row.name,
+      actorName: req.user!.username,
+      title: `${participantJids.length} solicitação(ões) de entrada ${action === 'approve' ? 'aprovada(s)' : 'rejeitada(s)'} em "${row.name}"`,
+      actionTaken: `join_requests_${action}`,
+    });
+
+    res.json({ success: true, result });
+  }
+
+  public async listRecentMessages(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const row = await groupsRepository.findGroupById(tenantId, String(req.params.id));
+    if (!row) throw new NotFoundError('Grupo não encontrado.');
+    const limit = Math.max(1, Math.min(50, Number(req.query.limit || 25)));
+    const msgs = await groupsRepository.listRecentMessages(tenantId, row.group_jid, limit);
+    res.json({ success: true, messages: msgs.reverse() });
+  }
+
+  public async sendHistory(_req: Request, res: Response): Promise<void> {
+    res.status(410).json({
+      success: false,
+      deprecated: true,
+      sentCount: 0,
+      message: 'Envio de historico no PV foi removido. Utilize o Historico Recente Nativo direto no grupo do WhatsApp.',
+    });
+  }
+
+  public async listScheduledMessages(req: Request, res: Response): Promise<void> {
+    const rows = await groupsRepository.listScheduledMessages(req.effectiveTenantId!);
+    res.json({
+      success: true,
+      schedules: rows.map((r) => {
+        let pollOptions: string[] = [];
+        let weekdays: number[] = [];
+        try {
+          pollOptions = JSON.parse(r.poll_options_json || '[]');
+        } catch {}
+        try {
+          weekdays = JSON.parse(r.weekdays_json || '[]');
+        } catch {}
+        return {
+          id: r.id,
+          tenantId: r.tenant_id,
+          instanceId: r.instance_id || null,
+          groupJid: r.group_jid,
+          groupName: r.group_name || r.group_jid,
+          title: r.title,
+          messageType: r.message_type,
+          messageText: r.message_text,
+          pollOptions,
+          pollSelectableCount: Number(r.poll_selectable_count || 1),
+          scheduleTime: r.schedule_time,
+          weekdays,
+          timezone: r.timezone || 'America/Sao_Paulo',
+          isActive: Boolean(r.is_active),
+          lastSentAt: r.last_sent_at,
+        };
+      }),
+    });
+  }
+
+  public async createScheduledMessage(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const b = req.body || {};
+    const groupJid = String(b.groupJid || '').trim();
+    const title = String(b.title || '').trim() || 'Agendamento';
+    const messageType = b.messageType === 'poll' ? 'poll' : 'text';
+    const messageText = String(b.messageText || '').trim();
+    const scheduleTime = /^\d{2}:\d{2}$/.test(String(b.scheduleTime || '')) ? String(b.scheduleTime) : '09:00';
+    const weekdays = Array.isArray(b.weekdays) && b.weekdays.length > 0 ? b.weekdays.map(Number) : [1, 2, 3, 4, 5];
+    const pollOptions = Array.isArray(b.pollOptions)
+      ? b.pollOptions.map((o: any) => String(o).trim()).filter(Boolean)
+      : [];
+
+    if (!groupJid || !messageText) {
+      throw new ValidationError('Selecione o grupo e preencha a mensagem ou pergunta da enquete.');
+    }
+    if (messageType === 'poll' && pollOptions.length < 2) {
+      throw new ValidationError('Enquetes precisam de pelo menos 2 opções.');
+    }
+
+    const id = uuidv4();
+    await groupsRepository.createScheduledMessage({
+      id,
+      tenantId,
+      instanceId: b.instanceId || null,
+      groupJid,
+      title: title.slice(0, 150),
+      messageType,
+      messageText,
+      pollOptionsJson: JSON.stringify(pollOptions),
+      pollSelectableCount: Math.max(1, Number(b.pollSelectableCount || 1)),
+      scheduleTime,
+      weekdaysJson: JSON.stringify(weekdays),
+      timezone: String(b.timezone || 'America/Sao_Paulo'),
+    });
+    res.json({ success: true, id });
+  }
+
+  public async toggleScheduledMessage(req: Request, res: Response): Promise<void> {
+    await groupsRepository.toggleScheduledMessage(
+      req.effectiveTenantId!,
+      String(req.params.schedId),
+      Boolean(req.body?.isActive)
+    );
+    res.json({ success: true });
+  }
+
+  public async deleteScheduledMessage(req: Request, res: Response): Promise<void> {
+    await groupsRepository.deleteScheduledMessage(req.effectiveTenantId!, String(req.params.schedId));
+    res.json({ success: true });
+  }
+
+  public async listGroupStrikes(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const group = await groupsRepository.findGroupById(tenantId, String(req.params.id));
+    if (!group) throw new NotFoundError('Grupo não encontrado.');
+    const strikes = await groupsRepository.listGroupStrikes(tenantId, group.group_jid);
+    res.json({ success: true, strikes });
+  }
+
+  public async resetMemberStrike(req: Request, res: Response): Promise<void> {
+    await groupsRepository.resetMemberStrikes(req.effectiveTenantId!, String(req.params.memberId));
+    res.json({ success: true });
+  }
+
+  public async getGroupEngagement(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const inactiveDays = Math.max(1, Math.min(365, Number(req.query.inactiveDays || 15)));
+    const group = await groupsRepository.findGroupById(tenantId, String(req.params.id));
+    if (!group) throw new NotFoundError('Grupo não encontrado.');
+    const { topActive, inactiveMembers } = await groupsRepository.getGroupEngagement(
+      tenantId,
+      group.group_jid,
+      inactiveDays
+    );
+    res.json({ success: true, topActive, inactiveMembers, inactiveDays });
+  }
+
+  public async exportMembersCsv(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const group = await groupsRepository.findGroupById(tenantId, String(req.params.id));
+    if (!group) throw new NotFoundError('Grupo não encontrado.');
+    const members = await groupsRepository.listGroupMembersForExport(tenantId, group.group_jid);
+    const csv = buildCsvDocument(
+      ['Nome', 'Telefone', 'JID', 'Status Apresentação', 'Strikes', 'Mensagens', 'Última Interação', 'Entrada'],
+      members.map((m) => [
+        m.member_name || '',
+        m.member_phone || '',
+        m.member_jid,
+        m.presentation_status,
+        m.warns_count || 0,
+        m.message_count || 0,
+        m.last_message_at ? new Date(m.last_message_at).toLocaleString('pt-BR') : '-',
+        m.joined_at ? new Date(m.joined_at).toLocaleString('pt-BR') : '-',
+      ])
+    );
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="membros_${String(req.params.id).slice(0, 8)}.csv"`);
+    res.send(csv);
+  }
+
+  public async getUpcomingEvents(req: Request, res: Response): Promise<void> {
+    const events = await groupScheduler.getUpcomingEvents(req.effectiveTenantId!);
+    res.json({ success: true, events });
+  }
+}
+
+export const groupsController = new GroupsController();

@@ -6,13 +6,26 @@ import { AnimatedCard, AnimatedSheet } from '@/components/animate-ui/components/
 import { GradientText } from '@/components/animate-ui/text/AnimatedText';
 import { AnimatedIconsax } from '@/components/icons/AnimatedIconsax';
 import { GuideBanner } from '@/components/HelpGuide';
-import type { AuditLogEntry } from '@/types';
+import type { AuditLogEntry, DeepNavigationTarget } from '@/types';
 
-export function LogsTab() {
-  const { realtimeLogs, darkMode } = useAuth();
+export function LogsTab({
+  initialTarget,
+  onConsumeTarget,
+}: {
+  initialTarget?: DeepNavigationTarget | null;
+  onConsumeTarget?: () => void;
+} = {}) {
+  const { realtimeLogs } = useAuth();
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
   const [category, setCategory] = useState('all');
   const [severity, setSeverity] = useState('all');
+
+  useEffect(() => {
+    if (!initialTarget) return;
+    if (initialTarget.subTab) setCategory(initialTarget.subTab);
+    if (initialTarget.filter) setSeverity(initialTarget.filter);
+    onConsumeTarget?.();
+  }, [initialTarget, onConsumeTarget]);
   const [search, setSearch] = useState('');
   const [selectedLog, setSelectedLog] = useState<AuditLogEntry | null>(null);
   const [loading, setLoading] = useState(false);
@@ -200,6 +213,18 @@ export function LogsTab() {
         onClose={() => setSelectedLog(null)}
         title="Raio-X Detalhado do Evento"
         subtitle={selectedLog ? new Date(selectedLog.createdAt).toLocaleString('pt-BR') : undefined}
+        icon="document"
+        size="lg"
+        footer={
+          <div className="w-full flex items-center justify-between gap-2">
+            <span className="text-[11px] text-[var(--muted)] font-mono">
+              {selectedLog?.id ? `ID: ${selectedLog.id}` : ''}
+            </span>
+            <RippleButton type="button" variant="secondary" onClick={() => setSelectedLog(null)}>
+              <span>Fechar</span>
+            </RippleButton>
+          </div>
+        }
       >
         {selectedLog && (
           <div className="space-y-4 text-xs">

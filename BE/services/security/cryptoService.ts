@@ -2,18 +2,30 @@ import crypto from 'node:crypto';
 import { env } from '../../config/env.js';
 
 const PREFIX = 'enc:v1:';
+const PREFIX_V2 = 'enc:v2:';
 
-function getDerivedKey(): Buffer {
-  return crypto.scryptSync(env.encryptionSecret, 'nexuswa_crypto_salt_v1', 32);
+// Cache em memória da chave derivada para evitar scryptSync repetitivo sob alta carga
+const derivedKeyCache = new Map<string, Buffer>();
+
+function getDerivedKey(version: 'v1' | 'v2' = 'v1'): Buffer {
+  const cacheKey = `${version}:${crypto.createHash('sha256').update(env.encryptionSecret).digest('hex')}`;
+  const cached = derivedKeyCache.get(cacheKey);
+  if (cached) return cached;
+
+  const salt = version === 'v2' ? 'nexuswa_crypto_salt_v2_hkdf' : 'nexuswa_crypto_salt_v1';
+  const derived = crypto.scryptSync(env.encryptionSecret, salt, 32);
+  if (derivedKeyCache.size > 16) derivedKeyCache.clear();
+  derivedKeyCache.set(cacheKey, derived);
+  return derived;
 }
 
 class CryptoService {
   public encrypt(plaintext: string | null | undefined): string | null {
     const val = String(plaintext || '').trim();
     if (!val) return null;
-    if (val.startsWith(PREFIX)) return val;
+    if (val.startsWith(PREFIX) || val.startsWith(PREFIX_V2)) return val;
 
-    const key = getDerivedKey();
+    const key = getDerivedKey('v1');
     const iv = crypto.randomBytes(12);
     const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
     const encrypted = Buffer.concat([cipher.update(val, 'utf8'), cipher.final()]);
@@ -24,15 +36,18 @@ class CryptoService {
   public decrypt(stored: string | null | undefined): string {
     const val = String(stored || '').trim();
     if (!val) return '';
-    if (!val.startsWith(PREFIX)) {
+    const isV1 = val.startsWith(PREFIX);
+    const isV2 = val.startsWith(PREFIX_V2);
+    if (!isV1 && !isV2) {
       // Compatibilidade retroativa com chaves legadas antes da criptografia
       return val;
     }
     try {
-      const parts = val.slice(PREFIX.length).split(':');
+      const sliceLen = isV2 ? PREFIX_V2.length : PREFIX.length;
+      const parts = val.slice(sliceLen).split(':');
       if (parts.length !== 3) return '';
       const [ivB64, tagB64, dataB64] = parts;
-      const key = getDerivedKey();
+      const key = getDerivedKey(isV2 ? 'v2' : 'v1');
       const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivB64, 'base64'));
       decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
       const decrypted = Buffer.concat([decipher.update(Buffer.from(dataB64, 'base64')), decipher.final()]);
@@ -70,6 +85,20 @@ class CryptoService {
 
   public generateToken(prefix = 'nxw', bytes = 24): string {
     return `${prefix}_${crypto.randomBytes(bytes).toString('hex')}`;
+  }
+
+  public randomBase64Url(bytes = 32): string {
+    return crypto.randomBytes(bytes).toString('base64url');
+  }
+
+  public computePkceS256(codeVerifier: string): string {
+    return crypto.createHash('sha256').update(codeVerifier).digest('base64url');
+  }
+
+  public generatePkcePair(): { codeVerifier: string; codeChallenge: string; method: 'S256' } {
+    const codeVerifier = this.randomBase64Url(48);
+    const codeChallenge = this.computePkceS256(codeVerifier);
+    return { codeVerifier, codeChallenge, method: 'S256' };
   }
 }
 

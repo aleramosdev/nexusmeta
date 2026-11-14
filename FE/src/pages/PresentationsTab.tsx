@@ -2,17 +2,32 @@ import { useEffect, useState } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { apiFetch } from '@/services/api';
 import { IconButton, RippleButton } from '@/components/animate-ui/buttons/AnimatedButtons';
-import { AnimatedCard } from '@/components/animate-ui/components/AnimatedPrimitives';
+import { AnimatedCard, AnimatedDialog } from '@/components/animate-ui/components/AnimatedPrimitives';
 import { GradientText } from '@/components/animate-ui/text/AnimatedText';
 import { AnimatedIconsax } from '@/components/icons/AnimatedIconsax';
 import { GuideBanner } from '@/components/HelpGuide';
-import type { GroupTemplates, PresentationMember } from '@/types';
+import type { DeepNavigationTarget, GroupTemplates, PresentationMember } from '@/types';
 
-export function PresentationsTab() {
-  const { tenant, refreshSession, darkMode } = useAuth();
+export function PresentationsTab({
+  initialTarget,
+  onConsumeTarget,
+}: {
+  initialTarget?: DeepNavigationTarget | null;
+  onConsumeTarget?: () => void;
+} = {}) {
+  const { tenant, refreshSession } = useAuth();
   const [members, setMembers] = useState<PresentationMember[]>([]);
   const [statusFilter, setStatusFilter] = useState('ALL');
+
+  useEffect(() => {
+    if (!initialTarget) return;
+    if (initialTarget.filter) {
+      setStatusFilter(initialTarget.filter);
+    }
+    onConsumeTarget?.();
+  }, [initialTarget, onConsumeTarget]);
   const [loading, setLoading] = useState(false);
+  const [confirmKickMember, setConfirmKickMember] = useState<PresentationMember | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [templates, setTemplates] = useState<GroupTemplates | null>(
     tenant?.globalSettings?.defaultTemplates || null
@@ -202,9 +217,7 @@ export function PresentationsTab() {
                         icon="trash"
                         tone="rose"
                         title="Remover do grupo"
-                        onClick={() => {
-                          if (confirm(`Remover ${m.memberName}?`)) handleAction(m.id, 'kick');
-                        }}
+                        onClick={() => setConfirmKickMember(m)}
                       />
                     </div>
                   </td>
@@ -294,6 +307,40 @@ export function PresentationsTab() {
           </div>
         </AnimatedCard>
       )}
+
+      <AnimatedDialog
+        open={Boolean(confirmKickMember)}
+        onClose={() => setConfirmKickMember(null)}
+        title="Remover Membro do Grupo"
+        subtitle={confirmKickMember?.memberName}
+        icon="trash"
+        size="sm"
+        footer={
+          <>
+            <RippleButton variant="secondary" onClick={() => setConfirmKickMember(null)}>
+              Cancelar
+            </RippleButton>
+            <RippleButton
+              className="bg-rose-600 text-white hover:bg-rose-500"
+              onClick={async () => {
+                if (!confirmKickMember) return;
+                const targetId = confirmKickMember.id;
+                setConfirmKickMember(null);
+                await handleAction(targetId, 'kick');
+              }}
+            >
+              <AnimatedIconsax name="trash" size={16} />
+              <span>Remover Membro</span>
+            </RippleButton>
+          </>
+        }
+      >
+        <p className="text-sm text-[var(--foreground)]/85 leading-relaxed">
+          Tem certeza que deseja remover{' '}
+          <strong className="text-[var(--foreground)]">{confirmKickMember?.memberName}</strong> por apresentação pendente ou
+          descumprimento do prazo?
+        </p>
+      </AnimatedDialog>
     </div>
   );
 }

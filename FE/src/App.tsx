@@ -1,14 +1,19 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Layout } from '@/components/Layout';
+import { OnboardingWizardModal } from '@/components/modals/OnboardingWizardModal';
+import { PwaInstallModal } from '@/components/modals/PwaInstallModal';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { apiFetch, setImpersonateTenantId, setStoredToken } from '@/services/api';
-import type { AppTab } from '@/types';
+import { initPwaListeners, updateDocumentSeoForTab } from '@/services/pwa';
+import type { AppTab, DeepNavigationTarget, OverviewSummary } from '@/types';
 
 const AiTab = lazy(() => import('@/pages/AiTab').then((m) => ({ default: m.AiTab })));
 const AuthPage = lazy(() => import('@/pages/AuthPage').then((m) => ({ default: m.AuthPage })));
 const BillingTab = lazy(() => import('@/pages/BillingTab').then((m) => ({ default: m.BillingTab })));
-const BlacklistTab = lazy(() => import('@/pages/BlacklistTab').then((m) => ({ default: m.BlacklistTab })));
 const CommandsTab = lazy(() => import('@/pages/CommandsTab').then((m) => ({ default: m.CommandsTab })));
+const FaqTutorialsTab = lazy(() =>
+  import('@/pages/FaqTutorialsTab').then((m) => ({ default: m.FaqTutorialsTab }))
+);
 const GroupsTab = lazy(() => import('@/pages/GroupsTab').then((m) => ({ default: m.GroupsTab })));
 const LogsTab = lazy(() => import('@/pages/LogsTab').then((m) => ({ default: m.LogsTab })));
 const ModerationReviewTab = lazy(() =>
@@ -16,9 +21,6 @@ const ModerationReviewTab = lazy(() =>
 );
 const MultiChipTab = lazy(() => import('@/pages/MultiChipTab').then((m) => ({ default: m.MultiChipTab })));
 const OverviewTab = lazy(() => import('@/pages/OverviewTab').then((m) => ({ default: m.OverviewTab })));
-const PresentationsTab = lazy(() =>
-  import('@/pages/PresentationsTab').then((m) => ({ default: m.PresentationsTab }))
-);
 const SuperAdminTab = lazy(() => import('@/pages/SuperAdminTab').then((m) => ({ default: m.SuperAdminTab })));
 const WebhooksTab = lazy(() => import('@/pages/WebhooksTab').then((m) => ({ default: m.WebhooksTab })));
 const WorkflowsTab = lazy(() => import('@/pages/WorkflowsTab').then((m) => ({ default: m.WorkflowsTab })));
@@ -76,11 +78,53 @@ class AppErrorBoundary extends React.Component<
 }
 
 function AppShell() {
-  const { user, loading, refreshSession } = useAuth();
-  const [activeTab, setActiveTab] = useState<AppTab>(() => {
-    const params = new URLSearchParams(window.location.search);
-    return (params.get('tab') as AppTab | null) || 'overview';
+  const { user, tenant, loading, refreshSession } = useAuth();
+  const [navTarget, setNavTarget] = useState<DeepNavigationTarget | null>(() => {
+    const tabParam = new URLSearchParams(window.location.search).get('tab');
+    if (tabParam === 'presentations') return { subTab: 'presentations' };
+    if (tabParam === 'blacklist') return { subTab: 'lists' };
+    return null;
   });
+  const [activeTab, setActiveTab] = useState<AppTab>(() => {
+    const tabParam = new URLSearchParams(window.location.search).get('tab') as AppTab | null;
+    if (tabParam === 'presentations' || tabParam === 'blacklist') return 'reviews';
+    return tabParam || 'overview';
+  });
+  const [securityModalOpen, setSecurityModalOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [installModalOpen, setInstallModalOpen] = useState(false);
+  const autoCheckedTenantRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    updateDocumentSeoForTab(activeTab, tenant?.customBrandName);
+  }, [activeTab, tenant?.customBrandName]);
+
+  const handleNavigate = useCallback((tab: AppTab, target?: DeepNavigationTarget) => {
+    if (target?.openSecurityModal) {
+      setSecurityModalOpen(true);
+      return;
+    }
+    if (target?.openPwaModal) {
+      setInstallModalOpen(true);
+      return;
+    }
+    if (tab === 'presentations') {
+      setNavTarget({ ...target, subTab: 'presentations' });
+      setActiveTab('reviews');
+      return;
+    }
+    if (tab === 'blacklist') {
+      setNavTarget({ ...target, subTab: 'lists' });
+      setActiveTab('reviews');
+      return;
+    }
+    setNavTarget(target ?? null);
+    setActiveTab(tab);
+  }, []);
+
+  const consumeNavTarget = useCallback(() => {
+    setNavTarget(null);
+  }, []);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -96,6 +140,45 @@ function AppShell() {
       window.history.replaceState({}, '', '/?tab=billing');
     }
   }, [user, refreshSession]);
+
+  useEffect(() => {
+    if (!user || !tenant) return;
+    if (user.role !== 'TENANT_OWNER' && user.role !== 'SUPER_ADMIN') return;
+    const onboarding = tenant.globalSettings?.onboarding;
+    if (onboarding?.completedAt || onboarding?.dismissedAt) return;
+    if (autoCheckedTenantRef.current === tenant.id) return;
+    autoCheckedTenantRef.current = tenant.id;
+
+    apiFetch<{ overview: OverviewSummary }>('/api/overview')
+      .then((res) => {
+        const data = res?.overview;
+        const connectedChips = data?.planUsage?.chips?.connected ?? 0;
+        const aiReady = Boolean(data?.planUsage?.ai?.byokConfigured || tenant.hasCustomGeminiKey);
+        const groupsTotal = data?.groupsSummary?.total ?? 0;
+        if (connectedChips === 0 || !aiReady || groupsTotal === 0) {
+          setOnboardingOpen(true);
+        }
+      })
+      .catch(() => {
+        // ignore initial overview check failures
+      });
+  }, [user, tenant]);
+
+  const handleDismissOnboarding = async () => {
+    try {
+      await apiFetch('/api/groups/global-settings', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          onboarding: { dismissedAt: new Date().toISOString() },
+        }),
+      });
+      await refreshSession();
+    } catch {
+      // allow closing even if request fails transiently
+    } finally {
+      setOnboardingOpen(false);
+    }
+  };
 
   if (loading) {
     return (
@@ -120,7 +203,15 @@ function AppShell() {
   }
 
   return (
-    <Layout activeTab={activeTab} onSelectTab={setActiveTab}>
+    <Layout
+      activeTab={activeTab}
+      onSelectTab={(tab) => handleNavigate(tab)}
+      onOpenOnboarding={() => setOnboardingOpen(true)}
+      onOpenInstallModal={() => setInstallModalOpen(true)}
+      securityModalOpen={securityModalOpen}
+      onOpenSecurityModal={() => setSecurityModalOpen(true)}
+      onCloseSecurityModal={() => setSecurityModalOpen(false)}
+    >
       <Suspense
         fallback={
           <div className="py-20 text-center text-xs text-[var(--muted)]">
@@ -128,27 +219,80 @@ function AppShell() {
           </div>
         }
       >
-        {activeTab === 'overview' && <OverviewTab onNavigate={setActiveTab} />}
-        {activeTab === 'multichip' && <MultiChipTab />}
-        {activeTab === 'groups' && <GroupsTab onNavigate={setActiveTab} />}
-        {activeTab === 'presentations' && <PresentationsTab />}
-        {activeTab === 'blacklist' && <BlacklistTab />}
-        {activeTab === 'reviews' && <ModerationReviewTab />}
-        {activeTab === 'commands' && <CommandsTab />}
-        {activeTab === 'ai' && <AiTab />}
+        {activeTab === 'overview' && (
+          <OverviewTab
+            onNavigate={handleNavigate}
+            onOpenOnboarding={() => setOnboardingOpen(true)}
+            onOpenSecurityModal={() => setSecurityModalOpen(true)}
+          />
+        )}
+        {activeTab === 'multichip' && (
+          <MultiChipTab initialTarget={navTarget} onConsumeTarget={consumeNavTarget} />
+        )}
+        {activeTab === 'groups' && (
+          <GroupsTab
+            onNavigate={handleNavigate}
+            initialTarget={navTarget}
+            onConsumeTarget={consumeNavTarget}
+          />
+        )}
+        {activeTab === 'reviews' && (
+          <ModerationReviewTab
+            onNavigate={handleNavigate}
+            initialTarget={navTarget}
+            onConsumeTarget={consumeNavTarget}
+          />
+        )}
+        {activeTab === 'commands' && (
+          <CommandsTab
+            initialTarget={navTarget}
+            onConsumeTarget={consumeNavTarget}
+            onNavigate={handleNavigate}
+          />
+        )}
+        {activeTab === 'ai' && <AiTab onNavigate={handleNavigate} />}
         {activeTab === 'workflows' && <WorkflowsTab />}
-        {activeTab === 'webhooks' && <WebhooksTab />}
-        {activeTab === 'logs' && <LogsTab />}
+        {activeTab === 'webhooks' && (
+          <WebhooksTab initialTarget={navTarget} onConsumeTarget={consumeNavTarget} />
+        )}
+        {activeTab === 'logs' && (
+          <LogsTab initialTarget={navTarget} onConsumeTarget={consumeNavTarget} />
+        )}
         {activeTab === 'billing' && <BillingTab />}
+        {activeTab === 'faq' && (
+          <FaqTutorialsTab
+            initialTarget={navTarget}
+            onConsumeTarget={consumeNavTarget}
+            onNavigate={handleNavigate}
+            onOpenInstallModal={() => setInstallModalOpen(true)}
+            onOpenOnboarding={() => setOnboardingOpen(true)}
+          />
+        )}
         {activeTab === 'superadmin' && user.role === 'SUPER_ADMIN' && (
-          <SuperAdminTab onImpersonated={() => setActiveTab('overview')} />
+          <SuperAdminTab onImpersonated={() => handleNavigate('overview')} />
         )}
       </Suspense>
+      <OnboardingWizardModal
+        open={onboardingOpen}
+        onClose={() => setOnboardingOpen(false)}
+        onDismiss={handleDismissOnboarding}
+        onNavigate={handleNavigate}
+        onOpenSecurityModal={() => setSecurityModalOpen(true)}
+      />
+      <PwaInstallModal
+        open={installModalOpen}
+        onClose={() => setInstallModalOpen(false)}
+        brandName={tenant?.customBrandName || tenant?.name}
+      />
     </Layout>
   );
 }
 
 export default function App() {
+  useEffect(() => {
+    initPwaListeners();
+  }, []);
+
   return (
     <AppErrorBoundary>
       <AuthProvider>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Alert, Button, Card, Input, Label, TextField } from '@heroui/react';
 import { AnimatePresence, motion } from 'motion/react';
 import { apiFetch } from '@/services/api';
@@ -23,6 +23,26 @@ export function AuthPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [shakeTick, setShakeTick] = useState(0);
+  const [oauthProviders, setOauthProviders] = useState<Array<{ id: string; label: string }>>([]);
+
+  useEffect(() => {
+    apiFetch<{ providers?: Array<{ id: string; label: string }> }>('/api/auth/oauth/providers', { skipAuth: true })
+      .then((res) => {
+        if (Array.isArray(res.providers)) setOauthProviders(res.providers);
+      })
+      .catch(() => {});
+
+    if (typeof window !== 'undefined') {
+      const qs = new URLSearchParams(window.location.search);
+      const oauthErr = qs.get('oauth_error');
+      if (oauthErr) {
+        setError(oauthErr);
+        qs.delete('oauth_error');
+        const nextUrl = window.location.pathname + (qs.toString() ? `?${qs.toString()}` : '');
+        window.history.replaceState(null, '', nextUrl);
+      }
+    }
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -365,6 +385,35 @@ export function AuthPage() {
                       </button>
                     )}
                   </div>
+
+                  {mode === 'login' && oauthProviders.length > 0 && (
+                    <div className="pt-3 space-y-2">
+                      <div className="relative flex items-center justify-center">
+                        <div className="border-t border-[var(--separator)] w-full" />
+                        <span className="px-2.5 text-[10px] uppercase tracking-wider text-[var(--muted)] bg-[var(--surface)] shrink-0">
+                          ou entre via OAuth 2.0 / SSO
+                        </span>
+                        <div className="border-t border-[var(--separator)] w-full" />
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {oauthProviders.map((prov) => (
+                          <Button
+                            key={prov.id}
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            onPress={() => {
+                              window.location.href = `/api/auth/oauth/${encodeURIComponent(prov.id)}/start?redirect=/`;
+                            }}
+                            className="rounded-xl text-xs font-semibold justify-center"
+                          >
+                            <AnimatedIconsax name="login" size={14} />
+                            <span>Entrar com {prov.label}</span>
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   <div className="pt-2 border-t border-[var(--separator)] text-[11px] text-[var(--muted)] text-center">
                     Novas contas e renovações são gerenciadas diretamente pelo Administrador Master.

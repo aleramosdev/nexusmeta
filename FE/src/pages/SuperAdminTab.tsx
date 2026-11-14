@@ -4,8 +4,10 @@ import { apiFetch } from '@/services/api';
 import { IconButton, RippleButton } from '@/components/animate-ui/buttons/AnimatedButtons';
 import {
   AnimatedCard,
+  AnimatedDialog,
   AnimatedSheet,
   AnimatedSwitch,
+  AnimatedTabs,
 } from '@/components/animate-ui/components/AnimatedPrimitives';
 import { CountingNumber, GradientText } from '@/components/animate-ui/text/AnimatedText';
 import { AnimatedIconsax } from '@/components/icons/AnimatedIconsax';
@@ -79,14 +81,23 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
   const [search, setSearch] = useState('');
 
   const [modalOpen, setModalOpen] = useState(false);
+  const [clientTab, setClientTab] = useState<'identity' | 'address' | 'billing'>('identity');
   const [editingTenantId, setEditingTenantId] = useState<string | null>(null);
   const [form, setForm] = useState<ClientFormState>(EMPTY_FORM);
   const [submitting, setSubmitting] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [showClientPassword, setShowClientPassword] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const [confirmAction, setConfirmAction] = useState<
+    { kind: 'delete_tenant'; id: string; name: string } | { kind: 'delete_plan'; pl: any } | null
+  >(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   const [planModalOpen, setPlanModalOpen] = useState(false);
   const [editingPlanId, setEditingPlanId] = useState<string | null>(null);
   const [planSaving, setPlanSaving] = useState(false);
+  const [planModalError, setPlanModalError] = useState<string | null>(null);
   const [planForm, setPlanForm] = useState({
     name: '',
     description: '',
@@ -104,6 +115,7 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
 
   const openCreatePlanModal = () => {
     setEditingPlanId(null);
+    setPlanModalError(null);
     setPlanForm({
       name: '',
       description: '',
@@ -123,6 +135,7 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
 
   const openEditPlanModal = (pl: any) => {
     setEditingPlanId(pl.id);
+    setPlanModalError(null);
     const feats = Array.isArray(pl.features) ? pl.features : [];
     setPlanForm({
       name: pl.name || '',
@@ -143,6 +156,11 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
 
   const handleSavePlan = async (e: React.FormEvent) => {
     e.preventDefault();
+    setPlanModalError(null);
+    if (!planForm.name.trim()) {
+      setPlanModalError('Informe o nome do plano antes de salvar.');
+      return;
+    }
     setPlanSaving(true);
     setFeedback(null);
     try {
@@ -180,7 +198,7 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
       setPlanModalOpen(false);
       await loadAll();
     } catch (err: any) {
-      setFeedback({ type: 'err', text: err?.message || 'Erro ao salvar plano.' });
+      setPlanModalError(err?.message || 'Erro ao salvar plano.');
     } finally {
       setPlanSaving(false);
     }
@@ -200,6 +218,26 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
       await loadAll();
     } catch (err: any) {
       setFeedback({ type: 'err', text: err?.message || 'Erro ao remover plano.' });
+    }
+  };
+
+  const executeConfirmAction = async () => {
+    if (!confirmAction) return;
+    setConfirmBusy(true);
+    try {
+      if (confirmAction.kind === 'delete_tenant') {
+        await apiFetch(`/api/super-admin/tenants/${confirmAction.id}`, { method: 'DELETE' });
+        setFeedback({ type: 'ok', text: `Cliente "${confirmAction.name}" excluído permanentemente.` });
+        await loadAll();
+      } else if (confirmAction.kind === 'delete_plan') {
+        await handleDeletePlan(confirmAction.pl);
+      }
+      setConfirmAction(null);
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err?.message || 'Falha ao executar ação.' });
+      setConfirmAction(null);
+    } finally {
+      setConfirmBusy(false);
     }
   };
 
@@ -226,6 +264,9 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
 
   const openCreateModal = () => {
     setEditingTenantId(null);
+    setClientTab('identity');
+    setModalError(null);
+    setShowClientPassword(false);
     setForm({
       ...EMPTY_FORM,
       planId: plans[1]?.id || plans[0]?.id || 'plan-pro',
@@ -235,6 +276,9 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
 
   const openEditModal = (t: SuperAdminTenant) => {
     setEditingTenantId(t.id);
+    setClientTab('identity');
+    setModalError(null);
+    setShowClientPassword(false);
     setForm({
       name: t.ownerName || '',
       username: t.ownerUsername || '',
@@ -268,8 +312,24 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
 
   const handleSaveModal = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSubmitting(true);
     setFeedback(null);
+    setModalError(null);
+    if (!form.name.trim()) {
+      setClientTab('identity');
+      setModalError('Informe o Nome Completo do responsável na aba 1.');
+      return;
+    }
+    if (!form.email.trim()) {
+      setClientTab('billing');
+      setModalError('Informe o E-mail Principal de acesso na aba 3.');
+      return;
+    }
+    if (form.password.trim().length > 0 && form.password.trim().length < 6) {
+      setClientTab('billing');
+      setModalError('A senha deve ter no mínimo 6 caracteres (ou deixe vazia para manter/padrão).');
+      return;
+    }
+    setSubmitting(true);
     try {
       if (editingTenantId) {
         await apiFetch(`/api/super-admin/tenants/${editingTenantId}`, {
@@ -321,7 +381,7 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
       setModalOpen(false);
       await loadAll();
     } catch (err: any) {
-      setFeedback({ type: 'err', text: err?.message || 'Erro ao salvar cadastro.' });
+      setModalError(err?.message || 'Erro ao salvar cadastro.');
     } finally {
       setSubmitting(false);
     }
@@ -592,11 +652,7 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
                         icon="trash"
                         tone="rose"
                         title="Excluir Cliente"
-                        onClick={async () => {
-                          if (!confirm(`Excluir permanentemente "${t.name}"?`)) return;
-                          await apiFetch(`/api/super-admin/tenants/${t.id}`, { method: 'DELETE' });
-                          await loadAll();
-                        }}
+                        onClick={() => setConfirmAction({ kind: 'delete_tenant', id: t.id, name: t.name })}
                       />
                     </div>
                   </td>
@@ -696,8 +752,8 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleDeletePlan(pl)}
-                  className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-400 transition"
+                  onClick={() => setConfirmAction({ kind: 'delete_plan', pl })}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-400 transition cursor-pointer"
                 >
                   Excluir
                 </button>
@@ -712,8 +768,34 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
         onClose={() => setPlanModalOpen(false)}
         title={editingPlanId ? `Editar Plano — ${planForm.name}` : 'Novo Plano SaaS (Somente Software BYO)'}
         subtitle="Defina preços acessíveis e limites operacionais. Clientes conectam seus próprios chips e chaves de IA."
+        icon="tag"
+        size="lg"
+        footer={
+          <>
+            <span className="text-[11px] text-[var(--muted)]">Planos BYO não consomem créditos do servidor</span>
+            <div className="flex items-center gap-2">
+              <RippleButton type="button" variant="secondary" onClick={() => setPlanModalOpen(false)}>
+                <span>Cancelar</span>
+              </RippleButton>
+              <RippleButton
+                type="button"
+                disabled={planSaving}
+                onClick={() => (document.getElementById('plan-editor-form') as HTMLFormElement | null)?.requestSubmit()}
+              >
+                <AnimatedIconsax name="tickCircle" size={16} />
+                <span>{planSaving ? 'Salvando...' : editingPlanId ? 'Salvar Plano' : 'Criar Plano'}</span>
+              </RippleButton>
+            </div>
+          </>
+        }
       >
-        <form onSubmit={handleSavePlan} className="space-y-4 text-xs">
+        <form id="plan-editor-form" noValidate onSubmit={handleSavePlan} className="space-y-4 text-xs">
+          {planModalError && (
+            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 flex items-center gap-2">
+              <AnimatedIconsax name="warning" size={16} className="shrink-0" />
+              <span>{planModalError}</span>
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-[var(--muted)] mb-1">Nome do Plano *</label>
@@ -820,32 +902,21 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
             />
           </div>
 
-          <div className="flex flex-wrap gap-4">
-            <label className="inline-flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <div className="p-3 rounded-xl bg-[var(--surface-secondary)]/60 border border-[var(--border)]">
+              <AnimatedSwitch
                 checked={planForm.isActive}
-                onChange={(e) => setPlanForm({ ...planForm, isActive: e.target.checked })}
+                onCheckedChange={(v) => setPlanForm({ ...planForm, isActive: v })}
+                label="Plano ativo para contratação"
               />
-              <span>Plano ativo para contratação</span>
-            </label>
-            <label className="inline-flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
+            </div>
+            <div className="p-3 rounded-xl bg-[var(--surface-secondary)]/60 border border-[var(--border)]">
+              <AnimatedSwitch
                 checked={planForm.allowGlobalAiKey}
-                onChange={(e) => setPlanForm({ ...planForm, allowGlobalAiKey: e.target.checked })}
+                onCheckedChange={(v) => setPlanForm({ ...planForm, allowGlobalAiKey: v })}
+                label="Permitir chave global do SaaS (desmarcado = BYO)"
               />
-              <span>Permitir chave global do SaaS (deixe desmarcado no modelo BYO)</span>
-            </label>
-          </div>
-
-          <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border)]">
-            <RippleButton type="button" variant="secondary" onClick={() => setPlanModalOpen(false)}>
-              <span>Cancelar</span>
-            </RippleButton>
-            <RippleButton type="submit" disabled={planSaving}>
-              <span>{planSaving ? 'Salvando...' : editingPlanId ? 'Salvar Plano' : 'Criar Plano'}</span>
-            </RippleButton>
+            </div>
           </div>
         </form>
       </AnimatedSheet>
@@ -896,10 +967,52 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
         onClose={() => setModalOpen(false)}
         title={editingTenantId ? `Editar Cadastro — ${form.workspaceName || form.name}` : 'Cadastrar Novo Cliente / Usuário'}
         subtitle="Preencha os dados completos do titular, endereço, vencimento mensal e plano de acesso."
+        icon="securityUser"
+        size="xl"
+        headerExtra={
+          <AnimatedTabs
+            value={clientTab}
+            onChange={(next) => {
+              setModalError(null);
+              setClientTab(next);
+            }}
+            tabs={[
+              { id: 'identity', label: '1. Dados Pessoais', icon: 'userTick' },
+              { id: 'address', label: '2. Endereço', icon: 'global' },
+              { id: 'billing', label: '3. Acesso & Cobrança', icon: 'card' },
+            ]}
+          />
+        }
+        footer={
+          <>
+            <span className="text-[11px] text-[var(--muted)]">
+              Obrigatórios (*): Nome Completo (Aba 1) e E-mail Principal (Aba 3)
+            </span>
+            <div className="flex items-center gap-2">
+              <RippleButton type="button" variant="secondary" onClick={() => setModalOpen(false)}>
+                <span>Cancelar</span>
+              </RippleButton>
+              <RippleButton
+                type="button"
+                disabled={submitting}
+                onClick={() => (document.getElementById('tenant-editor-form') as HTMLFormElement | null)?.requestSubmit()}
+              >
+                <AnimatedIconsax name="tickCircle" size={16} />
+                <span>{submitting ? 'Salvando...' : editingTenantId ? 'Salvar Alterações' : 'Criar Cliente & Gerar Acesso'}</span>
+              </RippleButton>
+            </div>
+          </>
+        }
       >
-        <form onSubmit={handleSaveModal} className="space-y-5 text-xs">
+        <form id="tenant-editor-form" noValidate onSubmit={handleSaveModal} className="space-y-4 text-xs">
+          {modalError && (
+            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 flex items-center gap-2">
+              <AnimatedIconsax name="warning" size={16} className="shrink-0" />
+              <span>{modalError}</span>
+            </div>
+          )}
           {/* Bloco 1: Identidade e Contato */}
-          <div className="space-y-3">
+          <div className={clientTab === 'identity' ? 'space-y-3' : 'hidden'}>
             <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)]">
               1. Dados Pessoais & Contato
             </div>
@@ -969,7 +1082,7 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
           </div>
 
           {/* Bloco 2: Endereço */}
-          <div className="space-y-3 pt-3 border-t border-[var(--separator)]">
+          <div className={clientTab === 'address' ? 'space-y-3' : 'hidden'}>
             <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)]">
               2. Endereço Residencial / Comercial
             </div>
@@ -1049,7 +1162,7 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
           </div>
 
           {/* Bloco 3: Acesso e Cobrança */}
-          <div className="space-y-3 pt-3 border-t border-[var(--separator)]">
+          <div className={clientTab === 'billing' ? 'space-y-3' : 'hidden'}>
             <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)]">
               3. Credenciais de Acesso & Cobrança
             </div>
@@ -1079,14 +1192,24 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
                 <label className="block text-[var(--muted)] mb-1">
                   {editingTenantId ? 'Nova Senha (vazio mantém)' : 'Senha Inicial *'}
                 </label>
-                <input
-                  type="text"
-                  required={!editingTenantId}
-                  value={form.password}
-                  onChange={(e) => setForm({ ...form, password: e.target.value })}
-                  placeholder="Mín. 6 caracteres"
-                  className="nwa-input"
-                />
+                <div className="relative flex items-center">
+                  <input
+                    type={showClientPassword ? 'text' : 'password'}
+                    required={!editingTenantId}
+                    value={form.password}
+                    onChange={(e) => setForm({ ...form, password: e.target.value })}
+                    placeholder={editingTenantId ? 'Deixe vazio para manter' : 'Mín. 6 caracteres'}
+                    className="nwa-input pr-10"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowClientPassword((prev) => !prev)}
+                    title={showClientPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                    className="absolute right-2.5 text-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer"
+                  >
+                    <AnimatedIconsax name={showClientPassword ? 'eyeSlash' : 'eye'} size={15} />
+                  </button>
+                </div>
               </div>
               <div>
                 <label className="block text-[var(--muted)] mb-1">Plano</label>
@@ -1188,33 +1311,60 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
               </div>
             </div>
 
-            <div className="flex flex-wrap gap-5 pt-1">
-              <AnimatedSwitch
-                checked={form.autoRenew}
-                onCheckedChange={(v) => setForm({ ...form, autoRenew: v })}
-                label="Renovação Automática"
-              />
-              {editingTenantId && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div className="p-3 rounded-xl bg-[var(--surface-secondary)]/60 border border-[var(--border)]">
                 <AnimatedSwitch
-                  checked={form.ownerActive}
-                  onCheckedChange={(v) => setForm({ ...form, ownerActive: v })}
-                  label="Login do Usuário Ativo"
+                  checked={form.autoRenew}
+                  onCheckedChange={(v) => setForm({ ...form, autoRenew: v })}
+                  label="Renovação Automática"
                 />
+              </div>
+              {editingTenantId && (
+                <div className="p-3 rounded-xl bg-[var(--surface-secondary)]/60 border border-[var(--border)]">
+                  <AnimatedSwitch
+                    checked={form.ownerActive}
+                    onCheckedChange={(v) => setForm({ ...form, ownerActive: v })}
+                    label="Login do Usuário Ativo"
+                  />
+                </div>
               )}
             </div>
           </div>
-
-          <div className="flex justify-end gap-2 pt-3 border-t border-[var(--separator)]">
-            <RippleButton type="button" variant="secondary" onClick={() => setModalOpen(false)}>
-              <span>Cancelar</span>
-            </RippleButton>
-            <RippleButton type="submit" disabled={submitting}>
-              <AnimatedIconsax name="tickCircle" size={16} />
-              <span>{submitting ? 'Salvando...' : editingTenantId ? 'Salvar Alterações' : 'Criar Cliente & Gerar Acesso'}</span>
-            </RippleButton>
-          </div>
         </form>
       </AnimatedSheet>
+
+      <AnimatedDialog
+        open={Boolean(confirmAction)}
+        onClose={() => !confirmBusy && setConfirmAction(null)}
+        title={confirmAction?.kind === 'delete_plan' ? 'Remover Plano SaaS' : 'Excluir Cliente Permanentemente'}
+        subtitle="Esta ação afeta diretamente os dados do catálogo ou workspace selecionado."
+        icon="warning"
+        size="sm"
+        footer={
+          <>
+            <RippleButton type="button" variant="secondary" disabled={confirmBusy} onClick={() => setConfirmAction(null)}>
+              <span>Cancelar</span>
+            </RippleButton>
+            <RippleButton type="button" variant="danger" disabled={confirmBusy} onClick={executeConfirmAction}>
+              <AnimatedIconsax name="trash" size={15} />
+              <span>{confirmBusy ? 'Processando...' : 'Confirmar Exclusão'}</span>
+            </RippleButton>
+          </>
+        }
+      >
+        <div className="text-xs text-[var(--foreground)] leading-relaxed">
+          {confirmAction?.kind === 'delete_tenant' ? (
+            <>
+              Tem certeza que deseja excluir permanentemente o workspace{' '}
+              <strong>"{confirmAction.name}"</strong>, seus grupos, chips e registros vinculados?
+            </>
+          ) : confirmAction?.kind === 'delete_plan' ? (
+            <>
+              Confirmar remoção do plano <strong>"{confirmAction.pl?.name}"</strong>? Se houver assinantes vinculados, o plano será arquivado/desativado com segurança.
+            </>
+          ) : null}
+        </div>
+      </AnimatedDialog>
     </div>
   );
 }

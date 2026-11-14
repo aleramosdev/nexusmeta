@@ -1,13 +1,28 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import cors from 'cors';
-import express, { type NextFunction, type Request, type Response } from 'express';
+import express, { type Request, type Response } from 'express';
+import { getDbHealthMetrics } from '../BD/connection.js';
 import { env } from './config/env.js';
+import { oauthController } from './controllers/oauthController.js';
+import { requireAuth } from './middlewares/auth.middleware.js';
 import {
+  asyncHandler,
+  compressionMiddleware,
+  globalErrorHandler,
+  requestContextMiddleware,
+} from './middlewares/http.middleware.js';
+import {
+  aiRateLimiter,
   apiRateLimiter,
+  buildCorsOptions,
   gatewayRateLimiter,
   loginRateLimiter,
+  oauthRateLimiter,
+  passwordResetRateLimiter,
+  sanitizeRequestPayload,
   securityHeaders,
+  twoFactorRateLimiter,
 } from './middlewares/security.middleware.js';
 import aiRoutes from './routes/ai.routes.js';
 import authRoutes from './routes/auth.routes.js';
@@ -16,10 +31,14 @@ import blacklistRoutes from './routes/blacklist.routes.js';
 import commandsRoutes from './routes/commands.routes.js';
 import credentialsRoutes from './routes/credentials.routes.js';
 import gatewayRoutes from './routes/gateway.routes.js';
+import groupModulesRoutes, { publicGamesRouter } from './routes/groupModules.routes.js';
 import groupsRoutes from './routes/groups.routes.js';
 import instancesRoutes from './routes/instances.routes.js';
 import logsRoutes from './routes/logs.routes.js';
 import moderationRoutes from './routes/moderation.routes.js';
+import modulesRoutes from './routes/modules.routes.js';
+import oauthRoutes from './routes/oauth.routes.js';
+import overviewRoutes from './routes/overview.routes.js';
 import presentationsRoutes from './routes/presentations.routes.js';
 import superAdminRoutes from './routes/superAdmin.routes.js';
 import webhooksRoutes from './routes/webhooks.routes.js';
@@ -28,55 +47,212 @@ import workflowsRoutes from './routes/workflows.routes.js';
 export function createApp() {
   const app = express();
 
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
-  app.use(securityHeaders);
-  app.use(
-    cors({
-      origin: env.corsOrigin === '*' ? true : env.corsOrigin,
-      credentials: true,
-    })
-  );
-  app.use(express.json({ limit: '10mb' }));
-  app.use(express.urlencoded({ extended: true }));
 
-  // Healthcheck obrigatório para Railway / Docker
-  app.get('/api/health', (_req, res) => {
+  // 1. Correlação Request-Id + AsyncLocalStorage + Telemetria HTTP
+  app.use(requestContextMiddleware);
+
+  // 2. Redirecionamento opcional HTTP -> HTTPS (mantendo /api/health acessível para probes internos)
+  if (env.httpsEnabled && env.forceHttps) {
+    app.use((req: Request, res: Response, next) => {
+      const forwardedProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+      if (req.secure || forwardedProto === 'https' || req.path === '/api/health') {
+        next();
+        return;
+      }
+      const rawHost = String(req.headers.host || 'localhost').replace(/[^\w.\-:[\]]/g, '');
+      const hostname = rawHost.split(':')[0] || 'localhost';
+      const portSuffix = env.httpsPort === 443 ? '' : `:${env.httpsPort}`;
+      res.redirect(301, `https://${hostname}${portSuffix}${req.originalUrl}`);
+    });
+  }
+
+  // 3. Headers de Segurança (CSP, HSTS condicional, COOP/CORP, nosniff) + CORS estrito + Gzip
+  app.use(securityHeaders);
+  const corsOptions = buildCorsOptions();
+  app.use(cors(corsOptions));
+  app.options('*', cors(corsOptions));
+  app.use(compressionMiddleware);
+
+  // 4. Parser seguro com teto anti-DoS (2MB) + Proteção contra Prototype Pollution / Null Bytes / Profundidade
+  app.use(express.json({ limit: '2mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '2mb' }));
+  app.use(sanitizeRequestPayload);
+
+  // 5. Healthchecks (público enxuto para Railway/Docker + diagnóstico autenticado)
+  app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
+      ok: true,
       status: 'ok',
-      service: 'NexusWA SaaS Platform',
-      uptime: Math.floor(process.uptime()),
+      service: 'nexuswa-backend',
+      version: '2.0',
       timestamp: new Date().toISOString(),
     });
   });
 
-  // Rotas da API v3 + Rate Limiters
-  app.use('/api/auth/login', loginRateLimiter);
-  app.use('/api/auth/forgot-password', loginRateLimiter);
-  app.use('/api/auth/reset-password', loginRateLimiter);
-  app.use('/api', apiRateLimiter);
-  app.use('/api/auth', authRoutes);
-  app.use('/api/super-admin', superAdminRoutes);
-  app.use('/api/instances', instancesRoutes);
-  app.use('/api/groups', groupsRoutes);
-  app.use('/api/presentations', presentationsRoutes);
-  app.use('/api/blacklist', blacklistRoutes);
-  app.use('/api/commands', commandsRoutes);
-  app.use('/api/ai', aiRoutes);
-  app.use('/api/credentials', credentialsRoutes);
-  app.use('/api/moderation', moderationRoutes);
-  app.use('/api/webhooks', webhooksRoutes);
-  app.use('/api/workflows', workflowsRoutes);
-  app.use('/api/billing', billingRoutes);
-  app.use('/api/logs', logsRoutes);
-  app.use('/api/gateway', gatewayRateLimiter, gatewayRoutes);
+  app.get(
+    '/api/health/deep',
+    requireAuth,
+    asyncHandler(async (_req: Request, res: Response) => {
+      const db = await getDbHealthMetrics();
+      const mem = process.memoryUsage();
+      res.status(db.mainOk ? 200 : 503).json({
+        ok: db.mainOk,
+        status: db.mainOk ? 'UP' : 'DEGRADED',
+        db,
+        tls: {
+          httpsEnabled: env.httpsEnabled,
+          forceHttps: env.forceHttps,
+          httpsPort: env.httpsEnabled ? env.httpsPort : null,
+        },
+        runtime: {
+          nodeVersion: process.version,
+          uptimeSeconds: Math.round(process.uptime()),
+          rssMb: Math.round(mem.rss / 1024 / 1024),
+          heapUsedMb: Math.round(mem.heapUsed / 1024 / 1024),
+        },
+        timestamp: new Date().toISOString(),
+      });
+    })
+  );
 
-  // Qualquer rota /api não encontrada retorna JSON 404
-  app.all('/api/*', (_req, res) => {
-    res.status(404).json({ success: false, error: 'Endpoint da API não encontrado.' });
+  // 6. Discovery OAuth 2.0 / OpenID Connect
+  app.get('/.well-known/openid-configuration', (req, res) => oauthController.openIdConfig(req, res));
+  app.get('/.well-known/oauth-authorization-server', (req, res) => oauthController.openIdConfig(req, res));
+
+  // 7. Router versionado da API (/api e /api/v1 compartilham o mesmo pipeline MVC e Rate Limiters)
+  const apiRouter = express.Router();
+
+  apiRouter.use('/auth/login', loginRateLimiter);
+  apiRouter.use('/auth/2fa', twoFactorRateLimiter);
+  apiRouter.use('/auth/forgot-password', passwordResetRateLimiter);
+  apiRouter.use('/auth/reset-password', passwordResetRateLimiter);
+  apiRouter.use('/auth/oauth', oauthRateLimiter);
+  apiRouter.use('/oauth', oauthRateLimiter);
+  apiRouter.use('/ai', aiRateLimiter);
+  apiRouter.use(apiRateLimiter);
+
+  apiRouter.use('/auth', authRoutes);
+  apiRouter.use('/oauth', oauthRoutes);
+  apiRouter.use('/overview', overviewRoutes);
+  apiRouter.use('/super-admin', superAdminRoutes);
+  apiRouter.use('/instances', instancesRoutes);
+  apiRouter.use('/groups', groupsRoutes);
+  apiRouter.use('/presentations', presentationsRoutes);
+  apiRouter.use('/blacklist', blacklistRoutes);
+  apiRouter.use('/commands', commandsRoutes);
+  apiRouter.use('/ai', aiRoutes);
+  apiRouter.use('/credentials', credentialsRoutes);
+  apiRouter.use('/moderation', moderationRoutes);
+  apiRouter.use('/webhooks', webhooksRoutes);
+  apiRouter.use('/workflows', workflowsRoutes);
+  apiRouter.use('/billing', billingRoutes);
+  apiRouter.use('/logs', logsRoutes);
+  apiRouter.use('/modules', groupModulesRoutes);
+  apiRouter.use('/system-modules', modulesRoutes);
+  apiRouter.use('/gateway', gatewayRateLimiter, gatewayRoutes);
+
+  apiRouter.all('*', (_req, res) => {
+    res.status(404).json({ success: false, code: 'NOT_FOUND', error: 'Endpoint da API não encontrado.' });
+  });
+
+  app.use('/api/v1', apiRouter);
+  app.use('/api', apiRouter);
+
+  // Páginas públicas interativas (Games WebApp)
+  app.use('/games', publicGamesRouter);
+
+  // Rotas públicas de SEO & PWA (manifest, Service Worker, robots.txt e sitemap.xml)
+  const publicDir = path.resolve(process.cwd(), 'public');
+  const fePublicDir = path.resolve(process.cwd(), 'FE', 'public');
+  const resolveStaticAsset = (filename: string): string | null => {
+    const prodPath = path.join(publicDir, filename);
+    if (fs.existsSync(prodPath)) return prodPath;
+    const devPath = path.join(fePublicDir, filename);
+    if (fs.existsSync(devPath)) return devPath;
+    return null;
+  };
+
+  app.get('/manifest.webmanifest', (_req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    const file = resolveStaticAsset('manifest.webmanifest');
+    if (file) {
+      res.sendFile(file);
+      return;
+    }
+    res.json({
+      name: 'NexusWA — Automação, Moderação e IA para Comunidades WhatsApp',
+      short_name: 'NexusWA',
+      start_url: '/?tab=overview&source=pwa',
+      scope: '/',
+      display: 'standalone',
+      background_color: '#090d16',
+      theme_color: '#10b981',
+      icons: [
+        { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
+        { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
+      ],
+    });
+  });
+
+  app.get('/sw.js', (_req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Service-Worker-Allowed', '/');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    const file = resolveStaticAsset('sw.js');
+    if (file) {
+      res.sendFile(file);
+      return;
+    }
+    res.send('self.addEventListener("install",()=>self.skipWaiting());self.addEventListener("activate",e=>e.waitUntil(self.clients.claim()));');
+  });
+
+  app.get('/robots.txt', (_req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    const base = String(env.publicAppUrl || 'http://localhost:3000').replace(/\/+$/, '');
+    res.send(
+      [
+        'User-agent: *',
+        'Allow: /',
+        'Disallow: /api/',
+        'Disallow: /oauth/',
+        `Sitemap: ${base}/sitemap.xml`,
+      ].join('\n')
+    );
+  });
+
+  app.get('/sitemap.xml', (_req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    const base = String(env.publicAppUrl || 'http://localhost:3000').replace(/\/+$/, '');
+    const tabs = [
+      'overview',
+      'multichip',
+      'ai',
+      'groups',
+      'commands',
+      'reviews',
+      'workflows',
+      'webhooks',
+      'logs',
+      'billing',
+      'faq',
+    ];
+    const lastmod = new Date().toISOString().slice(0, 10);
+    const urlsXml = [
+      `  <url><loc>${base}/</loc><lastmod>${lastmod}</lastmod><changefreq>daily</changefreq><priority>1.0</priority></url>`,
+      ...tabs.map(
+        (t) =>
+          `  <url><loc>${base}/?tab=${t}</loc><lastmod>${lastmod}</lastmod><changefreq>weekly</changefreq><priority>${t === 'faq' ? '0.9' : '0.8'}</priority></url>`
+      ),
+    ].join('\n');
+    res.send(
+      `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlsXml}\n</urlset>`
+    );
   });
 
   // Frontend estático compilado pelo Vite em /public
-  const publicDir = path.resolve(process.cwd(), 'public');
   if (fs.existsSync(publicDir)) {
     app.use(express.static(publicDir));
     app.get('*', (_req, res) => {
@@ -89,19 +265,8 @@ export function createApp() {
     });
   }
 
-  // Error Handler global
-  app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
-    const status = Number(err?.status) || 500;
-    console.error('[HTTP Error]', err?.message || err);
-    const safeError =
-      status >= 500 && env.nodeEnv === 'production'
-        ? 'Erro interno no servidor.'
-        : err?.message || 'Erro interno no servidor.';
-    res.status(status).json({
-      success: false,
-      error: safeError,
-    });
-  });
+  // Error Handler global centralizado (trata 413 PayloadTooLarge, 400 MalformedJSON, AppError, etc.)
+  app.use(globalErrorHandler);
 
   return app;
 }

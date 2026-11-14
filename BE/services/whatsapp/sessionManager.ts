@@ -2,6 +2,7 @@ import makeWASocket, {
   Browsers,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  WAMessageStubType,
   proto,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
@@ -30,6 +31,9 @@ import { cleanJidDigits, jidResolver } from './jidResolver.js';
 import { moderationEngine } from './moderationEngine.js';
 import { clearInstanceAuthState, useMySQLAuthState } from './mysqlAuthState.js';
 import { sendQueue } from './sendQueue.js';
+import { automationExtrasService } from './automationExtrasService.js';
+import { levelingService } from './levelingService.js';
+import { x9Service } from './x9Service.js';
 
 export interface InstanceRuntime {
   id: string;
@@ -148,6 +152,7 @@ class WhatsAppSessionManager {
       failoverPriority: Number(r.failover_priority ?? 1),
       notes: r.notes || '',
     };
+    sendQueue.setInstancePacing(rt.id, rt.minDelayMs, rt.maxDelayMs);
     this.instances.set(instanceId, rt);
     return rt;
   }
@@ -179,6 +184,7 @@ class WhatsAppSessionManager {
       autoSyncOnConnect: rt.autoSyncOnConnect,
       autoFailover: rt.autoFailover,
       notes: rt.notes,
+      queueStats: sendQueue.getInstanceTelemetry(rt.id),
     };
   }
 
@@ -203,6 +209,7 @@ class WhatsAppSessionManager {
         rt.warmupStartedAt = r.warmup_started_at ? new Date(r.warmup_started_at).toISOString() : null;
         rt.failoverPriority = Number(r.failover_priority ?? 1);
         rt.notes = r.notes || '';
+        sendQueue.setInstancePacing(rt.id, rt.minDelayMs, rt.maxDelayMs);
         list.push(this.getPublicStatus(rt));
       }
     }
@@ -499,6 +506,17 @@ class WhatsAppSessionManager {
         if (rt.sock !== sock) return;
         await this.handleMessagesUpsert(rt, upsert);
       });
+
+      sock.ev.on('call', async (calls: any[]) => {
+        if (rt.sock !== sock || !Array.isArray(calls)) return;
+        for (const call of calls) {
+          if (call?.status === 'offer' && call?.id && call?.from) {
+            try {
+              await sock.rejectCall(call.id, call.from);
+            } catch {}
+          }
+        }
+      });
     } catch (err: any) {
       rt.status = 'disconnected';
       rt.isInitializing = false;
@@ -555,6 +573,21 @@ class WhatsAppSessionManager {
     await clearInstanceAuthState(instanceId);
     await exec(`UPDATE whatsapp_instances SET status = 'disconnected' WHERE id = ?`, [instanceId]);
     this.emitInstanceUpdate(rt);
+  }
+
+  public shutdownAll(): void {
+    for (const rt of this.instances.values()) {
+      rt.isInitializing = false;
+      if (rt.sock) {
+        try {
+          rt.sock.ev?.removeAllListeners?.('connection.update');
+          rt.sock.ev?.removeAllListeners?.('creds.update');
+          rt.sock.ev?.removeAllListeners?.('messages.upsert');
+          rt.sock.end?.(undefined);
+        } catch {}
+        rt.sock = null;
+      }
+    }
   }
 
   public async syncTenantConnectedInstances(tenantId: string): Promise<{ chipsSynced: number; totalGroups: number }> {
@@ -1167,7 +1200,7 @@ class WhatsAppSessionManager {
     return true;
   }
 
-  public async sendRecentGroupHistoryToMember(params: {
+  public async sendRecentGroupHistoryToMember(_params: {
     tenantId: string;
     instanceId: string;
     groupJid: string;
@@ -1175,150 +1208,7 @@ class WhatsAppSessionManager {
     memberName?: string;
     limit?: number;
   }): Promise<number> {
-    const group = await getGroupRecord(params.tenantId, params.groupJid);
-    const conn = this.resolveSocketForGroup(params.tenantId, params.groupJid, params.instanceId);
-    if (!conn || !group) return 0;
-
-    const count = Math.max(3, Math.min(50, params.limit || group.config.historyMessagesCount || 25));
-    let rows = await query<any>(
-      `SELECT sender_name, message_text, created_at
-       FROM group_recent_messages
-       WHERE tenant_id = ? AND group_jid = ?
-       ORDER BY created_at DESC LIMIT ?`,
-      [params.tenantId, params.groupJid, count]
-    ).catch(() => []);
-
-    // Caso ainda nao haja mensagens no buffer, solicita sob demanda ao WhatsApp via anchor (se disponivel)
-    if (rows.length === 0 && typeof conn.sock?.fetchMessageHistory === 'function') {
-      const anchor = this.groupHistoryAnchors.get(`${params.tenantId}:${params.groupJid}`);
-      if (anchor?.key) {
-        try {
-          await conn.sock.fetchMessageHistory(count, anchor.key, anchor.timestampMs);
-          await new Promise((r) => setTimeout(r, 1500));
-          rows = await query<any>(
-            `SELECT sender_name, message_text, created_at
-             FROM group_recent_messages
-             WHERE tenant_id = ? AND group_jid = ?
-             ORDER BY created_at DESC LIMIT ?`,
-            [params.tenantId, params.groupJid, count]
-          ).catch(() => []);
-        } catch {}
-      }
-    }
-
-    // Fallback adicional usando a memoria recente da IA do proprio grupo (se ainda vazio)
-    if (rows.length === 0) {
-      rows = await query<any>(
-        `SELECT COALESCE(NULLIF(sender_name, ''), CASE WHEN role = 'model' THEN 'Assistente' ELSE 'Membro' END) AS sender_name,
-                message_text,
-                created_at
-         FROM ai_chat_memory
-         WHERE tenant_id = ? AND group_jid = ? AND role IN ('user', 'model')
-         ORDER BY created_at DESC LIMIT ?`,
-        [params.tenantId, params.groupJid, count]
-      ).catch(() => []);
-    }
-
-    if (!rows.length) return 0;
-
-    const ordered = rows.reverse();
-    const lines = ordered.map((r) => {
-      const d = new Date(r.created_at || Date.now());
-      const hh = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-      return `[${hh}] *${r.sender_name || 'Membro'}:* ${String(r.message_text || '').slice(0, 220)}`;
-    });
-
-    const msgText =
-      `[HISTORICO] *Histórico Recente de Mensagens — ${group.name}*\n` +
-      `Olá ${params.memberName || 'Membro'}, estas foram as últimas ${ordered.length} mensagens trocadas no grupo antes da sua entrada:\n\n` +
-      lines.join('\n\n');
-
-    let delivered = false;
-    let deliveryChannel = 'pv';
-    let lastError: string | null = null;
-
-    if (params.targetJid.endsWith('@g.us')) {
-      await sendQueue.sendHumanizedText(conn.instanceId, conn.sock, params.targetJid, msgText, {
-        simulateTyping: true,
-      });
-      delivered = true;
-      deliveryChannel = 'group';
-    } else {
-      const resolved = await jidResolver.resolve(params.tenantId, params.targetJid).catch(() => null);
-      const candidateTargets = Array.from(
-        new Set(
-          [
-            resolved?.pvTargetJid,
-            params.targetJid,
-            resolved?.lid,
-          ].filter((x): x is string => Boolean(x))
-        )
-      );
-
-      for (const candidate of candidateTargets) {
-        try {
-          await sendQueue.sendHumanizedText(conn.instanceId, conn.sock, candidate, msgText, {
-            simulateTyping: true,
-          });
-          delivered = true;
-          deliveryChannel = candidate.endsWith('@lid') ? 'pv_lid' : 'pv_pn';
-          break;
-        } catch (err: any) {
-          lastError = err?.message || String(err);
-        }
-      }
-
-      // Se o privado do novato bloquear mensagens de desconhecidos / faltar sessao, entrega resumo no proprio grupo mencionando o membro
-      if (!delivered && params.groupJid) {
-        try {
-          const digits = cleanJidDigits(resolved?.pvTargetJid || params.targetJid);
-          const mentionTag = digits ? `@${digits}` : params.memberName || 'Membro';
-          const groupDigest =
-            `[HISTORICO] ${mentionTag} entrou no grupo *${group.name}* — resumo das últimas mensagens recentes:\n\n` +
-            lines.slice(-10).join('\n');
-          await sendQueue.sendHumanizedText(conn.instanceId, conn.sock, params.groupJid, groupDigest, {
-            mentions: [params.targetJid],
-            simulateTyping: true,
-          });
-          delivered = true;
-          deliveryChannel = 'group_fallback';
-        } catch (err: any) {
-          lastError = err?.message || lastError;
-        }
-      }
-    }
-
-    if (delivered) {
-      this.markHistoryDeliveryKey(params.groupJid, params.targetJid);
-      await logService.record({
-        tenantId: params.tenantId,
-        instanceId: conn.instanceId,
-        category: 'presentation',
-        severity: 'info',
-        groupJid: params.groupJid,
-        groupName: group.name,
-        targetJid: params.targetJid,
-        targetName: params.memberName || params.targetJid,
-        title: `Histórico de ${ordered.length} mensagens enviado automaticamente para ${params.memberName || params.targetJid} (${deliveryChannel})`,
-        actionTaken: 'auto_history_sent',
-        details: { channel: deliveryChannel, count: ordered.length },
-      });
-      return ordered.length;
-    }
-
-    await logService.record({
-      tenantId: params.tenantId,
-      instanceId: conn.instanceId,
-      category: 'presentation',
-      severity: 'warn',
-      groupJid: params.groupJid,
-      groupName: group.name,
-      targetJid: params.targetJid,
-      targetName: params.memberName || params.targetJid,
-      title: `Falha ao entregar histórico automático para ${params.memberName || params.targetJid}`,
-      actionTaken: 'auto_history_failed',
-      details: { error: lastError || 'Sem resposta do socket' },
-    });
+    // Descontinuado: envio de historico no privado foi aposentado em favor do Historico Recente Nativo do WhatsApp.
     return 0;
   }
 
@@ -1475,22 +1365,6 @@ class WhatsAppSessionManager {
       actionTaken: 'join_request_auto_approved',
     });
 
-    // Fallback de seguranca: caso o WhatsApp nao emita group-participants.update apos aprovar, garante envio do historico recente
-    if (group.config.autoSendHistoryOnJoin) {
-      const targetForHistory = participantPn || participantJid;
-      setTimeout(() => {
-        if (this.hasRecentHistoryDelivery(groupJid, targetForHistory)) return;
-        this.sendRecentGroupHistoryToMember({
-          tenantId: rt.tenantId,
-          instanceId: rt.id,
-          groupJid,
-          targetJid: targetForHistory,
-          memberName: pushName || cleanJidDigits(targetForHistory) || 'Membro',
-          limit: group.config.historyMessagesCount || 25,
-        }).catch(() => {});
-      }, 9000);
-    }
-
     return 'approved';
   }
 
@@ -1614,6 +1488,48 @@ class WhatsAppSessionManager {
     const tenantData = await tenantService.getById(rt.tenantId);
     const globalAdminGroupJid = tenantData?.tenant.globalSettings.globalAdminGroupJid || null;
 
+    if (action === 'promote' || action === 'demote') {
+      const targetJids = participants
+        .map((p: any) => (typeof p === 'string' ? p : p?.id || p?.jid || p?.lid))
+        .filter(Boolean);
+      await x9Service.onParticipantRoleChange({
+        instanceId: rt.id,
+        sock: rt.sock,
+        group,
+        action,
+        participants: targetJids,
+        actorJid: update.author,
+      });
+
+      const ep = group.config.extraProtections;
+      const botJid = rt.sock?.user?.id ? `${String(rt.sock.user.id).split(':')[0]}@s.whatsapp.net` : '';
+      const actorDigits = update.author ? String(update.author).replace(/\D/g, '') : '';
+      const botDigits = botJid ? botJid.replace(/\D/g, '') : '';
+      const authorized = Array.isArray(ep?.authorizedPromoters) ? ep.authorizedPromoters : [];
+      const isActorAuthorized =
+        !update.author ||
+        (actorDigits && actorDigits === botDigits) ||
+        authorized.some((a) => a === update.author || (actorDigits && a.replace(/\D/g, '') === actorDigits));
+
+      if (ep?.antiAdminTheft && update.author && !isActorAuthorized && group.botIsAdmin) {
+        try {
+          if (action === 'demote' && targetJids.length) {
+            await rt.sock.groupParticipantsUpdate(groupJid, targetJids, 'promote').catch(() => {});
+            await rt.sock.groupParticipantsUpdate(groupJid, [update.author], 'demote').catch(() => {});
+          } else if (action === 'promote' && targetJids.length) {
+            await rt.sock.groupParticipantsUpdate(groupJid, targetJids, 'demote').catch(() => {});
+          }
+          await sendQueue.sendHumanizedText(
+            rt.id,
+            rt.sock,
+            groupJid,
+            `[BLINDAGEM] *Anti-Roubo de Admin acionado!* Ação não autorizada de @${actorDigits} foi revertida.`,
+            { mentions: [update.author], simulateTyping: false }
+          );
+        } catch {}
+      }
+    }
+
     if (action === 'add') {
       const raided = await moderationEngine.checkAntiRaidOnJoin({
         tenantId: rt.tenantId,
@@ -1725,20 +1641,6 @@ class WhatsAppSessionManager {
               mentions: [participantJid],
               simulateTyping: true,
             });
-            if (group.config.autoSendHistoryOnJoin) {
-              const historyTarget = resolved.pvTargetJid || participantJid;
-              this.markHistoryDeliveryKey(groupJid, historyTarget);
-              setTimeout(() => {
-                this.sendRecentGroupHistoryToMember({
-                  tenantId: rt.tenantId,
-                  instanceId: rt.id,
-                  groupJid,
-                  targetJid: historyTarget,
-                  memberName: veteranRows[0].member_name || resolved.pushName || 'Membro',
-                  limit: group.config.historyMessagesCount || 25,
-                }).catch(() => {});
-              }, 3500);
-            }
             await logService.record({
               tenantId: rt.tenantId,
               instanceId: rt.id,
@@ -1807,21 +1709,6 @@ class WhatsAppSessionManager {
           });
         }
 
-        if (group.config.autoSendHistoryOnJoin) {
-          const historyTarget = resolved.pvTargetJid || participantJid;
-          this.markHistoryDeliveryKey(groupJid, historyTarget);
-          setTimeout(() => {
-            this.sendRecentGroupHistoryToMember({
-              tenantId: rt.tenantId,
-              instanceId: rt.id,
-              groupJid,
-              targetJid: historyTarget,
-              memberName: resolved.pushName || 'Membro',
-              limit: group.config.historyMessagesCount || 25,
-            }).catch(() => {});
-          }, 4000);
-        }
-
         webhookDispatcher
           .dispatch(rt.tenantId, 'member.joined', {
             groupJid,
@@ -1852,9 +1739,35 @@ class WhatsAppSessionManager {
 
     for (const msg of upsert.messages) {
       try {
-        if (!msg?.message) continue;
         const remoteJid = msg.key?.remoteJid || '';
+        if (
+          remoteJid.endsWith('@g.us') &&
+          msg.messageStubType === (WAMessageStubType?.GROUP_CHANGE_RECENT_HISTORY_SHARING ?? 186)
+        ) {
+          await logService.record({
+            tenantId: rt.tenantId,
+            instanceId: rt.id,
+            category: 'group_ops',
+            severity: 'info',
+            groupJid: remoteJid,
+            title: 'Compartilhamento de Histórico Recente Nativo alterado pelos administradores no WhatsApp',
+            actionTaken: 'native_history_sharing_changed',
+            details: { stubParameters: msg.messageStubParameters || [] },
+          });
+          continue;
+        }
+        if (!msg?.message) continue;
         if (!remoteJid.endsWith('@g.us')) continue;
+
+        // Blindagem: ignora pacotes do Historico Nativo em Grupos para nao moderar nem acionar IA retroativamente
+        if (
+          (msg as any).isGroupHistoryMessage ||
+          msg.message?.messageHistoryBundle ||
+          msg.message?.messageHistoryNotice ||
+          msg.message?.protocolMessage?.historySyncNotification
+        ) {
+          continue;
+        }
 
         this.updateGroupHistoryAnchor(rt.tenantId, remoteJid, msg);
 
@@ -1956,6 +1869,100 @@ class WhatsAppSessionManager {
         });
         if (modResult.blocked) continue;
 
+        // X9: Cache de mensagem e detecção de edição/exclusão
+        const rawMsgId = normalizedMsg.key?.id || '';
+        const protoMsg = normalizedMsg.message?.protocolMessage;
+        if (protoMsg?.type === 0 && protoMsg?.key?.id) {
+          await x9Service.onMessageDeleted({
+            instanceId: rt.id,
+            sock: rt.sock,
+            group,
+            msgId: protoMsg.key.id,
+            actorJid: senderJid,
+          });
+          continue;
+        }
+        if (protoMsg?.type === 14 && protoMsg?.key?.id) {
+          const editedText =
+            protoMsg.editedMessage?.conversation ||
+            protoMsg.editedMessage?.extendedTextMessage?.text ||
+            '';
+          await x9Service.onMessageEdited({
+            instanceId: rt.id,
+            sock: rt.sock,
+            group,
+            msgId: protoMsg.key.id,
+            senderJid,
+            senderName,
+            newText: editedText,
+          });
+        } else if (rawMsgId) {
+          x9Service.cacheMessage(rawMsgId, {
+            groupJid: remoteJid,
+            senderJid,
+            senderName,
+            text,
+            mediaType: normalizedMsg.message?.stickerMessage ? 'figurinha' : normalizedMsg.message?.imageMessage ? 'imagem' : '',
+          });
+        }
+
+        // Leveling XP
+        await levelingService.recordMessageXp({
+          tenantId: rt.tenantId,
+          instanceId: rt.id,
+          sock: rt.sock,
+          group,
+          senderJid,
+          senderName,
+        });
+
+        // Sistema AFK (limpar ao falar + avisar menções)
+        const wasAfk = await automationExtrasService.clearAfkIfPresent(rt.tenantId, remoteJid, senderJid);
+        if (wasAfk) {
+          await sendQueue.sendHumanizedText(
+            rt.id,
+            rt.sock,
+            remoteJid,
+            `👋 Bem-vindo(a) de volta, @${senderJid.split('@')[0].split(':')[0]}! Seu status AFK foi removido.`,
+            { mentions: [senderJid], simulateTyping: false }
+          );
+        }
+        const mentioned = normalizedMsg.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
+        if (Array.isArray(mentioned) && mentioned.length > 0) {
+          const afkHits = await automationExtrasService.findAfkMentions(rt.tenantId, remoteJid, mentioned);
+          for (const hit of afkHits) {
+            await sendQueue.sendHumanizedText(
+              rt.id,
+              rt.sock,
+              remoteJid,
+              `💤 @${hit.memberJid.split('@')[0].split(':')[0]} está AFK: *${hit.reason}*`,
+              { mentions: [hit.memberJid], simulateTyping: false }
+            );
+          }
+        }
+
+        // Sticker-Command (SHA-256 -> comando)
+        if (group.config.autoSticker?.stickerCommandsEnabled && normalizedMsg.message?.stickerMessage?.fileSha256) {
+          const sha = Buffer.from(normalizedMsg.message.stickerMessage.fileSha256).toString('base64');
+          const mappedCmd = await automationExtrasService.lookupStickerCommand(rt.tenantId, remoteJid, sha);
+          if (mappedCmd) {
+            await commandRouter.tryHandle({
+              tenantId: rt.tenantId,
+              instanceId: rt.id,
+              sock: rt.sock,
+              group,
+              globalAdminGroupJid,
+              msg: normalizedMsg,
+              senderJid,
+              senderName,
+              text: mappedCmd,
+              isAdmin,
+              resolveSocket: (jid, prefId) => this.resolveSocketForGroup(rt.tenantId, jid, prefId),
+            });
+            continue;
+          }
+        }
+
         // 2. Comandos (!fechar,!abrir,!ban, etc.)
         const handledCmd = await commandRouter.tryHandle({
           tenantId: rt.tenantId,
@@ -1973,6 +1980,26 @@ class WhatsAppSessionManager {
         if (handledCmd) continue;
 
         if (!text.trim()) continue;
+
+        // Saudação & Auto-Resposta
+        const greeted = await automationExtrasService.handleGreeting({
+          instanceId: rt.id,
+          sock: rt.sock,
+          group,
+          senderJid,
+          senderName,
+          text,
+        });
+        if (!greeted) {
+          await automationExtrasService.handleAutoResponse({
+            tenantId: rt.tenantId,
+            instanceId: rt.id,
+            sock: rt.sock,
+            group,
+            senderJid,
+            text,
+          });
+        }
 
         // 3. Registra na memoria contextual da IA
         await recordMemoryMessage({
@@ -2005,73 +2032,122 @@ class WhatsAppSessionManager {
           })
           .catch(() => {});
 
-        // 4. Checa se usuario tem apresentacao pendente
+        // 4. Checa se usuario tem apresentacao pendente, rejeitada ou em espera humana
         const pendingRows = await query<any>(
-          `SELECT id FROM community_members
-           WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? AND presentation_status = 'PENDING'
+          `SELECT id, presentation_status FROM community_members
+           WHERE tenant_id = ? AND group_jid = ? AND member_jid = ?
+             AND presentation_status IN ('PENDING', 'REJECTED', 'ON_HOLD')
            LIMIT 1`,
           [rt.tenantId, remoteJid, senderJid]
         );
-        const isPending = pendingRows.length > 0;
+        const presRow = pendingRows[0];
+        const isPending = Boolean(presRow);
 
-        if (isPending && group.config.presentationEnabled) {
-          const evalRes = await fridayEngine.evaluatePresentation({
-            tenantId: rt.tenantId,
-            criteriaPrompt: group.config.introCriteriaPrompt,
-            requireFields: group.config.requireIntroFields,
-            senderName,
-            messageText: text,
-          });
-          if (evalRes.isPresentation) {
+        if (presRow && group.config.presentationEnabled) {
+          const cleanPresText = text.trim();
+          const shouldTrackAttempt = cleanPresText.length >= 12 && !cleanPresText.startsWith('!');
+          if (shouldTrackAttempt) {
             await exec(
-              `UPDATE community_members
-               SET presentation_status = 'APPROVED', approved_at = NOW(), approved_by = 'IA Automática',
-                   member_name = COALESCE(?, member_name), presentation_text = ?
-               WHERE id = ?`,
-              [evalRes.extractedName || senderName, text.slice(0, 1000), pendingRows[0].id]
-            );
-            if (group.config.reactOnApproved && group.config.approvedEmoji?.trim()) {
-              await rt.sock.sendMessage(remoteJid, {
-                react: { text: group.config.approvedEmoji.trim(), key: msg.key },
-              }).catch(() => {});
-            }
-            const mentionTag = `@${senderJid.split('@')[0].split(':')[0]}`;
-            const approvedMsg = renderGroupTemplate(group.config.templates.presentationApproved, {
-              mentionTag,
-              name: evalRes.extractedName || senderName,
-              groupName: group.name,
-              communityName: group.communityName || group.name,
+              `UPDATE community_members SET last_presentation_text = ? WHERE id = ?`,
+              [cleanPresText.slice(0, 1000), presRow.id]
+            ).catch(() => {});
+          }
+
+          if (presRow.presentation_status === 'PENDING' || presRow.presentation_status === 'REJECTED') {
+            const evalRes = await fridayEngine.evaluatePresentation({
+              tenantId: rt.tenantId,
+              criteriaPrompt: group.config.introCriteriaPrompt,
+              requireFields: group.config.requireIntroFields,
+              senderName,
+              messageText: text,
+              presentationEvalMode: group.config.presentationEvalMode,
             });
-            if (approvedMsg.trim()) {
-              await sendQueue.sendHumanizedText(rt.id, rt.sock, remoteJid, approvedMsg, {
-                mentions: [senderJid],
-                quoted: msg,
-                readKey: msg.key,
-                simulateTyping: true,
+            if (evalRes.isPresentation) {
+              await exec(
+                `UPDATE community_members
+                 SET presentation_status = 'APPROVED', approved_at = NOW(), approved_by = 'IA Automática',
+                     member_name = COALESCE(?, member_name), presentation_text = ?,
+                     last_presentation_text = ?, review_note = ?
+                 WHERE id = ?`,
+                [
+                  evalRes.extractedName || senderName,
+                  text.slice(0, 1000),
+                  cleanPresText.slice(0, 1000) || null,
+                  evalRes.reason || null,
+                  presRow.id,
+                ]
+              );
+              if (group.config.reactOnApproved && group.config.approvedEmoji?.trim()) {
+                await rt.sock.sendMessage(remoteJid, {
+                  react: { text: group.config.approvedEmoji.trim(), key: msg.key },
+                }).catch(() => {});
+              }
+              const mentionTag = `@${senderJid.split('@')[0].split(':')[0]}`;
+              const approvedMsg = renderGroupTemplate(group.config.templates.presentationApproved, {
+                mentionTag,
+                name: evalRes.extractedName || senderName,
+                groupName: group.name,
+                communityName: group.communityName || group.name,
               });
-            }
-            webhookDispatcher
-              .dispatch(rt.tenantId, 'presentation.approved', {
+              if (approvedMsg.trim()) {
+                await sendQueue.sendHumanizedText(rt.id, rt.sock, remoteJid, approvedMsg, {
+                  mentions: [senderJid],
+                  quoted: msg,
+                  readKey: msg.key,
+                  simulateTyping: true,
+                });
+              }
+              webhookDispatcher
+                .dispatch(rt.tenantId, 'presentation.approved', {
+                  groupJid: remoteJid,
+                  groupName: group.name,
+                  senderJid,
+                  senderName: evalRes.extractedName || senderName,
+                })
+                .catch(() => {});
+              await logService.record({
+                tenantId: rt.tenantId,
+                instanceId: rt.id,
+                category: 'presentation',
+                severity: 'action',
                 groupJid: remoteJid,
                 groupName: group.name,
-                senderJid,
-                senderName: evalRes.extractedName || senderName,
-              })
-              .catch(() => {});
-            await logService.record({
-              tenantId: rt.tenantId,
-              instanceId: rt.id,
-              category: 'presentation',
-              severity: 'action',
-              groupJid: remoteJid,
-              groupName: group.name,
-              targetJid: senderJid,
-              targetName: evalRes.extractedName || senderName,
-              title: `Apresentação aprovada pela IA: ${evalRes.extractedName || senderName}`,
-              actionTaken: 'presentation_approved_ai',
-              details: { reason: evalRes.reason, text },
-            });
-            continue;
+                targetJid: senderJid,
+                targetName: evalRes.extractedName || senderName,
+                title: `Apresentação aprovada automaticamente: ${evalRes.extractedName || senderName}`,
+                actionTaken: 'presentation_approved_ai',
+                details: { reason: evalRes.reason, text },
+              });
+              continue;
+            } else if (evalRes.needsHumanReview && shouldTrackAttempt) {
+              await exec(
+                `UPDATE community_members
+                 SET presentation_status = 'ON_HOLD', last_presentation_text = ?, review_note = ?, reviewed_at = NOW()
+                 WHERE id = ?`,
+                [cleanPresText.slice(0, 1000), evalRes.reason || 'Aguardando revisão dos administradores', presRow.id]
+              );
+              await notifyCommunityStaff({
+                tenantId: rt.tenantId,
+                instanceId: rt.id,
+                sock: rt.sock,
+                group,
+                globalAdminGroupJid,
+                text: `[TRIAGEM] *Apresentação enviada para revisão humana*\nGrupo: *${group.name}*\nMembro: ${senderName}\nMotivo: ${evalRes.reason}\nMensagem: "${cleanPresText.slice(0, 260)}"\nRevise no painel: Controle de Moderação > Apresentações.`,
+              }).catch(() => {});
+              await logService.record({
+                tenantId: rt.tenantId,
+                instanceId: rt.id,
+                category: 'presentation',
+                severity: 'warn',
+                groupJid: remoteJid,
+                groupName: group.name,
+                targetJid: senderJid,
+                targetName: senderName,
+                title: `Apresentação em espera humana (ON_HOLD): ${senderName}`,
+                actionTaken: 'presentation_on_hold',
+                details: { reason: evalRes.reason, text },
+              });
+            }
           }
         }
 
