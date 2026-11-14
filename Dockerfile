@@ -2,6 +2,7 @@
 FROM node:22-alpine AS builder
 
 WORKDIR /app
+ENV NODE_OPTIONS="--max-old-space-size=2048"
 
 # Instalar dependências raiz
 COPY package*.json ./
@@ -45,5 +46,7 @@ RUN mkdir -p /app/data /app/auth_info_baileys /app/public && \
     chmod -R 777 /app/data /app/auth_info_baileys /app/public
 
 EXPOSE 3000
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 CMD wget -qO- http://127.0.0.1:3000/api/health || exit 1
 
 CMD ["node", "dist/BE/index.js"]

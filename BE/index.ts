@@ -11,7 +11,33 @@ import { billingScheduler } from './services/billing/billingScheduler.js';
 import { groupScheduler } from './services/whatsapp/groupScheduler.js';
 import { sessionManager } from './services/whatsapp/sessionManager.js';
 
+const LIBSIGNAL_NOISE_PATTERNS = [
+  'Closing session:',
+  'Closing open session in favor of incoming prekey bundle',
+  'Decrypted message with closed session',
+  'Removing old closed session',
+  'Failed to decrypt message with any known session',
+];
+
+function installLibsignalConsoleFilter(): void {
+  const wrap =
+    (orig: (...args: any[]) => void) =>
+    (...args: any[]) => {
+      const first = typeof args[0] === 'string' ? args[0] : '';
+      if (first && LIBSIGNAL_NOISE_PATTERNS.some((p) => first.includes(p))) {
+        return;
+      }
+      orig(...args);
+    };
+  console.info = wrap(console.info.bind(console));
+  console.log = wrap(console.log.bind(console));
+  console.warn = wrap(console.warn.bind(console));
+  console.error = wrap(console.error.bind(console));
+}
+
 async function bootstrap(): Promise<void> {
+  installLibsignalConsoleFilter();
+
   logger.info(
     {
       host: env.host,

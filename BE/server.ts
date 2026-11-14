@@ -252,17 +252,32 @@ export function createApp() {
     );
   });
 
-  // Frontend estático compilado pelo Vite em /public
+  // Frontend estático compilado pelo Vite em /public (com injeção dinâmica de URL pública nas tags OG/Canonical do index.html)
   if (fs.existsSync(publicDir)) {
-    app.use(express.static(publicDir));
-    app.get('*', (_req, res) => {
+    const sendRenderedIndex = (req: Request, res: Response) => {
       const indexFile = path.join(publicDir, 'index.html');
-      if (fs.existsSync(indexFile)) {
-        res.sendFile(indexFile);
-      } else {
+      if (!fs.existsSync(indexFile)) {
         res.status(200).send('NexusWA Backend Online. Frontend ainda não compilado.');
+        return;
       }
-    });
+      const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+      const proto = forwardedProto || req.protocol || 'https';
+      const fallbackBase = `${proto}://${req.get('host') || `localhost:${env.port}`}`;
+      const base = String(env.publicAppUrl || fallbackBase).replace(/\/+$/, '');
+      const rawHtml = fs.readFileSync(indexFile, 'utf8');
+      const rendered = rawHtml
+        .replace(/content="\/icons\/icon-512\.png"/g, `content="${base}/icons/icon-512.png"`)
+        .replace(
+          /<link rel="canonical" href="\/"\s*\/>/,
+          `<link rel="canonical" href="${base}/" />\n    <meta property="og:url" content="${base}/" />`
+        );
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.send(rendered);
+    };
+
+    app.get('/', sendRenderedIndex);
+    app.use(express.static(publicDir, { index: false }));
+    app.get('*', sendRenderedIndex);
   }
 
   // Error Handler global centralizado (trata 413 PayloadTooLarge, 400 MalformedJSON, AppError, etc.)

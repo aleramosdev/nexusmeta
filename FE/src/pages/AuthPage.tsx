@@ -6,10 +6,12 @@ import { useAuth } from '@/context/AuthContext';
 import { HexagonBackground } from '@/components/animate-ui/backgrounds/HexagonBackground';
 import { AccentColorSelector, ThemeTogglerButton } from '@/components/animate-ui/buttons/AnimatedButtons';
 import { AnimatedIconsax } from '@/components/icons/AnimatedIconsax';
+import { PwaInstallModal } from '@/components/modals/PwaInstallModal';
 import { ErrorShakeBox, TextStatesSwap } from '@/components/transitions/TransitionsKit';
 
 export function AuthPage() {
   const { login, verify2FALogin, darkMode, toggleDarkMode, accentColor, setAccentColor } = useAuth();
+  const [installModalOpen, setInstallModalOpen] = useState(false);
   const [mode, setMode] = useState<'login' | '2fa' | 'forgot' | 'reset'>('login');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -101,6 +103,15 @@ export function AuthPage() {
               </span>
             </div>
             <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setInstallModalOpen(true)}
+                className="px-3 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-400 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                title="Instalar Aplicativo no Celular ou Computador"
+              >
+                <AnimatedIconsax name="mobile" size={15} />
+                <span>Instalar App</span>
+              </button>
               <AccentColorSelector accentColor={accentColor} onSelect={setAccentColor} />
               <ThemeTogglerButton darkMode={darkMode} onToggle={toggleDarkMode} />
             </div>
@@ -425,6 +436,11 @@ export function AuthPage() {
         </motion.div>
         </div>
       </div>
+      <PwaInstallModal
+        open={installModalOpen}
+        onClose={() => setInstallModalOpen(false)}
+        brandName="NexusWA"
+      />
     </HexagonBackground>
   );
 }
