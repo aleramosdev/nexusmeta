@@ -18,6 +18,8 @@ router.use(requireAuth);
 
 router.get('/config', asyncHandler(aiController.getConfig.bind(aiController)));
 router.patch('/config', requireActiveSubscription, asyncHandler(aiController.updateConfig.bind(aiController)));
+router.post('/generate-avatar', requireActiveSubscription, asyncHandler(aiController.generateAvatar.bind(aiController)));
+router.post('/generate-stickers', requireActiveSubscription, asyncHandler(aiController.generateStickers.bind(aiController)));
 
 router.post(
   '/playground',

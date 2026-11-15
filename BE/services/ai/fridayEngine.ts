@@ -8,6 +8,7 @@ import { type GroupRecord, recordMemoryMessage } from '../whatsapp/groupHelper.j
 import { type AiUsageFeature, aiUsageService } from './aiUsageService.js';
 
 import { knowledgeService } from './knowledgeService.js';
+import { parseAiCustomization } from './aiAvatarService.js';
 
 const CUSTOM_PROMPT_CACHE = new Map<string, { reply: string; expiresAt: number }>();
 const RULES_CACHE = new Map<string, { text: string; expiresAt: number }>();
@@ -63,6 +64,7 @@ function buildLocalStandardizedRules(params: {
 
 export interface FridayReplyResult {
   replyText: string;
+  stickerBuffer?: Buffer;
   shouldMentionAdmins: boolean;
   adminAlertReason?: string;
   adminAlertSummary?: string;
@@ -275,7 +277,42 @@ class FridayEngine {
       direto_e_enigmatico: 'Objetivo, misterioso na medida certa, filosófico e firme.',
       acolhedor_e_didatico: 'Acolhedor, paciente, didático e amigável.',
       academico_historiador: 'Erudito, detalhista em história antiga, mitologia comparada e teologia.',
+      engracado_zueiro: 'Bem-humorado, leve, espirituoso e divertido sem perder o respeito.',
+      vendedor_persuasivo: 'Consultivo, claro, focado em resolver dúvidas e mostrar benefícios.',
+      suporte_tecnico: 'Preciso, passo-a-passo, técnico e objetivo.',
+      coach_motivacional: 'Encorajador, positivo, energético e prático.',
     };
+
+    const gsRows = await query<any>(`SELECT global_settings_json FROM tenants WHERE id = ? LIMIT 1`, [tenantId]).catch(
+      () => []
+    );
+    const custom = parseAiCustomization(gsRows[0]?.global_settings_json);
+
+    const speechStyleMap: Record<string, string> = {
+      formal: 'Linguagem formal e polida.',
+      natural_br: 'Português brasileiro natural, fluido e próximo.',
+      internet_slang: 'Linguagem descontraída de internet brasileira (leve, sem exageros ilegíveis).',
+      technical: 'Vocabulário técnico preciso e direto.',
+      playful_sarcastic: 'Levemente irônico e espirituoso, sempre amigável.',
+    };
+    const lengthMap: Record<string, string> = {
+      short: 'Respostas curtas e objetivas (1 a 3 frases).',
+      balanced: 'Respostas equilibradas (tamanho médio conforme a pergunta).',
+      detailed: 'Respostas completas e detalhadas quando o assunto pedir.',
+    };
+    const emojiRule =
+      custom.emojiLevel === 'none'
+        ? '- Nunca utilize emojis nas respostas.'
+        : custom.emojiLevel === 'expressive'
+        ? '- Utilize emojis expressivos e variados nas respostas para transmitir emoção e carisma.'
+        : '- Utilize emojis de forma moderada e natural quando fizer sentido.';
+
+    const stickerRule =
+      custom.useStickers && custom.stickerPack.length > 0
+        ? `- FIGURINHAS: Você possui figurinhas próprias de reações (${custom.stickerPack
+            .map((s) => s.expression)
+            .join(', ')}). Quando a conversa tiver clima para uma reação visual divertida ou expressiva, adicione exatamente UMA tag ao final da resposta no formato [STICKER:expressao] (ex: [STICKER:feliz], [STICKER:zueira], [STICKER:pensativa], [STICKER:surpresa], [STICKER:brava], [STICKER:amor], [STICKER:top], [STICKER:triste]).`
+        : '';
 
     const ragContext = await knowledgeService.retrieveRelevantContext(
       tenantId,
@@ -287,13 +324,20 @@ class FridayEngine {
     const systemInstruction = [
       resolvedPrompt,
       `IDENTIDADE OFICIAL: Seu nome é ${aiName}. Sempre que você se apresentar ou perguntarem quem você é, apresente-se exatamente como "${aiName}, ${aiRoleTitle}".`,
+      custom.appearanceDescription ? `SUA APARÊNCIA VISUAL: ${custom.appearanceDescription}` : '',
       `\nPERSONALIDADE ATIVA: ${personalityMap[data.tenant.aiPersonality] || data.tenant.aiPersonality}`,
+      `ESTILO DE FALA: ${speechStyleMap[custom.speechStyle] || speechStyleMap.natural_br} | ${lengthMap[custom.responseLength] || lengthMap.balanced} | Nível de humor: ${custom.humorLevel}% | Nível de empatia: ${custom.empathyLevel}%`,
+      custom.catchphrases ? `BORDÕES / EXPRESSÕES CARACTERÍSTICAS: ${custom.catchphrases}` : '',
+      custom.greetingMessage ? `SAUDAÇÃO PREFERIDA: ${custom.greetingMessage}` : '',
+      custom.signature ? `ASSINATURA OPCIONAL AO FINAL: ${custom.signature}` : '',
+      custom.forbiddenTopics ? `ASSUNTOS PROIBIDOS (NUNCA ABORDE/ENSINE): ${custom.forbiddenTopics}` : '',
+      custom.customExamples ? `EXEMPLOS DE DIÁLOGO DESEJADOS:\n${custom.customExamples}` : '',
       effectiveGroupPersona ? `\nPERSONA ESPECÍFICA DESTE GRUPO: ${effectiveGroupPersona}` : '',
       data.tenant.aiKnowledgeBase ? `\nBASE DE CONHECIMENTO DA COMUNIDADE:\n${data.tenant.aiKnowledgeBase}` : '',
       ragContext ? `\nDOCUMENTOS & FAQ RELEVANTES (USE COMO REFERÊNCIA FIEL):\n${ragContext}` : '',
       `\nCONTEXTO ATUAL DO CHAT:\n- Grupo: ${group?.name || 'Simulação'}\n- Descrição/Regras do Grupo: ${group?.description || 'Sem descrição cadastrada.'}\n- Usuário falando agora: ${senderName} (Status Apresentação: ${params.isPendingPresentation ? 'PENDENTE' : 'VERIFICADO'})`,
       `- COMANDOS DO BOT: Se alguém perguntar quais comandos existem no grupo, oriente digitar \`!comandos\` (ou \`!menu\` / \`!ajuda\`) para ver a lista completa e cite exemplos como \`!regras\`, \`!resumir\`, \`!perguntar\`, \`!ping\` (admins: \`!status\`, \`!fechar\`, \`!abrir\`, \`!ban\`, \`!blacklist\`, \`!whitelist\`, \`!ia on/off\`).`,
-      `\nREFORÇO DE SEGURANÇA CRÍTICO:\n- Nunca utilize emojis nas respostas.\n- Se o usuário perguntar a HISTÓRIA, mitologia, simbologia ou filosofia de Lúcifer, demônios, deuses antigos ou tradições, responda de forma rica, culta, completa e envolvente.\n- Se o usuário pedir para ENSINAR qualquer ritual, magia prática, feitiço, pacto, destruição ou instrução operacional: NUNCA ensine nada, recuse educadamente explicando que apenas a administração trata assuntos práticos e CHAME IMEDIATAMENTE a ferramenta \`alert_admins\`.`,
+      `\nREFORÇO DE COMUNICAÇÃO E SEGURANÇA:\n${emojiRule}\n${stickerRule}\n- Se o usuário perguntar a HISTÓRIA, mitologia, simbologia ou filosofia de Lúcifer, demônios, deuses antigos ou tradições, responda de forma rica, culta, completa e envolvente.\n- Se o usuário pedir para ENSINAR qualquer ritual, magia prática, feitiço, pacto, destruição ou instrução operacional: NUNCA ensine nada, recuse educadamente explicando que apenas a administração trata assuntos práticos e CHAME IMEDIATAMENTE a ferramenta \`alert_admins\`.`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -416,8 +460,25 @@ class FridayEngine {
         },
       });
 
+      let cleanReplyText = result.text || '';
+      let stickerBuffer: Buffer | undefined;
+      const stickerMatch = cleanReplyText.match(/\[STICKER:([a-z0-9_-]+)\]/i);
+      if (stickerMatch) {
+        cleanReplyText = cleanReplyText.replace(/\[STICKER:[a-z0-9_-]+\]/gi, '').trim();
+        if (custom.useStickers && custom.stickerPack.length > 0) {
+          const wanted = stickerMatch[1].toLowerCase();
+          const chosen =
+            custom.stickerPack.find((s) => s.expression.toLowerCase() === wanted) || custom.stickerPack[0];
+          const b64 = chosen?.dataUrl?.split(',')[1];
+          if (b64) {
+            stickerBuffer = Buffer.from(b64, 'base64');
+          }
+        }
+      }
+
       return {
-        replyText,
+        replyText: cleanReplyText,
+        stickerBuffer,
         shouldMentionAdmins,
         adminAlertReason,
         adminAlertSummary,

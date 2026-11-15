@@ -130,8 +130,14 @@ class PaymentService {
     const planRows = await query<any>(`SELECT * FROM plans WHERE id = ? LIMIT 1`, [params.planId]);
     if (!planRows.length) throw new Error('Plano não encontrado.');
     const plan = planRows[0];
-    const amount = Number(plan.price_monthly);
+    const prorata = await this.calculateProrata(params.tenantId, params.planId);
+    if (prorata.isPlanSwitch && prorata.proratedAmount === 0) {
+      throw new Error('Seu crédito proporcional atual já cobre o novo plano. Use a troca imediata gratuita.');
+    }
+    const amount = prorata.isPlanSwitch ? Math.max(1, prorata.proratedAmount) : Number(plan.price_monthly);
     const paymentId = uuidv4();
+    const expiresAtDate = new Date(Date.now() + 10 * 60 * 1000);
+    const mpExpiration = expiresAtDate.toISOString().replace('Z', '+00:00');
 
     const payerEmail = await this.resolveMercadoPagoPayerEmail(params.tenantId, params.payerEmail);
     const nameParts = String(params.payerName || 'Cliente NexusWA')
@@ -147,7 +153,8 @@ class PaymentService {
         transaction_amount: amount,
         description: `Assinatura NexusWA - Plano ${plan.name} (Mensal)`,
         payment_method_id: 'pix',
-        external_reference: paymentId,
+        external_reference: `${paymentId}:${idempotencyKey.slice(0, 8)}`,
+        date_of_expiration: mpExpiration,
         payer: {
           email: emailToSend,
           first_name: firstName,
@@ -171,11 +178,11 @@ class PaymentService {
       return { res, mpData };
     };
 
-    let { res, mpData } = await sendPixRequest(payerEmail, paymentId);
+    let { res, mpData } = await sendPixRequest(payerEmail, `${paymentId}-${uuidv4()}`);
     if (!res.ok && payerEmail !== 'pagamentos@nexuswa.com.br') {
       const rawErr = `${mpData?.message || ''} ${JSON.stringify(mpData?.cause || [])}`.toLowerCase();
       if (rawErr.includes('email') || rawErr.includes('payer')) {
-        ({ res, mpData } = await sendPixRequest('pagamentos@nexuswa.com.br', `${paymentId}-fallback`));
+        ({ res, mpData } = await sendPixRequest('pagamentos@nexuswa.com.br', `${paymentId}-${uuidv4()}`));
       }
     }
 
@@ -209,7 +216,12 @@ class PaymentService {
         qrCode,
         qrBase64,
         ticketUrl,
-        JSON.stringify({ mpStatus: mpData.status }),
+        JSON.stringify({
+          mpStatus: mpData.status,
+          expiresAt: expiresAtDate.toISOString(),
+          prorataDiscount: prorata.unusedCredit,
+          originalAmount: Number(plan.price_monthly),
+        }),
       ]
     );
 
@@ -221,6 +233,310 @@ class PaymentService {
       qrBase64,
       qrCodeBase64: qrBase64,
       checkoutUrl: ticketUrl,
+      expiresAt: expiresAtDate.toISOString(),
+    };
+  }
+
+  public async calculateProrata(tenantId: string, targetPlanId: string) {
+    const targetRows = await query<any>(`SELECT * FROM plans WHERE id = ? LIMIT 1`, [targetPlanId]);
+    if (!targetRows.length) throw new Error('Plano de destino não encontrado.');
+    const targetPlan = targetRows[0];
+    const targetPrice = Number(targetPlan.price_monthly);
+
+    const tenantData = await tenantService.getById(tenantId);
+    const currentPlan = tenantData?.plan;
+    const tenant = tenantData?.tenant;
+
+    if (
+      tenant &&
+      currentPlan &&
+      tenant.subscriptionStatus === 'ACTIVE' &&
+      tenant.currentPeriodEnd &&
+      tenant.planId !== targetPlanId
+    ) {
+      const endMs = new Date(tenant.currentPeriodEnd).getTime();
+      const nowMs = Date.now();
+      if (endMs > nowMs) {
+        const daysRemaining = Math.max(0, Math.min(30, Math.ceil((endMs - nowMs) / 86400000)));
+        const currentPrice = Number(currentPlan.priceMonthly || 0);
+        const unusedCredit = Number(((currentPrice / 30) * daysRemaining).toFixed(2));
+        const proratedAmount = Number(Math.max(0, targetPrice - unusedCredit).toFixed(2));
+        return {
+          isPlanSwitch: true,
+          currentPlanId: currentPlan.id,
+          currentPlanName: currentPlan.name,
+          currentPrice,
+          targetPlanId: targetPlan.id,
+          targetPlanName: targetPlan.name,
+          targetPrice,
+          daysRemaining,
+          unusedCredit,
+          proratedAmount,
+        };
+      }
+    }
+
+    return {
+      isPlanSwitch: false,
+      currentPlanId: currentPlan?.id || null,
+      currentPlanName: currentPlan?.name || null,
+      currentPrice: Number(currentPlan?.priceMonthly || 0),
+      targetPlanId: targetPlan.id,
+      targetPlanName: targetPlan.name,
+      targetPrice,
+      daysRemaining: 0,
+      unusedCredit: 0,
+      proratedAmount: targetPrice,
+    };
+  }
+
+  public async switchTenantPlanWithCredit(tenantId: string, targetPlanId: string) {
+    const prorata = await this.calculateProrata(tenantId, targetPlanId);
+    if (!prorata.isPlanSwitch || prorata.proratedAmount > 0) {
+      throw new Error('A troca sem custo só está disponível quando o crédito proporcional cobre o valor do plano.');
+    }
+    const paymentId = uuidv4();
+    await exec(
+      `INSERT INTO payments (
+        id, tenant_id, plan_id, gateway, method, external_id, status, amount, currency, metadata_json, paid_at
+      ) VALUES (?, ?, ?, 'manual', 'manual', ?, 'approved', 0.00, 'BRL', ?, NOW())`,
+      [
+        paymentId,
+        tenantId,
+        targetPlanId,
+        `prorata-${paymentId.slice(0, 8)}`,
+        JSON.stringify({ type: 'prorata_switch', ...prorata }),
+      ]
+    );
+    await exec(`UPDATE tenants SET plan_id = ? WHERE id = ?`, [targetPlanId, tenantId]);
+    await logService.record({
+      tenantId,
+      category: 'billing',
+      severity: 'action',
+      title: `Plano alterado para ${prorata.targetPlanName} utilizando crédito proporcional`,
+      actionTaken: 'plan_switched_prorata',
+      details: prorata,
+    });
+    return { switched: true, paymentId, prorata };
+  }
+
+  private translateMercadoPagoCardRejection(statusDetail?: string): string {
+    const map: Record<string, string> = {
+      cc_rejected_bad_filled_card_number: 'Número do cartão incorreto. Verifique os dígitos e tente novamente.',
+      cc_rejected_bad_filled_date: 'Data de validade do cartão inválida.',
+      cc_rejected_bad_filled_other: 'Dados do cartão inválidos. Confira as informações preenchidas.',
+      cc_rejected_bad_filled_security_code: 'Código de segurança (CVV) inválido.',
+      cc_rejected_blacklist: 'Cartão não autorizado para esta transação.',
+      cc_rejected_call_for_authorize: 'É necessário autorizar a compra junto ao banco emissor do cartão.',
+      cc_rejected_card_disabled: 'Cartão desabilitado. Entre em contato com o banco emissor.',
+      cc_rejected_duplicated_payment: 'Pagamento duplicado detectado. Aguarde alguns instantes.',
+      cc_rejected_high_risk: 'Pagamento recusado por política antifraude do emissor.',
+      cc_rejected_insufficient_amount: 'Saldo ou limite insuficiente no cartão.',
+      cc_rejected_invalid_installments: 'Parcelamento não suportado para este cartão.',
+      cc_rejected_max_attempts: 'Limite de tentativas excedido para este cartão.',
+      cc_rejected_other_reason: 'Pagamento recusado pelo banco emissor. Tente outro cartão.',
+    };
+    return map[String(statusDetail || '')] || 'Pagamento não autorizado pelo banco emissor. Confira os dados ou tente outro cartão.';
+  }
+
+  public async processMercadoPagoTransparentCard(params: {
+    tenantId: string;
+    planId: string;
+    cardType: 'credit' | 'debit';
+    cardTokenId: string;
+    paymentMethodId?: string;
+    issuerId?: string;
+    payerEmail: string;
+    payerName: string;
+    identificationType?: string;
+    identificationNumber?: string;
+    lastFourDigits?: string;
+  }) {
+    const mpToken = await this.getMercadoPagoToken();
+    if (!mpToken) {
+      throw new Error('Token do Mercado Pago não configurado.');
+    }
+    if (!params.cardTokenId) {
+      throw new Error('Token do cartão não gerado. Preencha os dados do cartão no formulário.');
+    }
+
+    const planRows = await query<any>(`SELECT * FROM plans WHERE id = ? LIMIT 1`, [params.planId]);
+    if (!planRows.length) throw new Error('Plano não encontrado.');
+    const plan = planRows[0];
+
+    const prorata = await this.calculateProrata(params.tenantId, params.planId);
+    if (prorata.isPlanSwitch && prorata.proratedAmount === 0) {
+      const switched = await this.switchTenantPlanWithCredit(params.tenantId, params.planId);
+      return {
+        paymentId: switched.paymentId,
+        externalId: switched.paymentId,
+        status: 'approved',
+        amount: 0,
+        method: 'manual',
+        cardType: params.cardType,
+        message: 'Plano alterado imediatamente usando o crédito proporcional do ciclo atual!',
+      };
+    }
+
+    const chargeAmount = prorata.isPlanSwitch ? Math.max(1, prorata.proratedAmount) : Number(plan.price_monthly);
+    const paymentId = uuidv4();
+    const cardType = params.cardType === 'debit' ? 'debit' : 'credit';
+    const methodCol = cardType === 'debit' ? 'debit_card' : 'credit_card';
+    const cardLabel = cardType === 'debit' ? 'Cartão de Débito' : 'Cartão de Crédito';
+    const payerEmail = await this.resolveMercadoPagoPayerEmail(params.tenantId, params.payerEmail);
+    const notificationUrl = this.getMercadoPagoNotificationUrl();
+    const nameParts = String(params.payerName || 'Cliente NexusWA').trim().split(/\s+/).filter(Boolean);
+    const firstName = nameParts[0] || 'Cliente';
+    const lastName = nameParts.slice(1).join(' ') || 'NexusWA';
+    const cleanDoc = String(params.identificationNumber || '').replace(/\D/g, '');
+
+    let mpStatus = 'pending';
+    let mpStatusDetail = '';
+    let externalId = '';
+    let usedPreapproval = false;
+
+    // Para Cartão de Crédito sem desconto pró-rata divergente, tenta assinatura recorrente nativa /preapproval com card_token_id (100% interno)
+    if (cardType === 'credit' && !prorata.isPlanSwitch) {
+      const preBody: Record<string, any> = {
+        reason: `Assinatura Mensal NexusWA (${cardLabel}) - Plano ${plan.name}`,
+        external_reference: `${params.tenantId}:${params.planId}:${paymentId}`,
+        payer_email: payerEmail,
+        card_token_id: params.cardTokenId,
+        auto_recurring: {
+          frequency: 1,
+          frequency_type: 'months',
+          transaction_amount: chargeAmount,
+          currency_id: 'BRL',
+        },
+        status: 'authorized',
+      };
+      try {
+        const preRes = await fetch('https://api.mercadopago.com/preapproval', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${mpToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(preBody),
+        });
+        const preData: any = await preRes.json();
+        if (preRes.ok && preData?.id && (preData.status === 'authorized' || preData.status === 'active')) {
+          usedPreapproval = true;
+          externalId = String(preData.id);
+          mpStatus = 'approved';
+        }
+      } catch {
+        // Segue para cobrança direta transparente /v1/payments
+      }
+    }
+
+    if (!usedPreapproval) {
+      const payBody: Record<string, any> = {
+        transaction_amount: chargeAmount,
+        token: params.cardTokenId,
+        description: `Assinatura Mensal NexusWA (${cardLabel}) - Plano ${plan.name}`,
+        installments: 1,
+        external_reference: `${params.tenantId}:${params.planId}:${paymentId}`,
+        payer: {
+          email: payerEmail,
+          first_name: firstName,
+          last_name: lastName,
+          ...(cleanDoc
+            ? {
+                identification: {
+                  type: params.identificationType || (cleanDoc.length > 11 ? 'CNPJ' : 'CPF'),
+                  number: cleanDoc,
+                },
+              }
+            : {}),
+        },
+      };
+      if (params.paymentMethodId) {
+        payBody.payment_method_id = params.paymentMethodId;
+      }
+      if (params.issuerId) {
+        payBody.issuer_id = params.issuerId;
+      }
+      if (notificationUrl) {
+        payBody.notification_url = notificationUrl;
+      }
+
+      const res = await fetch('https://api.mercadopago.com/v1/payments', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${mpToken}`,
+          'Content-Type': 'application/json',
+          'X-Idempotency-Key': `${paymentId}-${uuidv4()}`,
+        },
+        body: JSON.stringify(payBody),
+      });
+      const mpData: any = await res.json();
+      if (!res.ok) {
+        const causeDesc = Array.isArray(mpData?.cause)
+          ? mpData.cause.map((c: any) => c?.description || c?.code).filter(Boolean).join('; ')
+          : '';
+        throw new Error(causeDesc || mpData?.message || 'Erro ao processar pagamento com cartão no Mercado Pago.');
+      }
+
+      externalId = String(mpData.id);
+      mpStatus = String(mpData.status || 'pending');
+      mpStatusDetail = String(mpData.status_detail || '');
+    }
+
+    const dbStatus = mpStatus === 'approved' ? 'approved' : mpStatus === 'rejected' ? 'rejected' : 'pending';
+    await exec(
+      `INSERT INTO payments (
+        id, tenant_id, plan_id, gateway, method, external_id, status, amount, currency, metadata_json, paid_at
+      ) VALUES (?, ?, ?, 'mercadopago', ?, ?, ?, ?, 'BRL', ?, ${dbStatus === 'approved' ? 'NOW()' : 'NULL'})`,
+      [
+        paymentId,
+        params.tenantId,
+        params.planId,
+        methodCol,
+        externalId,
+        dbStatus,
+        chargeAmount,
+        JSON.stringify({
+          type: usedPreapproval ? 'transparent_preapproval' : 'transparent_card',
+          cardType,
+          paymentMethodId: params.paymentMethodId || null,
+          lastFourDigits: params.lastFourDigits || null,
+          statusDetail: mpStatusDetail || null,
+          prorataDiscount: prorata.unusedCredit,
+          originalAmount: Number(plan.price_monthly),
+        }),
+      ]
+    );
+
+    if (dbStatus === 'approved') {
+      await this.activateTenantPlan(params.tenantId, params.planId, 'mercadopago', externalId, true);
+      return {
+        paymentId,
+        externalId,
+        status: 'approved',
+        amount: chargeAmount,
+        method: methodCol,
+        cardType,
+        message: `Pagamento via ${cardLabel} aprovado! Sua assinatura mensal está ativa.`,
+      };
+    }
+
+    if (dbStatus === 'rejected') {
+      const tenantData = await tenantService.getById(params.tenantId);
+      if (tenantData?.tenant.subscriptionStatus === 'ACTIVE') {
+        await exec(`UPDATE tenants SET subscription_status = 'PAST_DUE' WHERE id = ?`, [params.tenantId]);
+      }
+      throw new Error(this.translateMercadoPagoCardRejection(mpStatusDetail));
+    }
+
+    return {
+      paymentId,
+      externalId,
+      status: 'pending',
+      amount: chargeAmount,
+      method: methodCol,
+      cardType,
+      message: `Pagamento via ${cardLabel} em análise pelo emissor. Assim que aprovado, o plano será liberado automaticamente.`,
     };
   }
 
@@ -229,6 +545,7 @@ class PaymentService {
     planId: string;
     payerEmail: string;
     backUrl: string;
+    cardType?: 'credit' | 'debit';
   }) {
     const mpToken = await this.getMercadoPagoToken();
     if (!mpToken) {
@@ -237,13 +554,24 @@ class PaymentService {
     const planRows = await query<any>(`SELECT * FROM plans WHERE id = ? LIMIT 1`, [params.planId]);
     if (!planRows.length) throw new Error('Plano não encontrado.');
     const plan = planRows[0];
-    const amount = Number(plan.price_monthly);
+    const prorata = await this.calculateProrata(params.tenantId, params.planId);
+    if (prorata.isPlanSwitch && prorata.proratedAmount === 0) {
+      throw new Error('Seu crédito proporcional atual já cobre o novo plano. Use a troca imediata gratuita.');
+    }
+    const amount = prorata.isPlanSwitch ? Math.max(1, prorata.proratedAmount) : Number(plan.price_monthly);
     const paymentId = uuidv4();
+    const cardType = params.cardType === 'debit' ? 'debit' : 'credit';
+    const cardLabel = cardType === 'debit' ? 'Cartão de Débito' : 'Cartão de Crédito';
 
-    // Cria assinatura recorrente automatica mensal (Cartao de Credito)
+    // Cria assinatura recorrente automatica mensal (Cartao de Credito ou Debito)
     const payerEmail = await this.resolveMercadoPagoPayerEmail(params.tenantId, params.payerEmail);
+    const isPublicHttpsBackUrl = /^https:\/\/(?!localhost\b|127\.0\.0\.1\b)/i.test(params.backUrl);
+    if (!isPublicHttpsBackUrl) {
+      return this.createMercadoPagoCheckoutPro({ ...params, cardType });
+    }
+
     const preapprovalBody = {
-      reason: `Assinatura Mensal NexusWA - Plano ${plan.name}`,
+      reason: `Assinatura Mensal NexusWA (${cardLabel}) - Plano ${plan.name}`,
       external_reference: `${params.tenantId}:${params.planId}:${paymentId}`,
       payer_email: payerEmail,
       auto_recurring: {
@@ -266,23 +594,24 @@ class PaymentService {
     });
 
     const data: any = await res.json();
-    if (!res.ok ||!data?.init_point) {
+    if (!res.ok || !data?.init_point) {
       // Fallback para Checkout Pro (que aceita Debito, Credito e Pix) caso conta MP exija
-      return this.createMercadoPagoCheckoutPro(params);
+      return this.createMercadoPagoCheckoutPro({ ...params, cardType });
     }
 
     await exec(
       `INSERT INTO payments (
         id, tenant_id, plan_id, gateway, method, external_id, status, amount, currency, checkout_url, metadata_json
-      ) VALUES (?, ?, ?, 'mercadopago', 'subscription', ?, 'pending', ?, 'BRL', ?, ?)`,
+      ) VALUES (?, ?, ?, 'mercadopago', ?, ?, 'pending', ?, 'BRL', ?, ?)`,
       [
         paymentId,
         params.tenantId,
         params.planId,
+        cardType === 'debit' ? 'debit_subscription' : 'subscription',
         String(data.id),
         amount,
         data.init_point,
-        JSON.stringify({ type: 'preapproval' }),
+        JSON.stringify({ type: 'preapproval', cardType }),
       ]
     );
 
@@ -291,7 +620,7 @@ class PaymentService {
       externalId: String(data.id),
       amount,
       checkoutUrl: data.init_point,
-      method: 'subscription',
+      method: cardType === 'debit' ? 'debit_subscription' : 'subscription',
     };
   }
 
@@ -300,6 +629,7 @@ class PaymentService {
     planId: string;
     payerEmail: string;
     backUrl: string;
+    cardType?: 'credit' | 'debit';
   }) {
     const mpToken = await this.getMercadoPagoToken();
     if (!mpToken) {
@@ -308,51 +638,83 @@ class PaymentService {
     const planRows = await query<any>(`SELECT * FROM plans WHERE id = ? LIMIT 1`, [params.planId]);
     if (!planRows.length) throw new Error('Plano não encontrado.');
     const plan = planRows[0];
-    const amount = Number(plan.price_monthly);
+    const prorata = await this.calculateProrata(params.tenantId, params.planId);
+    if (prorata.isPlanSwitch && prorata.proratedAmount === 0) {
+      throw new Error('Seu crédito proporcional atual já cobre o novo plano. Use a troca imediata gratuita.');
+    }
+    const amount = prorata.isPlanSwitch ? Math.max(1, prorata.proratedAmount) : Number(plan.price_monthly);
     const paymentId = uuidv4();
+    const cardType = params.cardType === 'debit' ? 'debit' : 'credit';
+    const cardLabel = cardType === 'debit' ? 'Cartão de Débito' : 'Cartão de Crédito';
 
     const sep = params.backUrl.includes('?') ? '&' : '?';
     const payerEmail = await this.resolveMercadoPagoPayerEmail(params.tenantId, params.payerEmail);
-    const prefBody = {
-      items: [
-        {
-          id: plan.id,
-          title: `NexusWA SaaS - Plano ${plan.name} (30 dias)`,
-          quantity: 1,
-          currency_id: 'BRL',
-          unit_price: amount,
+    const notificationUrl = this.getMercadoPagoNotificationUrl();
+    const isPublicHttpsBackUrl = /^https:\/\/(?!localhost\b|127\.0\.0\.1\b)/i.test(params.backUrl);
+
+    const buildPrefBody = (includeAutoReturn: boolean): Record<string, any> => {
+      const body: Record<string, any> = {
+        items: [
+          {
+            id: plan.id,
+            title: `Assinatura Mensal NexusWA (${cardLabel}) - Plano ${plan.name}`,
+            quantity: 1,
+            currency_id: 'BRL',
+            unit_price: amount,
+          },
+        ],
+        payer: { email: payerEmail },
+        external_reference: `${params.tenantId}:${params.planId}:${paymentId}`,
+        back_urls: {
+          success: `${params.backUrl}${sep}payment=success`,
+          pending: `${params.backUrl}${sep}payment=pending`,
+          failure: `${params.backUrl}${sep}payment=failure`,
         },
-      ],
-      payer: { email: payerEmail },
-      external_reference: `${params.tenantId}:${params.planId}:${paymentId}`,
-      back_urls: {
-        success: `${params.backUrl}${sep}payment=success`,
-        pending: `${params.backUrl}${sep}payment=pending`,
-        failure: `${params.backUrl}${sep}payment=failure`,
-      },
-      auto_return: 'approved',
-      notification_url: this.getMercadoPagoNotificationUrl(),
+      };
+      if (includeAutoReturn) {
+        body.auto_return = 'approved';
+      }
+      if (notificationUrl) {
+        body.notification_url = notificationUrl;
+      }
+      return body;
     };
 
-    const res = await fetch('https://api.mercadopago.com/checkout/preferences', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${mpToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(prefBody),
-    });
+    const sendPref = async (includeAutoReturn: boolean) => {
+      const res = await fetch('https://api.mercadopago.com/checkout/preferences', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${mpToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(buildPrefBody(includeAutoReturn)),
+      });
+      const data: any = await res.json();
+      return { res, data };
+    };
 
-    const data: any = await res.json();
-    if (!res.ok ||!data?.init_point) {
+    let { res, data } = await sendPref(isPublicHttpsBackUrl);
+    if (!res.ok && isPublicHttpsBackUrl && String(data?.message || '').toLowerCase().includes('auto_return')) {
+      ({ res, data } = await sendPref(false));
+    }
+    if (!res.ok || !data?.init_point) {
       throw new Error(data?.message || 'Erro ao gerar checkout de pagamento.');
     }
 
     await exec(
       `INSERT INTO payments (
         id, tenant_id, plan_id, gateway, method, external_id, status, amount, currency, checkout_url, metadata_json
-      ) VALUES (?, ?, ?, 'mercadopago', 'debit_card', ?, 'pending', ?, 'BRL', ?, ?)`,
-      [paymentId, params.tenantId, params.planId, String(data.id), amount, data.init_point, JSON.stringify({ type: 'checkout_pro' })]
+      ) VALUES (?, ?, ?, 'mercadopago', ?, ?, 'pending', ?, 'BRL', ?, ?)`,
+      [
+        paymentId,
+        params.tenantId,
+        params.planId,
+        cardType === 'debit' ? 'debit_card' : 'credit_card',
+        String(data.id),
+        amount,
+        data.init_point,
+        JSON.stringify({ type: 'checkout_pro', cardType }),
+      ]
     );
 
     return {
@@ -612,6 +974,76 @@ class PaymentService {
         );
       }
     }
+  }
+
+  public async deleteUnpaidPayment(tenantId: string, paymentId: string): Promise<{ deleted: boolean }> {
+    const rows = await query<any>(
+      `SELECT id, status FROM payments WHERE id = ? AND tenant_id = ? LIMIT 1`,
+      [paymentId, tenantId]
+    );
+    if (!rows.length) {
+      throw new Error('Fatura não encontrada.');
+    }
+    if (rows[0].status === 'approved') {
+      throw new Error('Faturas já pagas não podem ser excluídas do histórico.');
+    }
+    await exec(`DELETE FROM payments WHERE id = ? AND tenant_id = ?`, [paymentId, tenantId]);
+    await logService.record({
+      tenantId,
+      category: 'billing',
+      severity: 'info',
+      title: `Fatura não paga (${rows[0].status}) removida do histórico`,
+      actionTaken: 'invoice_deleted',
+      details: { paymentId, status: rows[0].status },
+    });
+    return { deleted: true };
+  }
+
+  public async cancelTenantSubscription(tenantId: string, reason?: string): Promise<{ canceled: boolean; message: string }> {
+    const rows = await query<any>(
+      `SELECT payment_gateway, gateway_subscription_id FROM tenants WHERE id = ? LIMIT 1`,
+      [tenantId]
+    );
+    const subId = rows[0]?.gateway_subscription_id;
+    const gateway = rows[0]?.payment_gateway;
+
+    if (subId && gateway === 'mercadopago') {
+      const mpToken = await this.getMercadoPagoToken();
+      if (mpToken) {
+        await fetch(`https://api.mercadopago.com/preapproval/${encodeURIComponent(String(subId))}`, {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${mpToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ status: 'cancelled' }),
+        }).catch(() => undefined);
+      }
+    }
+
+    const cleanReason = reason ? String(reason).trim().slice(0, 200) : null;
+    await exec(
+      `UPDATE tenants
+       SET auto_renew = 0,
+           subscription_status = 'CANCELLED',
+           billing_notes = COALESCE(?, billing_notes)
+       WHERE id = ?`,
+      [cleanReason ? `Cancelamento: ${cleanReason}` : null, tenantId]
+    );
+
+    await logService.record({
+      tenantId,
+      category: 'billing',
+      severity: 'info',
+      title: 'Assinatura cancelada pelo cliente (sem fidelidade)',
+      actionTaken: 'subscription_canceled',
+      details: { gateway, subscriptionId: subId || null, reason: cleanReason },
+    });
+
+    return {
+      canceled: true,
+      message: 'Assinatura cancelada com sucesso. Não haverá novas cobranças automáticas.',
+    };
   }
 }
 

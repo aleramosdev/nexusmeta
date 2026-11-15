@@ -702,7 +702,7 @@ export function ModulesCenterPanel({
                       <div className="font-bold text-[var(--foreground)] flex items-center gap-1.5">
                         <span className="truncate">{p.name}</span>
                         {p.isEdited && (
-                          <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-400 text-[9px] font-semibold">
+                          <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-400 text-[9px] font-semibold">
                             Editado
                           </span>
                         )}

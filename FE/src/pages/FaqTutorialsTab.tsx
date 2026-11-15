@@ -56,7 +56,7 @@ const FAQ_CATEGORIES: FaqCategoryMeta[] = [
 const LEVEL_BADGES: Record<FaqLevel, { label: string; cls: string }> = {
   iniciante: { label: 'Essencial / Iniciante', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35' },
   intermediario: { label: 'Intermediário', cls: 'bg-sky-500/15 text-sky-400 border-sky-500/35' },
-  avancado: { label: 'Avançado / Técnico', cls: 'bg-violet-500/15 text-violet-400 border-violet-500/35' },
+  avancado: { label: 'Avançado / Técnico', cls: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/35' },
   economia: { label: 'Economia 0 Tokens', cls: 'bg-amber-500/15 text-amber-400 border-amber-500/35' },
 };
 
@@ -1000,10 +1000,10 @@ export function FaqTutorialsTab({
         </div>
         <div className="p-4 rounded-2xl bg-[var(--surface)] border border-[var(--border)]">
           <div className="text-[11px] text-[var(--muted)] flex items-center gap-1.5">
-            <AnimatedIconsax name="mobile" size={14} className="text-violet-400" />
+            <AnimatedIconsax name="mobile" size={14} className="text-sky-400" />
             <span>App Instalável (PWA)</span>
           </div>
-          <div className="text-2xl font-bold text-violet-400 mt-1">Android / iOS / PC</div>
+          <div className="text-2xl font-bold text-sky-400 mt-1">Android / iOS / PC</div>
           <div className="text-[11px] text-[var(--muted)] mt-0.5">Modo Standalone + SEO completo</div>
         </div>
       </div>

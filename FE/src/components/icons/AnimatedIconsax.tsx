@@ -186,7 +186,7 @@ export function AnimatedIconsax({
   active = false,
   spinning = false,
 }: AnimatedIconsaxProps) {
-  const IconComp = ICONSAX_REGISTRY[name] as React.ComponentType<IconProps>;
+  const IconComp = (ICONSAX_REGISTRY[name] || Warning2) as React.ComponentType<IconProps>;
 
   if (spinning) {
     return (

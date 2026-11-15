@@ -790,7 +790,7 @@ export function CommandsTab({
                               {cmd.triggerMode === 'PREFIX' || !cmd.triggerMode ? `${cmd.prefix}${cmd.triggerName}` : cmd.triggerName}
                             </span>
                             {!cmd.isSystem && (
-                              <span className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-400 text-[10px] font-semibold">
+                              <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-400 text-[10px] font-semibold">
                                 Custom
                               </span>
                             )}

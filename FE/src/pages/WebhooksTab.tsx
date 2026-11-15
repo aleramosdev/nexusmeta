@@ -82,6 +82,8 @@ interface GatewayKeyItem {
   createdAt: string;
 }
 
+import { BrandMark } from '@/components/icons/BrandMarks';
+
 export function WebhooksTab({
   initialTarget,
   onConsumeTarget,
@@ -90,7 +92,9 @@ export function WebhooksTab({
   onConsumeTarget?: () => void;
 } = {}) {
   const { webhooksTick, isImpersonating } = useAuth();
-  const [subTab, setSubTab] = useState<'templates' | 'outbound' | 'inbound' | 'deliveries' | 'api_keys'>('outbound');
+  const [subTab, setSubTab] = useState<
+    'templates' | 'outbound' | 'inbound' | 'deliveries' | 'api_keys' | 'mcp_hub'
+  >('outbound');
 
   useEffect(() => {
     if (!initialTarget) return;
@@ -99,7 +103,8 @@ export function WebhooksTab({
       initialTarget.subTab === 'outbound' ||
       initialTarget.subTab === 'inbound' ||
       initialTarget.subTab === 'deliveries' ||
-      initialTarget.subTab === 'api_keys'
+      initialTarget.subTab === 'api_keys' ||
+      initialTarget.subTab === 'mcp_hub'
     ) {
       setSubTab(initialTarget.subTab);
     }
@@ -468,6 +473,13 @@ export function WebhooksTab({
           >
             Chaves API Gateway ({apiKeys.length})
           </Button>
+          <Button
+            size="sm"
+            variant={subTab === 'mcp_hub' ? 'primary' : 'secondary'}
+            onPress={() => setSubTab('mcp_hub')}
+          >
+            Hub MCP &amp; Omnichannel
+          </Button>
         </div>
       </div>
 
@@ -541,6 +553,272 @@ export function WebhooksTab({
             <CopyButton content={revealedSecret.value} label="Copiar" />
           </div>
           {revealedSecret.extra && <div className="text-[11px] text-[var(--muted)]">{revealedSecret.extra}</div>}
+        </div>
+      )}
+
+      {/* === TAB HUB MCP & OMNICHANNEL === */}
+      {subTab === 'mcp_hub' && (
+        <div className="space-y-6">
+          <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-[var(--foreground)] flex items-center gap-2">
+                  <BrandMark name="rust" size={18} />
+                  <span>Hub Streamable HTTP MCP &amp; Roteamento Omnichannel</span>
+                </h3>
+                <p className="text-xs text-[var(--muted)] mt-1">
+                  Arquitetura unificada MCP-first em Rust (Axum + rustls) conectando 21st.dev UI, Meta Business Suite, Telegram, Discord, GitHub e Gateways de Pagamento.
+                </p>
+              </div>
+              <span className="px-2.5 py-1 rounded-lg bg-[var(--surface-secondary)] border border-[var(--border)] text-[11px] font-mono text-teal-400">
+                POST /api/v1/mcp
+              </span>
+            </div>
+
+            {/* Pulsing Streamable HTTP MCP Hub diagram */}
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-secondary)]/70 p-4">
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-center">
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    { label: '21st.dev MCP', brand: '21st' as const, path: 'https://21st.dev/api/mcp' },
+                    { label: 'Mercado Pago MCP', brand: 'mercadopago' as const, path: 'mcp.mercadopago.com' },
+                    { label: 'GitHub MCP', brand: 'github' as const, path: 'api.githubcopilot.com/mcp' },
+                    { label: 'Meta Business Suite', brand: 'meta' as const, path: 'graph.facebook.com/v22' },
+                  ].map((item) => (
+                    <div
+                      key={item.label}
+                      className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-2.5 flex items-center gap-2"
+                    >
+                      <BrandMark name={item.brand} size={17} />
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-semibold text-[var(--foreground)] truncate">{item.label}</div>
+                        <div className="text-[10px] font-mono text-[var(--muted)] truncate">{item.path}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex items-center justify-center">
+                  <svg viewBox="0 0 240 60" className="w-full max-w-[240px] h-14 overflow-visible" aria-hidden="true">
+                    <line x1="8" y1="14" x2="232" y2="30" stroke="currentColor" strokeOpacity="0.2" strokeWidth="1.5" />
+                    <line x1="8" y1="30" x2="232" y2="30" stroke="currentColor" strokeOpacity="0.2" strokeWidth="1.5" />
+                    <line x1="8" y1="46" x2="232" y2="30" stroke="currentColor" strokeOpacity="0.2" strokeWidth="1.5" />
+                    <line x1="8" y1="14" x2="232" y2="30" className="pulse-line text-teal-400" stroke="currentColor" strokeWidth="2" />
+                    <line x1="8" y1="30" x2="232" y2="30" className="pulse-line text-sky-400" stroke="currentColor" strokeWidth="2" />
+                    <line x1="8" y1="46" x2="232" y2="30" className="pulse-line text-emerald-400" stroke="currentColor" strokeWidth="2" />
+                    <circle cx="8" cy="14" r="3" fill="#0ea5e9" />
+                    <circle cx="8" cy="30" r="3" fill="#14b8a6" />
+                    <circle cx="8" cy="46" r="3" fill="#10b981" />
+                    <circle cx="232" cy="30" r="5" fill="#14b8a6" />
+                  </svg>
+                </div>
+
+                <div className="rounded-xl border border-teal-500/30 bg-[var(--surface)] p-3 space-y-1.5">
+                  <div className="flex items-center gap-2 text-xs font-bold text-[var(--foreground)]">
+                    <BrandMark name="rust" size={16} />
+                    <span>NexusWA Rust MCP Engine</span>
+                  </div>
+                  <div className="text-[11px] font-mono text-[var(--muted)]">
+                    initialize • tools/list • tools/call
+                  </div>
+                  <div className="flex flex-wrap gap-1 pt-1">
+                    {['nexuswa_send_omnichannel', 'nexuswa_verify_payment_webhook', 'nexuswa_check_warmup_cap', 'nexuswa_encrypt_credential'].map(
+                      (toolName) => (
+                        <span
+                          key={toolName}
+                          className="px-1.5 py-0.5 rounded bg-[var(--surface-secondary)] border border-[var(--border)] text-[10px] font-mono text-[var(--muted)]"
+                        >
+                          {toolName}
+                        </span>
+                      ),
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Copyable JSON configs for MCP clients */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-secondary)] p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-[var(--foreground)]">
+                    <BrandMark name="rust" size={16} />
+                    <span>Config Streamable HTTP — NexusWA Rust MCP</span>
+                  </div>
+                  <CopyButton
+                    content={JSON.stringify(
+                      {
+                        mcpServers: {
+                          'nexuswa-rust-mcp': {
+                            url: `${window.location.origin}/api/v1/mcp`,
+                            headers: {
+                              Authorization: 'Bearer <NEXUSWA_GATEWAY_KEY>',
+                            },
+                          },
+                        },
+                      },
+                      null,
+                      2,
+                    )}
+                    label="Copiar JSON"
+                  />
+                </div>
+                <pre className="text-[11px] font-mono text-[var(--muted)] bg-[var(--surface)] border border-[var(--border)] rounded-lg p-3 overflow-x-auto">
+                  {JSON.stringify(
+                    {
+                      mcpServers: {
+                        'nexuswa-rust-mcp': {
+                          url: `${window.location.origin}/api/v1/mcp`,
+                          headers: {
+                            Authorization: 'Bearer <NEXUSWA_GATEWAY_KEY>',
+                          },
+                        },
+                      },
+                    },
+                    null,
+                    2,
+                  )}
+                </pre>
+              </div>
+
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-secondary)] p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-[var(--foreground)]">
+                    <BrandMark name="21st" size={16} />
+                    <span>Config Streamable HTTP — 21st.dev Magic UI MCP</span>
+                  </div>
+                  <CopyButton
+                    content={JSON.stringify(
+                      {
+                        mcpServers: {
+                          '21st': {
+                            url: 'https://21st.dev/api/mcp',
+                            headers: {
+                              'x-api-key': '<YOUR_21ST_API_KEY>',
+                            },
+                          },
+                        },
+                      },
+                      null,
+                      2,
+                    )}
+                    label="Copiar JSON"
+                  />
+                </div>
+                <pre className="text-[11px] font-mono text-[var(--muted)] bg-[var(--surface)] border border-[var(--border)] rounded-lg p-3 overflow-x-auto">
+                  {JSON.stringify(
+                    {
+                      mcpServers: {
+                        '21st': {
+                          url: 'https://21st.dev/api/mcp',
+                          headers: {
+                            'x-api-key': '<YOUR_21ST_API_KEY>',
+                          },
+                        },
+                      },
+                    },
+                    null,
+                    2,
+                  )}
+                </pre>
+              </div>
+            </div>
+          </div>
+
+          {/* Omnichannel Connectors & Payments Matrix */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {[
+              {
+                title: 'Meta Business Suite',
+                brand: 'meta' as const,
+                endpoint: 'https://graph.facebook.com/v22.0',
+                badge: 'Em breve',
+                status: 'soon' as const,
+                summary: 'Exemplo pré-configurado no MCP (WhatsApp Cloud, Instagram, Messenger e Threads). Adicione META_GRAPH_TOKEN para ativar.',
+                extraBrands: ['whatsapp', 'instagram', 'facebook', 'threads'] as const,
+              },
+              {
+                title: 'Telegram Bot & Stars',
+                brand: 'telegram' as const,
+                endpoint: 'https://api.telegram.org/bot<TOKEN>',
+                badge: 'Conectado',
+                status: 'connected' as const,
+                summary: 'Bot autenticado (@nocturnuislux_bot) com moderação, webhooks X-Telegram-Bot-Api-Secret-Token e pagamentos Stars (XTR).',
+                extraBrands: ['telegram'] as const,
+              },
+              {
+                title: 'Discord Interactions',
+                brand: 'discord' as const,
+                endpoint: 'https://discord.com/api/v10',
+                badge: 'Em breve',
+                status: 'soon' as const,
+                summary: 'Exemplo pré-configurado no MCP para Slash Commands e Ed25519 (X-Signature-Ed25519). Adicione DISCORD_BOT_TOKEN para ativar.',
+                extraBrands: ['discord'] as const,
+              },
+              {
+                title: 'GitHub MCP & Actions',
+                brand: 'github' as const,
+                endpoint: 'https://api.githubcopilot.com/mcp/',
+                badge: 'Conectado',
+                status: 'connected' as const,
+                summary: 'Token GitHub autenticado e conectado ao MCP remoto + servidor local para PRs, Actions e webhooks X-Hub-Signature-256.',
+                extraBrands: ['github'] as const,
+              },
+              {
+                title: 'Mercado Pago & PIX MCP',
+                brand: 'mercadopago' as const,
+                endpoint: 'https://mcp.mercadopago.com/mcp',
+                badge: 'Conectado',
+                status: 'connected' as const,
+                summary: 'Conectado ao MCP oficial (11 tools) + checkout PIX QR Code, Preapproval e validação HMAC x-signature ts,v1.',
+                extraBrands: ['mercadopago', 'pix'] as const,
+              },
+              {
+                title: 'Apple / Google / Stripe / PayPal',
+                brand: 'apple' as const,
+                endpoint: '/api/billing/gateways',
+                badge: 'Em breve',
+                status: 'soon' as const,
+                summary: 'Payloads de exemplo prontos para Apple Pay / StoreKit 2, Google Pay / Play Billing, Stripe e PayPal Orders v2.',
+                extraBrands: ['apple', 'google', 'stripe', 'paypal'] as const,
+              },
+            ].map((connector) => (
+              <div
+                key={connector.title}
+                className="m-card-link rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 flex flex-col justify-between gap-3"
+              >
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="w-8 h-8 rounded-lg bg-[var(--surface-secondary)] border border-[var(--border)] flex items-center justify-center shrink-0">
+                        <BrandMark name={connector.brand} size={18} />
+                      </div>
+                      <span className="text-sm font-bold text-[var(--foreground)] truncate">{connector.title}</span>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase shrink-0 border ${
+                        connector.status === 'connected'
+                          ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                          : 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+                      }`}
+                    >
+                      {connector.badge}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[var(--muted)] leading-relaxed">{connector.summary}</p>
+                </div>
+
+                <div className="pt-2 border-t border-[var(--border)] flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    {connector.extraBrands.map((b) => (
+                      <BrandMark key={b} name={b} size={15} />
+                    ))}
+                  </div>
+                  <span className="text-[10px] font-mono text-[var(--muted)] truncate">{connector.endpoint}</span>
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

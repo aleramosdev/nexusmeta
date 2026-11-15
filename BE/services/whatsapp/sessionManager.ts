@@ -2273,6 +2273,9 @@ class WhatsAppSessionManager {
             simulateTyping: tenantData?.tenant.aiTypingSimulation ?? true,
             splitLongMessages: tenantData?.tenant.aiSplitMessages ?? true,
           });
+          if (aiResult.stickerBuffer) {
+            await rt.sock.sendMessage(remoteJid, { sticker: aiResult.stickerBuffer }, { quoted: msg }).catch(() => {});
+          }
         } else {
           const keyDiag = await tenantService.resolveGeminiKey(rt.tenantId).catch(() => null);
           console.warn(

@@ -628,7 +628,7 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
                   </td>
                   <td className="p-3.5">
                     <div className="flex flex-wrap justify-end gap-1.5">
-                      <RippleButton variant="violet" className="px-2.5 py-1.5" onClick={() => handleImpersonate(t.id)}>
+                      <RippleButton variant="primary" className="px-2.5 py-1.5" onClick={() => handleImpersonate(t.id)}>
                         <AnimatedIconsax name="eye" size={14} />
                         <span>Acessar Sistema</span>
                       </RippleButton>

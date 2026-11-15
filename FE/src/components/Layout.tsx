@@ -121,7 +121,7 @@ export function Layout({
         {
           id: 'ai',
           step: '03',
-          label: tenant?.aiName ? `IA ${tenant.aiName}` : 'Agente IA & Chaves',
+          label: 'Inteligência Artificial (IA)',
           icon: 'magic',
           readiness: aiConfigured ? 'ready' : 'pending',
           readinessTitle: tenant?.hasCustomGeminiKey

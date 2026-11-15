@@ -76,7 +76,7 @@ const CATEGORY_COLORS: Record<WorkflowNode['category'], string> = {
   trigger: 'border-amber-500/60 bg-amber-500/10 text-amber-400',
   logic: 'border-sky-500/60 bg-sky-500/10 text-sky-400',
   whatsapp: 'border-emerald-500/60 bg-emerald-500/10 text-emerald-400',
-  ai: 'border-violet-500/60 bg-violet-500/10 text-violet-400',
+  ai: 'border-teal-500/60 bg-teal-500/10 text-teal-400',
   security: 'border-rose-500/60 bg-rose-500/10 text-rose-400',
   integration: 'border-cyan-500/60 bg-cyan-500/10 text-cyan-400',
 };

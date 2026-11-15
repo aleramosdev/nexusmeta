@@ -541,7 +541,7 @@ export function AiRouterPanel({ vaultCredentials, isImpersonating, onFeedback }:
       <AnimatedCard className={`p-6 ${cardBg} space-y-4`}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <AnimatedIconsax name="magic" size={20} className="text-violet-400" />
+            <AnimatedIconsax name="magic" size={20} className="text-cyan-400" />
             <div>
               <h2 className="text-sm font-bold text-[var(--foreground)]">
                 Catálogo de Provedores &amp; Modelos Verificados (Gratuitos vs Pagos)

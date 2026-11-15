@@ -102,7 +102,14 @@ class TenantService {
       return { allowed: false, reason: 'Assinatura suspensa ou cancelada. Regularize o pagamento para reativar os bots.' };
     }
     if (tenant.subscriptionStatus === 'PAST_DUE') {
-      return { allowed: false, reason: 'Pagamento em atraso. Efetue o pagamento via PIX ou Cartão para liberar.' };
+      // Período de carência (Grace Period) de 3 dias (72h) após o vencimento antes de bloquear os bots
+      if (tenant.currentPeriodEnd) {
+        const graceEnd = new Date(tenant.currentPeriodEnd).getTime() + 72 * 3600 * 1000;
+        if (graceEnd >= now) {
+          return { allowed: true };
+        }
+      }
+      return { allowed: false, reason: 'Pagamento em atraso após o período de carência de 3 dias. Efetue o pagamento via PIX ou Cartão para liberar.' };
     }
     if (tenant.subscriptionStatus === 'TRIAL' && tenant.trialEndsAt) {
       if (new Date(tenant.trialEndsAt).getTime() < now) {
@@ -110,8 +117,8 @@ class TenantService {
       }
     }
     if (tenant.subscriptionStatus === 'ACTIVE' && tenant.currentPeriodEnd) {
-      // Tolerancia de 48h para renovacao automatica antes de suspender
-      const graceEnd = new Date(tenant.currentPeriodEnd).getTime() + 48 * 3600 * 1000;
+      // Tolerância de 72h (3 dias de carência) para renovação automática antes de suspender
+      const graceEnd = new Date(tenant.currentPeriodEnd).getTime() + 72 * 3600 * 1000;
       if (graceEnd < now) {
         return { allowed: false, reason: 'Período de assinatura vencido aguardando renovação.' };
       }

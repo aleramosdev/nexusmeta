@@ -120,6 +120,7 @@ export function AuthPage() {
         <div className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 py-6 sm:py-10 grid grid-cols-1 lg:grid-cols-12 gap-8 xl:gap-14 items-center">
         {/* Left Brand Story */}
         <motion.div
+          data-enter
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.28 }}

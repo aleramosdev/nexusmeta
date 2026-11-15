@@ -450,7 +450,7 @@ echo curl_exec($ch);`;
         </AnimatedCard>
         <AnimatedCard className={`p-4 ${cardBg}`}>
           <div className="text-[11px] text-[var(--muted)]">Disparos Realizados (Ciclo)</div>
-          <div className="text-2xl font-extrabold text-violet-400 mt-1">{totalDailySent}</div>
+          <div className="text-2xl font-extrabold text-teal-400 mt-1">{totalDailySent}</div>
           <div className="text-[10px] text-[var(--muted)] mt-1">Com pausa e presença humana</div>
         </AnimatedCard>
         <AnimatedCard className={`p-4 ${cardBg}`}>
@@ -578,7 +578,7 @@ echo curl_exec($ch);`;
                             <span
                               className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                                 inst.role === 'PRIMARY'
-                                  ? 'bg-violet-500/20 text-violet-300 border border-violet-500/30'
+                                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
                                   : 'bg-[var(--surface-tertiary)] text-[var(--foreground)]/85 border border-[var(--border)]'
                               }`}
                             >
@@ -734,7 +734,7 @@ echo curl_exec($ch);`;
 
                           {inst.role !== 'PRIMARY' && (
                             <RippleButton
-                              variant="violet"
+                              variant="secondary"
                               onClick={() => handleAutoPromote(inst.id)}
                               title="O chip principal convida e torna este chip administrador automaticamente"
                             >

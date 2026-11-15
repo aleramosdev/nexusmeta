@@ -54,7 +54,7 @@ function countActiveFeatures(cfg: GroupConfig): number {
 
 function getGroupKindBadge(g: WhatsAppGroup, adminGroupJids: Set<string>): { label: string; cls: string } {
   if (g.isCommunity) {
-    return { label: 'Comunidade Pai', cls: 'bg-violet-500/15 text-violet-400 border-violet-500/30' };
+    return { label: 'Comunidade Pai', cls: 'bg-teal-500/15 text-teal-400 border-teal-500/30' };
   }
   if (g.isCommunityAnnounce) {
     return { label: 'Avisos', cls: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30' };

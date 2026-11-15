@@ -49,6 +49,39 @@ export function AiTab({
   const [splitMessages, setSplitMessages] = useState(true);
   const [typingSim, setTypingSim] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [generatingAvatar, setGeneratingAvatar] = useState(false);
+  const [generatingStickers, setGeneratingStickers] = useState(false);
+  const [aiCustomization, setAiCustomization] = useState<{
+    avatarDataUrl: string;
+    appearanceDescription: string;
+    emojiLevel: 'none' | 'moderate' | 'expressive';
+    useStickers: boolean;
+    stickerPack: Array<{ id: string; expression: string; label: string; dataUrl: string }>;
+    responseLength: 'short' | 'balanced' | 'detailed';
+    speechStyle: 'formal' | 'natural_br' | 'internet_slang' | 'technical' | 'playful_sarcastic';
+    greetingMessage: string;
+    signature: string;
+    forbiddenTopics: string;
+    catchphrases: string;
+    customExamples: string;
+    humorLevel: number;
+    empathyLevel: number;
+  }>({
+    avatarDataUrl: '',
+    appearanceDescription: '',
+    emojiLevel: 'moderate',
+    useStickers: false,
+    stickerPack: [],
+    responseLength: 'balanced',
+    speechStyle: 'natural_br',
+    greetingMessage: '',
+    signature: '',
+    forbiddenTopics: '',
+    catchphrases: '',
+    customExamples: '',
+    humorLevel: 40,
+    empathyLevel: 75,
+  });
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [vaultCredentials, setVaultCredentials] = useState<
@@ -103,6 +136,13 @@ export function AiTab({
       setPersonality(c.aiPersonality || 'culto_e_natural');
       setSplitMessages(Boolean(c.aiSplitMessages));
       setTypingSim(Boolean(c.aiTypingSimulation));
+      if (c.aiCustomization) {
+        setAiCustomization((prev) => ({
+          ...prev,
+          ...c.aiCustomization,
+          stickerPack: Array.isArray(c.aiCustomization.stickerPack) ? c.aiCustomization.stickerPack : [],
+        }));
+      }
       setGroups(grpRes.groups || []);
       setVaultCredentials(credRes.credentials || []);
     } catch {}
@@ -200,6 +240,81 @@ export function AiTab({
     }
   };
 
+  const handleAvatarFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 3 * 1024 * 1024) {
+      setFeedback({ type: 'err', text: 'A foto de perfil da IA deve ter no máximo 3 MB.' });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      if (dataUrl.startsWith('data:image/')) {
+        setAiCustomization((prev) => ({ ...prev, avatarDataUrl: dataUrl }));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleGenerateAvatar = async () => {
+    if (!aiCustomization.appearanceDescription.trim()) {
+      setFeedback({ type: 'err', text: 'Descreva a aparência da IA antes de gerar a imagem.' });
+      return;
+    }
+    setGeneratingAvatar(true);
+    setFeedback(null);
+    try {
+      const res = await apiFetch<{ success: boolean; avatarDataUrl: string; source: string }>('/api/ai/generate-avatar', {
+        method: 'POST',
+        body: JSON.stringify({
+          aiName,
+          appearanceDescription: aiCustomization.appearanceDescription,
+        }),
+      });
+      if (res.avatarDataUrl) {
+        setAiCustomization((prev) => ({ ...prev, avatarDataUrl: res.avatarDataUrl }));
+        setFeedback({
+          type: 'ok',
+          text:
+            res.source === 'gemini_imagen'
+              ? 'Imagem da IA gerada com sucesso via Gemini Imagen!'
+              : 'Imagem estilizada da IA gerada com sucesso a partir da sua descrição!',
+        });
+      }
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err?.message || 'Erro ao gerar imagem da IA.' });
+    } finally {
+      setGeneratingAvatar(false);
+    }
+  };
+
+  const handleGenerateStickers = async () => {
+    setGeneratingStickers(true);
+    setFeedback(null);
+    try {
+      const res = await apiFetch<{ success: boolean; stickerPack: any[] }>('/api/ai/generate-stickers', {
+        method: 'POST',
+        body: JSON.stringify({
+          aiName,
+          avatarDataUrl: aiCustomization.avatarDataUrl,
+          appearanceDescription: aiCustomization.appearanceDescription,
+        }),
+      });
+      if (Array.isArray(res.stickerPack)) {
+        setAiCustomization((prev) => ({ ...prev, useStickers: true, stickerPack: res.stickerPack }));
+        setFeedback({
+          type: 'ok',
+          text: `${res.stickerPack.length} figurinhas ("caras e bocas") criadas e ativadas para a IA no WhatsApp!`,
+        });
+      }
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err?.message || 'Erro ao gerar pack de figurinhas.' });
+    } finally {
+      setGeneratingStickers(false);
+    }
+  };
+
   const handleSaveConfig = async (clearKey = false) => {
     setSaving(true);
     setFeedback(null);
@@ -214,6 +329,7 @@ export function AiTab({
         aiPersonality: personality,
         aiSplitMessages: splitMessages,
         aiTypingSimulation: typingSim,
+        aiCustomization,
       };
       if (clearKey) {
         body.geminiApiKey = null;
@@ -700,12 +816,292 @@ export function AiTab({
               <option value="acolhedor_e_didatico">Acolhedor, Paciente e Didático</option>
               <option value="academico_historiador">Erudito / Historiador Detalhado</option>
               <option value="direto_e_enigmatico">Direto, Filosófico e Firme</option>
+              <option value="engracado_zueiro">Bem-humorado / Zueiro Leve</option>
+              <option value="vendedor_persuasivo">Consultivo / Vendedor Persuasivo</option>
+              <option value="suporte_tecnico">Suporte Técnico Objetivo</option>
+              <option value="coach_motivacional">Motivacional / Energético</option>
             </select>
             <div className="space-y-2">
               <AnimatedSwitch checked={typingSim} onCheckedChange={setTypingSim} label='Simular "digitando..."' />
               <AnimatedSwitch checked={splitMessages} onCheckedChange={setSplitMessages} label="Dividir parágrafos" />
             </div>
           </div>
+
+          {/* Foto de Perfil, Aparência & Gerador de Imagem + Figurinhas ("Caras e Bocas") */}
+          <div className="p-4 rounded-2xl bg-[var(--surface-secondary)]/60 border border-[var(--border)] space-y-4">
+            <div className="font-bold text-xs flex items-center justify-between">
+              <span>Aparência, Foto de Perfil & Figurinhas ("Caras e Bocas")</span>
+              <span className="text-[10px] text-emerald-300 font-semibold">WhatsApp Stickers + Emojis</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4">
+              <div className="w-20 h-20 rounded-2xl border border-[var(--border)] bg-[var(--field-background)] overflow-hidden flex items-center justify-center shrink-0">
+                {aiCustomization.avatarDataUrl ? (
+                  <img
+                    src={aiCustomization.avatarDataUrl}
+                    alt={aiName || 'Avatar IA'}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <AnimatedIconsax name="magic" size={28} color="#a78bfa" />
+                )}
+              </div>
+              <div className="flex-1 min-w-[200px] space-y-2">
+                <div className="flex flex-wrap gap-2">
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-xs font-semibold cursor-pointer hover:border-emerald-500/40">
+                    <AnimatedIconsax name="image" size={14} />
+                    <span>Anexar Foto da IA</span>
+                    <input type="file" accept="image/*" onChange={handleAvatarFileUpload} className="hidden" />
+                  </label>
+                  {aiCustomization.avatarDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setAiCustomization((prev) => ({ ...prev, avatarDataUrl: '' }))}
+                      className="px-3 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-semibold cursor-pointer"
+                    >
+                      Remover Foto
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px] text-[var(--muted)]">
+                  Você pode anexar uma foto própria ou descrever a aparência abaixo para a IA gerar a imagem dela e criar figurinhas de expressões.
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-xs text-[var(--muted)]">Descrição da Aparência da IA</label>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={aiCustomization.appearanceDescription}
+                  onChange={(e) =>
+                    setAiCustomization((prev) => ({ ...prev, appearanceDescription: e.target.value }))
+                  }
+                  placeholder="Ex: Mulher futurista de cabelo roxo neon, óculos cyber e sorriso simpático..."
+                  className="flex-1 px-3 py-2 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-xs text-[var(--foreground)]"
+                />
+                <RippleButton
+                  type="button"
+                  onClick={handleGenerateAvatar}
+                  disabled={generatingAvatar}
+                >
+                  <span>{generatingAvatar ? 'Gerando Imagem...' : 'Gerar Imagem da IA'}</span>
+                </RippleButton>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs items-center">
+              <div>
+                <label className="block text-[var(--muted)] mb-1">Uso de Emojis nas Respostas</label>
+                <select
+                  value={aiCustomization.emojiLevel}
+                  onChange={(e) =>
+                    setAiCustomization((prev) => ({
+                      ...prev,
+                      emojiLevel: e.target.value as 'none' | 'moderate' | 'expressive',
+                    }))
+                  }
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-[var(--foreground)]"
+                >
+                  <option value="none">Sem emojis</option>
+                  <option value="moderate">Moderado (natural)</option>
+                  <option value="expressive">Expressivo (bastante emojis)</option>
+                </select>
+              </div>
+              <div className="pt-4 sm:pt-0">
+                <AnimatedSwitch
+                  checked={aiCustomization.useStickers}
+                  onCheckedChange={(v) => setAiCustomization((prev) => ({ ...prev, useStickers: v }))}
+                  label="Responder com Figurinhas (Stickers)"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-[var(--muted)]">
+                  Pack de Figurinhas "Caras e Bocas" ({aiCustomization.stickerPack.length} figurinhas)
+                </span>
+                <RippleButton
+                  type="button"
+                  variant="secondary"
+                  onClick={handleGenerateStickers}
+                  disabled={generatingStickers}
+                >
+                  <span>
+                    {generatingStickers
+                      ? 'Criando Figurinhas...'
+                      : aiCustomization.stickerPack.length > 0
+                        ? 'Regenerar Figurinhas'
+                        : 'Gerar Figurinhas (Caras e Bocas)'}
+                  </span>
+                </RippleButton>
+              </div>
+
+              {aiCustomization.stickerPack.length > 0 && (
+                <div className="grid grid-cols-4 sm:grid-cols-8 gap-2 pt-1">
+                  {aiCustomization.stickerPack.map((stk) => (
+                    <div
+                      key={stk.id || stk.expression}
+                      className="p-1.5 rounded-xl bg-[var(--field-background)] border border-[var(--border)] flex flex-col items-center gap-1"
+                      title={stk.label}
+                    >
+                      <img src={stk.dataUrl} alt={stk.label} className="w-12 h-12 object-contain" />
+                      <span className="text-[9px] text-[var(--muted)] truncate w-full text-center">
+                        {stk.expression}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Personalizações Avançadas de Comportamento */}
+          <div className="p-4 rounded-2xl bg-[var(--surface-secondary)]/60 border border-[var(--border)] space-y-3 text-xs">
+            <div className="font-bold">Personalização Avançada de Estilo & Comportamento</div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[var(--muted)] mb-1">Estilo de Fala</label>
+                <select
+                  value={aiCustomization.speechStyle}
+                  onChange={(e) =>
+                    setAiCustomization((prev) => ({
+                      ...prev,
+                      speechStyle: e.target.value as any,
+                    }))
+                  }
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-[var(--foreground)]"
+                >
+                  <option value="natural_br">Português Natural (BR)</option>
+                  <option value="formal">Formal e Polido</option>
+                  <option value="internet_slang">Descontraído / Gírias da Internet</option>
+                  <option value="technical">Técnico e Direto</option>
+                  <option value="playful_sarcastic">Espirituoso / Sarcástico Leve</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[var(--muted)] mb-1">Tamanho das Respostas</label>
+                <select
+                  value={aiCustomization.responseLength}
+                  onChange={(e) =>
+                    setAiCustomization((prev) => ({
+                      ...prev,
+                      responseLength: e.target.value as any,
+                    }))
+                  }
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-[var(--foreground)]"
+                >
+                  <option value="short">Curta e Direta (1-3 frases)</option>
+                  <option value="balanced">Equilibrada</option>
+                  <option value="detailed">Detalhada e Completa</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[var(--muted)] mb-1">
+                  Nível de Humor ({aiCustomization.humorLevel}%)
+                </label>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={aiCustomization.humorLevel}
+                  onChange={(e) =>
+                    setAiCustomization((prev) => ({ ...prev, humorLevel: Number(e.target.value) }))
+                  }
+                  className="w-full"
+                />
+              </div>
+              <div>
+                <label className="block text-[var(--muted)] mb-1">
+                  Nível de Empatia ({aiCustomization.empathyLevel}%)
+                </label>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={aiCustomization.empathyLevel}
+                  onChange={(e) =>
+                    setAiCustomization((prev) => ({ ...prev, empathyLevel: Number(e.target.value) }))
+                  }
+                  className="w-full"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[var(--muted)] mb-1">Bordões / Expressões</label>
+                <input
+                  type="text"
+                  value={aiCustomization.catchphrases}
+                  onChange={(e) =>
+                    setAiCustomization((prev) => ({ ...prev, catchphrases: e.target.value }))
+                  }
+                  placeholder='Ex: "Bora resolver!", "Tamo junto!"'
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-[var(--foreground)]"
+                />
+              </div>
+              <div>
+                <label className="block text-[var(--muted)] mb-1">Assinatura Opcional</label>
+                <input
+                  type="text"
+                  value={aiCustomization.signature}
+                  onChange={(e) =>
+                    setAiCustomization((prev) => ({ ...prev, signature: e.target.value }))
+                  }
+                  placeholder="Ex: — Atendimento Inteligente"
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-[var(--foreground)]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[var(--muted)] mb-1">Saudação Preferida</label>
+              <input
+                type="text"
+                value={aiCustomization.greetingMessage}
+                onChange={(e) =>
+                  setAiCustomization((prev) => ({ ...prev, greetingMessage: e.target.value }))
+                }
+                placeholder="Ex: Olá! Como posso te ajudar hoje?"
+                className="w-full px-3 py-2 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-[var(--foreground)]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[var(--muted)] mb-1">Assuntos Proibidos (o que nunca falar)</label>
+              <input
+                type="text"
+                value={aiCustomization.forbiddenTopics}
+                onChange={(e) =>
+                  setAiCustomization((prev) => ({ ...prev, forbiddenTopics: e.target.value }))
+                }
+                placeholder="Ex: Política partidária, concorrentes, prometer descontos não aprovados..."
+                className="w-full px-3 py-2 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-[var(--foreground)]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[var(--muted)] mb-1">Exemplos de Diálogo (Como você quer que ela responda)</label>
+              <textarea
+                rows={3}
+                value={aiCustomization.customExamples}
+                onChange={(e) =>
+                  setAiCustomization((prev) => ({ ...prev, customExamples: e.target.value }))
+                }
+                placeholder={'Usuário: Qual o horário?\nIA: Atendemos de segunda a sexta, das 9h às 18h!'}
+                className="w-full p-3 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-[var(--foreground)]"
+              />
+            </div>
+          </div>
+
           <LiquidButton onClick={() => handleSaveConfig(false)} disabled={saving} className="w-full">
             <span>Salvar Personalidade da IA</span>
           </LiquidButton>

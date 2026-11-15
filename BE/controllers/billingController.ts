@@ -143,17 +143,27 @@ class BillingController {
     const tenantId = req.effectiveTenantId!;
     const data = await tenantService.getById(tenantId);
     const planId = String(req.body?.planId || data?.tenant.planId || 'plan-pro');
-    const origin = sanitizeRedirectOrigin(req.headers.origin, env.publicAppUrl);
+    const cardTokenId = String(req.body?.cardTokenId || '').trim();
+    if (!cardTokenId) {
+      throw new ValidationError('Preencha os dados do cartão de crédito no formulário para concluir a assinatura.');
+    }
     try {
-      const result = await paymentService.createMercadoPagoCardSubscription({
+      const result = await paymentService.processMercadoPagoTransparentCard({
         tenantId,
         planId,
-        payerEmail: req.user!.email,
-        backUrl: `${origin}/?tab=billing`,
+        cardType: 'credit',
+        cardTokenId,
+        paymentMethodId: req.body?.paymentMethodId ? String(req.body.paymentMethodId) : undefined,
+        issuerId: req.body?.issuerId ? String(req.body.issuerId) : undefined,
+        payerEmail: String(req.body?.payerEmail || req.user!.email),
+        payerName: String(req.body?.cardholderName || req.user!.username),
+        identificationType: req.body?.identificationType ? String(req.body.identificationType) : undefined,
+        identificationNumber: req.body?.identificationNumber ? String(req.body.identificationNumber) : undefined,
+        lastFourDigits: req.body?.lastFourDigits ? String(req.body.lastFourDigits) : undefined,
       });
       res.json({ success: true, checkout: result });
     } catch (err: any) {
-      throw new ValidationError(err?.message || 'Erro no checkout por assinatura.');
+      throw new ValidationError(err?.message || 'Erro no pagamento por cartão de crédito.');
     }
   }
 
@@ -161,32 +171,300 @@ class BillingController {
     const tenantId = req.effectiveTenantId!;
     const data = await tenantService.getById(tenantId);
     const planId = String(req.body?.planId || data?.tenant.planId || 'plan-pro');
-    const origin = sanitizeRedirectOrigin(req.headers.origin, env.publicAppUrl);
+    const cardTokenId = String(req.body?.cardTokenId || '').trim();
+    if (!cardTokenId) {
+      throw new ValidationError('Preencha os dados do cartão de débito no formulário para concluir a assinatura.');
+    }
     try {
-      const result = await paymentService.createMercadoPagoCheckoutPro({
+      const result = await paymentService.processMercadoPagoTransparentCard({
         tenantId,
         planId,
-        payerEmail: req.user!.email,
-        backUrl: `${origin}/?tab=billing`,
+        cardType: 'debit',
+        cardTokenId,
+        paymentMethodId: req.body?.paymentMethodId ? String(req.body.paymentMethodId) : undefined,
+        issuerId: req.body?.issuerId ? String(req.body.issuerId) : undefined,
+        payerEmail: String(req.body?.payerEmail || req.user!.email),
+        payerName: String(req.body?.cardholderName || req.user!.username),
+        identificationType: req.body?.identificationType ? String(req.body.identificationType) : undefined,
+        identificationNumber: req.body?.identificationNumber ? String(req.body.identificationNumber) : undefined,
+        lastFourDigits: req.body?.lastFourDigits ? String(req.body.lastFourDigits) : undefined,
       });
       res.json({ success: true, checkout: result });
     } catch (err: any) {
-      throw new ValidationError(err?.message || 'Erro no checkout de pagamento.');
+      throw new ValidationError(err?.message || 'Erro no pagamento por cartão de débito.');
     }
   }
 
-  public checkoutPayPal(_req: Request, res: Response): void {
-    res.status(503).json({
-      success: false,
-      error: 'Pagamento via PayPal está em construção. Utilize PIX ou Cartão via Mercado Pago.',
+  public async getProrataPreview(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const planId = String(req.query.planId || '').trim();
+    if (!planId) {
+      throw new ValidationError('planId obrigatório.');
+    }
+    const prorata = await paymentService.calculateProrata(tenantId, planId);
+    res.json({ success: true, prorata });
+  }
+
+  public async switchPlanWithCredit(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const planId = String(req.body?.planId || '').trim();
+    if (!planId) {
+      throw new ValidationError('planId obrigatório.');
+    }
+    try {
+      const result = await paymentService.switchTenantPlanWithCredit(tenantId, planId);
+      res.json({ success: true, ...result });
+    } catch (err: any) {
+      throw new ValidationError(err?.message || 'Não foi possível trocar de plano.');
+    }
+  }
+
+  public async deletePayment(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const paymentId = String(req.params.id || '').trim();
+    try {
+      const result = await paymentService.deleteUnpaidPayment(tenantId, paymentId);
+      res.json({ success: true, ...result });
+    } catch (err: any) {
+      throw new ValidationError(err?.message || 'Não foi possível excluir a fatura.');
+    }
+  }
+
+  public async getGatewaysCatalog(_req: Request, res: Response): Promise<void> {
+    const hasPayPal =
+      process.env.PAYPAL_CHECKOUT_ENABLED === 'true' && Boolean(env.paypalClientId && env.paypalClientSecret);
+    const hasMercadoPago = Boolean(env.mercadoPagoAccessToken);
+    const hasApplePay = Boolean(process.env.APPLE_MERCHANT_ID || process.env.APPLE_KEY_ID);
+    const hasGooglePay = Boolean(process.env.GOOGLE_PAY_MERCHANT_ID || process.env.GOOGLE_PLAY_PACKAGE_NAME);
+    const hasStripe = Boolean(process.env.STRIPE_SECRET_KEY);
+    const hasAsaas = Boolean(process.env.ASAAS_API_KEY);
+
+    res.json({
+      success: true,
+      mercadoPagoPublicKey: env.mercadoPagoPublicKey || null,
+      gateways: [
+        {
+          id: 'mercadopago',
+          name: 'Mercado Pago (PIX, Cartão & Checkout Pro)',
+          configured: hasMercadoPago,
+          mcpEndpoint: 'https://mcp.mercadopago.com/mcp',
+          methods: ['pix', 'card-subscription', 'debit'],
+        },
+        {
+          id: 'apple_pay',
+          name: 'Apple Pay & StoreKit 2',
+          configured: hasApplePay,
+          mcpEndpoint: 'stdio://apple-payments-mcp',
+          methods: ['apple-pay'],
+        },
+        {
+          id: 'google_pay',
+          name: 'Google Pay & Google Play Billing',
+          configured: hasGooglePay,
+          mcpEndpoint: 'stdio://google-payments-mcp',
+          methods: ['google-pay'],
+        },
+        {
+          id: 'paypal',
+          name: 'PayPal Orders v2 & Subscriptions',
+          configured: hasPayPal,
+          mcpEndpoint: 'https://mcp.paypal.com/mcp',
+          methods: ['paypal'],
+        },
+        {
+          id: 'stripe',
+          name: 'Stripe Global Billing',
+          configured: hasStripe,
+          mcpEndpoint: 'https://mcp.stripe.com',
+          methods: ['stripe'],
+        },
+        {
+          id: 'asaas',
+          name: 'Asaas PIX & Boleto',
+          configured: hasAsaas,
+          mcpEndpoint: null,
+          methods: ['asaas'],
+        },
+      ],
     });
   }
 
-  public checkoutPayPalCapture(_req: Request, res: Response): void {
-    res.status(503).json({
-      success: false,
-      error: 'Pagamento via PayPal está em construção.',
+  public async checkoutApplePay(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const data = await tenantService.getById(tenantId);
+    const planId = String(req.body?.planId || data?.tenant.planId || 'plan-pro');
+    const plans = await workspaceRepository.listActivePlans();
+    const targetPlan = plans.find((p: any) => p.id === planId) || data?.plan;
+    if (!targetPlan) {
+      throw new NotFoundError('Plano não encontrado.');
+    }
+    const amount = Number((targetPlan as any).price_monthly ?? (targetPlan as any).priceMonthly ?? 0).toFixed(2);
+    res.json({
+      success: true,
+      checkout: {
+        gateway: 'apple_pay',
+        planId,
+        merchantIdentifier: process.env.APPLE_MERCHANT_ID || 'merchant.com.nexuswa.app',
+        countryCode: 'BR',
+        currencyCode: 'BRL',
+        supportedNetworks: ['visa', 'masterCard', 'amex', 'elo'],
+        merchantCapabilities: ['supports3DS', 'supportsDebit', 'supportsCredit'],
+        total: {
+          label: `NexusWA SaaS — Plano ${targetPlan.name}`,
+          amount,
+        },
+        storeKit2ProductId: `com.nexuswa.plan.${planId.replace(/[^a-z0-9]/gi, '_')}`,
+      },
     });
+  }
+
+  public async checkoutGooglePay(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const data = await tenantService.getById(tenantId);
+    const planId = String(req.body?.planId || data?.tenant.planId || 'plan-pro');
+    const plans = await workspaceRepository.listActivePlans();
+    const targetPlan = plans.find((p: any) => p.id === planId) || data?.plan;
+    if (!targetPlan) {
+      throw new NotFoundError('Plano não encontrado.');
+    }
+    const amount = Number((targetPlan as any).price_monthly ?? (targetPlan as any).priceMonthly ?? 0).toFixed(2);
+    res.json({
+      success: true,
+      checkout: {
+        gateway: 'google_pay',
+        planId,
+        paymentDataRequest: {
+          apiVersion: 2,
+          apiVersionMinor: 0,
+          allowedPaymentMethods: [
+            {
+              type: 'CARD',
+              parameters: {
+                allowedAuthMethods: ['PAN_ONLY', 'CRYPTOGRAM_3DS'],
+                allowedCardNetworks: ['AMEX', 'DISCOVER', 'MASTERCARD', 'VISA'],
+              },
+              tokenizationSpecification: {
+                type: 'PAYMENT_GATEWAY',
+                parameters: {
+                  gateway: process.env.STRIPE_SECRET_KEY ? 'stripe' : 'mercadopago',
+                  gatewayMerchantId: process.env.GOOGLE_PAY_MERCHANT_ID || 'nexuswa-merchant',
+                },
+              },
+            },
+          ],
+          merchantInfo: {
+            merchantId: process.env.GOOGLE_PAY_MERCHANT_ID || 'BCR2DN4TNEXUSWA',
+            merchantName: 'NexusWA SaaS',
+          },
+          transactionInfo: {
+            totalPriceStatus: 'FINAL',
+            totalPrice: amount,
+            currencyCode: 'BRL',
+            countryCode: 'BR',
+          },
+        },
+      },
+    });
+  }
+
+  public async checkoutStripe(req: Request, res: Response): Promise<void> {
+    const stripeKey = (process.env.STRIPE_SECRET_KEY || '').trim();
+    if (!stripeKey) {
+      res.status(503).json({
+        success: false,
+        error: 'Gateway Stripe não configurado (STRIPE_SECRET_KEY ausente). Utilize PIX ou Cartão via Mercado Pago.',
+      });
+      return;
+    }
+    const tenantId = req.effectiveTenantId!;
+    const data = await tenantService.getById(tenantId);
+    const planId = String(req.body?.planId || data?.tenant.planId || 'plan-pro');
+    const origin = sanitizeRedirectOrigin(req.headers.origin, env.publicAppUrl);
+    const plans = await workspaceRepository.listActivePlans();
+    const targetPlan = plans.find((p: any) => p.id === planId) || data?.plan;
+    if (!targetPlan) {
+      throw new NotFoundError('Plano não encontrado.');
+    }
+    const unitAmountCents = Math.round(
+      Number((targetPlan as any).price_monthly ?? (targetPlan as any).priceMonthly ?? 0) * 100
+    );
+    const body = new URLSearchParams({
+      mode: 'payment',
+      'line_items[0][price_data][currency]': 'brl',
+      'line_items[0][price_data][product_data][name]': `NexusWA SaaS - Plano ${targetPlan.name}`,
+      'line_items[0][price_data][unit_amount]': String(unitAmountCents),
+      'line_items[0][quantity]': '1',
+      success_url: `${origin}/?tab=billing&payment=success`,
+      cancel_url: `${origin}/?tab=billing&payment=failure`,
+      client_reference_id: `${tenantId}:${planId}`,
+    });
+    const stripeRes = await fetch('https://api.stripe.com/v1/checkout/sessions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${stripeKey}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: body.toString(),
+    });
+    const stripeJson: any = await stripeRes.json();
+    if (!stripeRes.ok || !stripeJson?.url) {
+      throw new ValidationError(stripeJson?.error?.message || 'Falha ao iniciar sessão Stripe.');
+    }
+    res.json({
+      success: true,
+      checkout: {
+        externalId: stripeJson.id,
+        checkoutUrl: stripeJson.url,
+        gateway: 'stripe',
+      },
+    });
+  }
+
+  public async checkoutPayPal(req: Request, res: Response): Promise<void> {
+    const paypalEnabled =
+      process.env.PAYPAL_CHECKOUT_ENABLED === 'true' && Boolean(env.paypalClientId && env.paypalClientSecret);
+    if (!paypalEnabled) {
+      res.status(503).json({
+        success: false,
+        error: 'Pagamento via PayPal está em construção. Utilize PIX ou Cartão via Mercado Pago.',
+      });
+      return;
+    }
+    const tenantId = req.effectiveTenantId!;
+    const data = await tenantService.getById(tenantId);
+    const planId = String(req.body?.planId || data?.tenant.planId || 'plan-pro');
+    const origin = sanitizeRedirectOrigin(req.headers.origin, env.publicAppUrl);
+    const result = await paymentService.createPayPalOrder({
+      tenantId,
+      planId,
+      returnUrl: `${origin}/?tab=billing&paypal=success`,
+      cancelUrl: `${origin}/?tab=billing&payment=failure`,
+    });
+    res.json({ success: true, checkout: result });
+  }
+
+  public async checkoutPayPalCapture(req: Request, res: Response): Promise<void> {
+    const paypalEnabled =
+      process.env.PAYPAL_CHECKOUT_ENABLED === 'true' && Boolean(env.paypalClientId && env.paypalClientSecret);
+    if (!paypalEnabled) {
+      res.status(503).json({
+        success: false,
+        error: 'Pagamento via PayPal está em construção.',
+      });
+      return;
+    }
+    const orderId = String(req.body?.orderId || '').trim();
+    if (!orderId) {
+      throw new ValidationError('orderId obrigatório.');
+    }
+    const result = await paymentService.capturePayPalOrder(orderId);
+    res.json(result);
+  }
+
+  public async cancelSubscription(req: Request, res: Response): Promise<void> {
+    const reason = req.body?.reason ? String(req.body.reason) : undefined;
+    const result = await paymentService.cancelTenantSubscription(req.effectiveTenantId!, reason);
+    res.json({ success: true, ...result });
   }
 }
 
