@@ -1244,24 +1244,24 @@ export function AiTab({
               </select>
             </div>
 
-            {usageBreakdown && usageBreakdown.totals.totalCalls > 0 ? (
+            {(usageBreakdown?.totals?.totalCalls ?? 0) > 0 ? (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
                 <div className="p-3 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)]">
                   <div className="text-[var(--muted)]">Chamadas</div>
                   <div className="text-lg font-extrabold text-[var(--foreground)]">
-                    {usageBreakdown.totals.totalCalls.toLocaleString('pt-BR')}
+                    {(usageBreakdown?.totals?.totalCalls ?? 0).toLocaleString('pt-BR')}
                   </div>
                 </div>
                 <div className="p-3 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)]">
                   <div className="text-[var(--muted)]">Tokens Estimados</div>
                   <div className="text-lg font-extrabold text-cyan-400">
-                    {usageBreakdown.totals.totalTokens.toLocaleString('pt-BR')}
+                    {(usageBreakdown?.totals?.totalTokens ?? 0).toLocaleString('pt-BR')}
                   </div>
                 </div>
                 <div className="p-3 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)]">
                   <div className="text-[var(--muted)]">Principal Uso</div>
                   <div className="text-sm font-bold text-emerald-300 mt-1">
-                    {usageBreakdown.byFeature[0]
+                    {usageBreakdown?.byFeature?.[0]
                       ? FEATURE_LABELS[usageBreakdown.byFeature[0].feature] || usageBreakdown.byFeature[0].feature
                       : '-'}
                   </div>
