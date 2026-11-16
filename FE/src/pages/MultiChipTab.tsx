@@ -53,6 +53,29 @@ export function MultiChipTab({
   const [confirmDeleteChip, setConfirmDeleteChip] = useState<WhatsAppInstance | null>(null);
   const [deletingChip, setDeletingChip] = useState(false);
   const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [circConfig, setCircConfig] = useState<{
+    mode: 'random_circulation' | 'least_used' | 'round_robin' | 'sticky_primary';
+    avoidConsecutiveSameChip: boolean;
+    randomActionJitter: boolean;
+    organicPresenceEnabled: boolean;
+  }>({
+    mode: 'random_circulation',
+    avoidConsecutiveSameChip: true,
+    randomActionJitter: true,
+    organicPresenceEnabled: true,
+  });
+  const [circSimResult, setCircSimResult] = useState<{
+    usingVirtualDemoPool?: boolean;
+    steps: Array<{
+      step: number;
+      actionType: string;
+      actionLabel: string;
+      instanceId: string;
+      instanceName: string;
+      jitterDelayMs: number;
+    }>;
+  } | null>(null);
+  const [circBusy, setCircBusy] = useState(false);
 
   // Per-chip Anti-Ban Config Drawer
   const [editingChip, setEditingChip] = useState<WhatsAppInstance | null>(null);
@@ -106,7 +129,47 @@ export function MultiChipTab({
         const connected = instList.find((i) => i.status === 'connected') || instList[0];
         setTestChipId(connected.id);
       }
+      const circRes = await apiFetch<{ config?: any }>('/api/instances/circulation/status').catch(() => null);
+      if (circRes?.config) {
+        setCircConfig((prev) => ({ ...prev, ...circRes.config }));
+      }
     } catch {}
+  };
+
+  const handleUpdateCirculation = async (patch: Partial<typeof circConfig>) => {
+    const next = { ...circConfig, ...patch };
+    setCircConfig(next);
+    setCircBusy(true);
+    try {
+      const res = await apiFetch<{ config?: any }>('/api/instances/circulation/config', {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      if (res?.config) setCircConfig((prev) => ({ ...prev, ...res.config }));
+      setMessage({ type: 'ok', text: 'Estratégia de circulação Multi-Chip atualizada!' });
+    } catch (err: any) {
+      setMessage({ type: 'err', text: err?.message || 'Erro ao salvar circulação.' });
+    } finally {
+      setCircBusy(false);
+    }
+  };
+
+  const handleSimulateCirculation = async () => {
+    setCircBusy(true);
+    setMessage(null);
+    try {
+      const res = await apiFetch<{ steps?: any[]; usingVirtualDemoPool?: boolean }>('/api/instances/circulation/simulate', {
+        method: 'POST',
+        body: JSON.stringify({ steps: 12 }),
+      });
+      if (Array.isArray(res?.steps)) {
+        setCircSimResult({ steps: res.steps, usingVirtualDemoPool: res.usingVirtualDemoPool });
+      }
+    } catch (err: any) {
+      setMessage({ type: 'err', text: err?.message || 'Erro ao simular circulação.' });
+    } finally {
+      setCircBusy(false);
+    }
   };
 
   useEffect(() => {
@@ -464,6 +527,80 @@ echo curl_exec($ch);`;
           </div>
         </AnimatedCard>
       </div>
+
+      {/* Motor de Circulação & Ações Aleatórias (Anti-Agarramento) */}
+      <AnimatedCard className={`p-5 ${cardBg} space-y-4`}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="text-sm font-bold flex items-center gap-2">
+              <AnimatedIconsax name="refresh" size={18} className="text-emerald-400" />
+              <span>Motor de Circulação & Ações Aleatórias (Anti-Agarramento)</span>
+            </div>
+            <p className="text-xs text-[var(--muted)] mt-0.5">
+              Em vez de travar um único número em um grupo, os chips circulam dinamicamente e cada chip assume ações diferentes (boas-vindas, moderação, comandos, IA, aprovações e presença cruzada).
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={circConfig.mode}
+              disabled={circBusy}
+              onChange={(e) => handleUpdateCirculation({ mode: e.target.value as any })}
+              className="px-3 py-2 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-xs text-[var(--foreground)]"
+            >
+              <option value="random_circulation">Circulação Aleatória Inteligente (Anti-Ban)</option>
+              <option value="least_used">Menor Carga (Chip mais descansado)</option>
+              <option value="round_robin">Rodízio Sequencial (1 → 2 → 3 ...)</option>
+              <option value="sticky_primary">Fixo por Grupo (Tradicional)</option>
+            </select>
+            <RippleButton type="button" onClick={handleSimulateCirculation} disabled={circBusy}>
+              <span>{circBusy ? 'Simulando...' : 'Simular 12 Ações Aleatórias'}</span>
+            </RippleButton>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <AnimatedSwitch
+            checked={circConfig.avoidConsecutiveSameChip}
+            onCheckedChange={(v) => handleUpdateCirculation({ avoidConsecutiveSameChip: v })}
+            label="Nunca repetir o mesmo chip seguido"
+          />
+          <AnimatedSwitch
+            checked={circConfig.randomActionJitter}
+            onCheckedChange={(v) => handleUpdateCirculation({ randomActionJitter: v })}
+            label="Jitter aleatório entre ações"
+          />
+          <AnimatedSwitch
+            checked={circConfig.organicPresenceEnabled}
+            onCheckedChange={(v) => handleUpdateCirculation({ organicPresenceEnabled: v })}
+            label="Presença orgânica cruzada nos grupos"
+          />
+        </div>
+
+        {circSimResult && (
+          <div className="space-y-2 pt-2 border-t border-[var(--border)]">
+            <div className="flex items-center justify-between text-[11px] text-[var(--muted)]">
+              <span>
+                Prévia de distribuição ({circSimResult.steps.length} ações consecutivas):
+                {circSimResult.usingVirtualDemoPool ? ' (simulado com pool de 6 chips virtuais)' : ''}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 text-[11px]">
+              {circSimResult.steps.map((st) => (
+                <div
+                  key={st.step}
+                  className="p-2.5 rounded-xl bg-[var(--surface-secondary)]/70 border border-[var(--border)] space-y-0.5"
+                >
+                  <div className="flex items-center justify-between font-bold text-emerald-300">
+                    <span>#{st.step} • {st.instanceName}</span>
+                    <span className="text-[10px] font-mono text-[var(--muted)]">{st.jitterDelayMs}ms</span>
+                  </div>
+                  <div className="text-[var(--foreground)]/85 truncate">{st.actionLabel}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </AnimatedCard>
 
       {message && (
         <div

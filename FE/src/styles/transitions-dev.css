@@ -599,6 +599,11 @@
   .m-nav-item:hover {
     transform: translateX(2px);
   }
+  @media (min-width: 1024px) {
+    .m-nav-item[data-collapsed='true']:hover {
+      transform: none;
+    }
+  }
   .m-nav-item:active {
     transform: translateX(0) scale(0.99);
     transition-duration: var(--m-press);

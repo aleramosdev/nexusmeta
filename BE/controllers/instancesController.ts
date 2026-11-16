@@ -348,6 +348,32 @@ class InstancesController {
     await exec(`DELETE FROM api_keys WHERE id = ? AND tenant_id = ?`, [req.params.id, req.effectiveTenantId]);
     res.json({ success: true });
   }
+
+  public async getCirculationStatus(req: Request, res: Response): Promise<void> {
+    const snapshot = await sessionManager.getCirculationSnapshot(req.effectiveTenantId!);
+    res.json({ success: true, ...snapshot });
+  }
+
+  public async updateCirculationConfig(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const config = sessionManager.setCirculationConfig(tenantId, req.body || {});
+    const rows = await query<any>(`SELECT global_settings_json FROM tenants WHERE id = ? LIMIT 1`, [tenantId]).catch(
+      () => []
+    );
+    let existing: Record<string, any> = {};
+    try {
+      existing = rows[0]?.global_settings_json ? JSON.parse(rows[0].global_settings_json) : {};
+    } catch {}
+    existing.multiChipCirculation = config;
+    await exec(`UPDATE tenants SET global_settings_json = ? WHERE id = ?`, [JSON.stringify(existing), tenantId]);
+    res.json({ success: true, config });
+  }
+
+  public async simulateCirculation(req: Request, res: Response): Promise<void> {
+    const steps = Number(req.body?.steps || 12);
+    const result = await sessionManager.simulateCirculation(req.effectiveTenantId!, steps);
+    res.json({ success: true, ...result });
+  }
 }
 
 export const instancesController = new InstancesController();

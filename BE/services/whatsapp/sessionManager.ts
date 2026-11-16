@@ -63,6 +63,22 @@ export interface InstanceRuntime {
   notes: string;
 }
 
+export type CirculationMode = 'random_circulation' | 'least_used' | 'round_robin' | 'sticky_primary';
+
+export interface MultiChipCirculationConfig {
+  mode: CirculationMode;
+  avoidConsecutiveSameChip: boolean;
+  randomActionJitter: boolean;
+  organicPresenceEnabled: boolean;
+}
+
+const DEFAULT_CIRCULATION_CONFIG: MultiChipCirculationConfig = {
+  mode: 'random_circulation',
+  avoidConsecutiveSameChip: true,
+  randomActionJitter: true,
+  organicPresenceEnabled: true,
+};
+
 const WARMUP_DAILY_CAPS = [30, 60, 120, 200, 300, 420];
 
 class WhatsAppSessionManager {
@@ -71,6 +87,24 @@ class WhatsAppSessionManager {
   private groupHistoryAnchors = new Map<string, { key: any; timestampMs: number }>();
   private recentJoinHandled = new Map<string, number>();
   private recentHistoryDelivery = new Map<string, number>();
+  private circulationConfigs = new Map<string, MultiChipCirculationConfig>();
+  private eventActorCache = new Map<string, { instanceId: string; expiresAt: number }>();
+  private lastActorByScope = new Map<string, string>();
+  private rrCursorByTenant = new Map<string, number>();
+  private groupParticipatingChips = new Map<string, string[]>();
+  private chipActionStats = new Map<
+    string,
+    { totalActions: number; lastActionAt: number; lastActionType: string; byType: Record<string, number> }
+  >();
+  private recentCirculationDecisions: Array<{
+    timestamp: string;
+    tenantId: string;
+    groupJid: string;
+    actionType: string;
+    instanceId: string;
+    instanceName: string;
+    reason: string;
+  }> = [];
 
   constructor() {
     healthAlertService.registerSocketResolver((tenantId: string) =>
@@ -216,38 +250,353 @@ class WhatsAppSessionManager {
     return list;
   }
 
-  public resolveSocketForGroup = (
+  public getCirculationConfig(tenantId: string): MultiChipCirculationConfig {
+    return this.circulationConfigs.get(tenantId) || { ...DEFAULT_CIRCULATION_CONFIG };
+  }
+
+  public setCirculationConfig(
     tenantId: string,
-    _groupJid: string,
-    preferredInstanceId?: string | null
-  ): { instanceId: string; sock: any } | null => {
-    if (preferredInstanceId) {
-      const pref = this.instances.get(preferredInstanceId);
-      if (pref && pref.tenantId === tenantId && pref.status === 'connected' && pref.sock) {
-        const cap = this.computeWarmupStatus(pref).effectiveDailyLimit;
-        if (pref.dailySentCount < cap || !pref.autoFailover) {
-          return { instanceId: pref.id, sock: pref.sock };
-        }
+    patch: Partial<MultiChipCirculationConfig>
+  ): MultiChipCirculationConfig {
+    const prev = this.getCirculationConfig(tenantId);
+    const validModes: CirculationMode[] = ['random_circulation', 'least_used', 'round_robin', 'sticky_primary'];
+    const mode = patch.mode && validModes.includes(patch.mode) ? patch.mode : prev.mode;
+    const next: MultiChipCirculationConfig = {
+      mode,
+      avoidConsecutiveSameChip:
+        patch.avoidConsecutiveSameChip !== undefined
+          ? Boolean(patch.avoidConsecutiveSameChip)
+          : prev.avoidConsecutiveSameChip,
+      randomActionJitter:
+        patch.randomActionJitter !== undefined ? Boolean(patch.randomActionJitter) : prev.randomActionJitter,
+      organicPresenceEnabled:
+        patch.organicPresenceEnabled !== undefined
+          ? Boolean(patch.organicPresenceEnabled)
+          : prev.organicPresenceEnabled,
+    };
+    this.circulationConfigs.set(tenantId, next);
+    return next;
+  }
+
+  private async hydrateCirculationConfig(tenantId: string): Promise<MultiChipCirculationConfig> {
+    if (!this.circulationConfigs.has(tenantId)) {
+      const rows = await query<any>(`SELECT global_settings_json FROM tenants WHERE id = ? LIMIT 1`, [tenantId]).catch(
+        () => []
+      );
+      const raw = rows[0]?.global_settings_json;
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed?.multiChipCirculation) {
+            this.setCirculationConfig(tenantId, parsed.multiChipCirculation);
+          }
+        } catch {}
       }
     }
-    const candidates = Array.from(this.instances.values())
-      .filter((i) => i.tenantId === tenantId && i.status === 'connected' && i.sock)
-      .sort((a, b) => {
-        if (a.role !== b.role) return a.role === 'PRIMARY' ? -1 : 1;
-        if (a.failoverPriority !== b.failoverPriority) return a.failoverPriority - b.failoverPriority;
-        return a.dailySentCount - b.dailySentCount;
-      });
-    if (candidates.length === 0) return null;
-    const withinLimit = candidates.find(
-      (c) => c.dailySentCount < this.computeWarmupStatus(c).effectiveDailyLimit
+    const grpRows = await query<any>(
+      `SELECT group_jid, participating_instances_json FROM whatsapp_groups WHERE tenant_id = ?`,
+      [tenantId]
+    ).catch(() => []);
+    for (const g of grpRows) {
+      try {
+        const parsed = JSON.parse(g.participating_instances_json || '[]');
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          this.groupParticipatingChips.set(
+            `${tenantId}:${g.group_jid}`,
+            parsed.map((c: any) => String(c.instanceId || c)).filter(Boolean)
+          );
+        }
+      } catch {}
+    }
+    return this.getCirculationConfig(tenantId);
+  }
+
+  private recordChipAction(
+    instanceId: string,
+    instanceName: string,
+    tenantId: string,
+    groupJid: string,
+    actionType: string,
+    reason: string
+  ): void {
+    const prev = this.chipActionStats.get(instanceId) || {
+      totalActions: 0,
+      lastActionAt: 0,
+      lastActionType: actionType,
+      byType: {},
+    };
+    prev.totalActions += 1;
+    prev.lastActionAt = Date.now();
+    prev.lastActionType = actionType;
+    prev.byType[actionType] = (prev.byType[actionType] || 0) + 1;
+    this.chipActionStats.set(instanceId, prev);
+
+    const scopeKey = `${tenantId}:${groupJid || 'global'}`;
+    this.lastActorByScope.set(scopeKey, instanceId);
+    this.lastActorByScope.set(`${tenantId}:global`, instanceId);
+
+    this.recentCirculationDecisions.unshift({
+      timestamp: new Date().toISOString(),
+      tenantId,
+      groupJid: groupJid || 'global',
+      actionType,
+      instanceId,
+      instanceName,
+      reason,
+    });
+    if (this.recentCirculationDecisions.length > 50) {
+      this.recentCirculationDecisions.length = 50;
+    }
+  }
+
+  private pickWeightedRandomCandidate<T extends { id: string; dailySentCount: number }>(candidates: T[]): T {
+    let totalWeight = 0;
+    const weights = candidates.map((c) => {
+      const stats = this.chipActionStats.get(c.id);
+      const totalActions = stats?.totalActions ?? 0;
+      const w = 1 / (1 + totalActions * 0.35 + (c.dailySentCount || 0) * 0.15);
+      totalWeight += w;
+      return w;
+    });
+    let r = Math.random() * totalWeight;
+    for (let i = 0; i < candidates.length; i++) {
+      r -= weights[i];
+      if (r <= 0) return candidates[i];
+    }
+    return candidates[candidates.length - 1];
+  }
+
+  public resolveSocketForGroup = (
+    tenantId: string,
+    groupJid: string,
+    preferredInstanceId?: string | null,
+    actionType = 'general'
+  ): { instanceId: string; sock: any } | null => {
+    const connected = Array.from(this.instances.values()).filter(
+      (i) => i.tenantId === tenantId && i.status === 'connected' && i.sock
     );
-    const chosen = withinLimit || candidates[0];
+    if (connected.length === 0) return null;
+
+    if (connected.length === 1) {
+      const only = connected[0];
+      this.recordChipAction(only.id, only.name || only.id, tenantId, groupJid, actionType, 'single_connected');
+      return { instanceId: only.id, sock: only.sock };
+    }
+
+    const cfg = this.getCirculationConfig(tenantId);
+    const withinLimit = connected.filter((c) => {
+      const cap = this.computeWarmupStatus(c).effectiveDailyLimit;
+      return (c.dailySentCount || 0) < cap;
+    });
+    const activePool = withinLimit.length > 0 ? withinLimit : connected;
+
+    if (preferredInstanceId) {
+      const pref = activePool.find((c) => c.id === preferredInstanceId);
+      const participating = groupJid ? this.groupParticipatingChips.get(`${tenantId}:${groupJid}`) || [] : [];
+      const connectedParticipating = activePool.filter((c) => participating.includes(c.id));
+      // Se um grupo específico só tem 1 chip conhecido participante (ou modo sticky), usa ele; se houver 2+ chips no grupo, circula entre eles!
+      if (connectedParticipating.length >= 2) {
+        // Circula livremente entre os chips conectados que participam desse grupo
+      } else if (pref && (cfg.mode === 'sticky_primary' || pref.autoFailover === false || (groupJid && participating.length <= 1))) {
+        this.recordChipAction(pref.id, pref.name || pref.id, tenantId, groupJid, actionType, 'group_participant_chip');
+        return { instanceId: pref.id, sock: pref.sock };
+      }
+    }
+
+    let pool = activePool;
+    if (groupJid) {
+      const participating = this.groupParticipatingChips.get(`${tenantId}:${groupJid}`) || [];
+      const connectedParticipating = activePool.filter((c) => participating.includes(c.id));
+      if (connectedParticipating.length >= 1) {
+        pool = connectedParticipating;
+      }
+    }
+    if (cfg.avoidConsecutiveSameChip && pool.length > 1) {
+      const lastScope =
+        this.lastActorByScope.get(`${tenantId}:${groupJid || 'global'}`) ||
+        this.lastActorByScope.get(`${tenantId}:global`);
+      if (lastScope) {
+        const filtered = pool.filter((c) => c.id !== lastScope);
+        if (filtered.length > 0) pool = filtered;
+      }
+    }
+
+    let chosen: InstanceRuntime;
+    let reason: string = cfg.mode;
+    if (cfg.mode === 'round_robin') {
+      const ordered = [...pool].sort((a, b) => a.id.localeCompare(b.id));
+      const cursor = this.rrCursorByTenant.get(tenantId) || 0;
+      chosen = ordered[cursor % ordered.length];
+      this.rrCursorByTenant.set(tenantId, cursor + 1);
+    } else if (cfg.mode === 'least_used') {
+      const scored = pool.map((c) => {
+        const stats = this.chipActionStats.get(c.id);
+        return {
+          c,
+          load: (stats?.totalActions ?? 0) + (c.dailySentCount || 0),
+          tie: Math.random(),
+        };
+      });
+      scored.sort((a, b) => (a.load !== b.load ? a.load - b.load : a.tie - b.tie));
+      chosen = scored[0].c;
+    } else {
+      // 'random_circulation' (e fallback padrão anti-agarramento)
+      chosen = this.pickWeightedRandomCandidate(pool);
+      reason = 'random_circulation';
+    }
+
+    this.recordChipAction(chosen.id, chosen.name || chosen.id, tenantId, groupJid, actionType, reason);
     return { instanceId: chosen.id, sock: chosen.sock };
   };
 
-  private isResponsibleForGroup(rt: InstanceRuntime, preferredInstanceId?: string | null): boolean {
-    const chosen = this.resolveSocketForGroup(rt.tenantId, '', preferredInstanceId);
-    return Boolean(chosen && chosen.instanceId === rt.id);
+  private resolveEventActorId(
+    tenantId: string,
+    preferredInstanceId?: string | null,
+    eventKey?: string,
+    groupJid = '',
+    actionType = 'group_event'
+  ): string | null {
+    const now = Date.now();
+    for (const [k, v] of this.eventActorCache.entries()) {
+      if (v.expiresAt <= now) this.eventActorCache.delete(k);
+    }
+
+    const effectiveKey = eventKey || `${groupJid || 'global'}:${actionType}:${Math.floor(now / 1500)}`;
+    const cacheKey = `${tenantId}:${effectiveKey}`;
+    const cached = this.eventActorCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      return cached.instanceId;
+    }
+
+    const chosen = this.resolveSocketForGroup(tenantId, groupJid, preferredInstanceId, actionType);
+    if (!chosen) return null;
+    this.eventActorCache.set(cacheKey, { instanceId: chosen.instanceId, expiresAt: now + 60_000 });
+    return chosen.instanceId;
+  }
+
+  private isResponsibleForGroup(
+    rt: InstanceRuntime,
+    preferredInstanceId?: string | null,
+    eventKey?: string,
+    groupJid = '',
+    actionType = 'group_event'
+  ): boolean {
+    const actorId = this.resolveEventActorId(rt.tenantId, preferredInstanceId, eventKey, groupJid, actionType);
+    return Boolean(actorId && actorId === rt.id);
+  }
+
+  public async getCirculationSnapshot(tenantId: string) {
+    const config = await this.hydrateCirculationConfig(tenantId);
+    const instances = await this.listTenantInstances(tenantId);
+    const connectedCount = instances.filter((i) => i.status === 'connected').length;
+    const statsByChip = instances.map((i) => {
+      const st = this.chipActionStats.get(i.id);
+      return {
+        instanceId: i.id,
+        name: i.name,
+        phoneNumber: i.userPhone,
+        status: i.status,
+        role: i.role,
+        dailySentCount: i.dailySentCount,
+        totalActions: st?.totalActions ?? 0,
+        lastActionAt: st?.lastActionAt ? new Date(st.lastActionAt).toISOString() : null,
+        lastActionType: st?.lastActionType || null,
+        byType: st?.byType || {},
+      };
+    });
+    const recentDecisions = this.recentCirculationDecisions.filter((d) => d.tenantId === tenantId).slice(0, 20);
+    return { config, poolSize: instances.length, connectedCount, statsByChip, recentDecisions };
+  }
+
+  public async simulateCirculation(tenantId: string, stepsCount = 12) {
+    const config = await this.hydrateCirculationConfig(tenantId);
+    const instances = await this.listTenantInstances(tenantId);
+    const connected = instances.filter((i) => i.status === 'connected');
+    const sourcePool = connected.length >= 2 ? connected : instances;
+
+    const simChips =
+      sourcePool.length >= 2
+        ? sourcePool.map((c) => ({ id: c.id, name: c.name || c.id, dailySentCount: c.dailySentCount || 0 }))
+        : Array.from({ length: 6 }, (_, idx) => ({
+            id: sourcePool[idx]?.id || `sim-chip-${idx + 1}`,
+            name: sourcePool[idx]?.name || `Chip ${idx + 1} (Simulado)`,
+            dailySentCount: sourcePool[idx]?.dailySentCount || 0,
+          }));
+
+    const actionTypes: Array<{ code: string; label: string }> = [
+      { code: 'welcome', label: 'Boas-vindas' },
+      { code: 'moderation', label: 'Moderação Anti-Spam' },
+      { code: 'command', label: 'Comando !menu' },
+      { code: 'ai_reply', label: 'Resposta IA' },
+      { code: 'join_request', label: 'Aprovação de Entrada' },
+      { code: 'gateway_send', label: 'Disparo API' },
+    ];
+
+    const localCounts = new Map<string, number>();
+    let lastPicked: string | null = null;
+    let rr = 0;
+    const clampedSteps = Math.max(1, Math.min(30, Math.floor(stepsCount || 12)));
+    const steps: Array<{
+      step: number;
+      actionType: string;
+      actionLabel: string;
+      instanceId: string;
+      instanceName: string;
+      jitterDelayMs: number;
+    }> = [];
+
+    for (let s = 0; s < clampedSteps; s++) {
+      const act = actionTypes[(s + Math.floor(Math.random() * actionTypes.length)) % actionTypes.length];
+      let pool = simChips;
+      if (config.avoidConsecutiveSameChip && pool.length > 1 && lastPicked) {
+        const filtered = pool.filter((c) => c.id !== lastPicked);
+        if (filtered.length > 0) pool = filtered;
+      }
+
+      let chosen = pool[0];
+      if (config.mode === 'round_robin') {
+        chosen = pool[rr % pool.length];
+        rr++;
+      } else if (config.mode === 'least_used') {
+        const sorted = [...pool].sort((a, b) => (localCounts.get(a.id) || 0) - (localCounts.get(b.id) || 0));
+        chosen = sorted[0];
+      } else if (config.mode === 'sticky_primary') {
+        chosen = simChips[0];
+      } else {
+        let total = 0;
+        const weights = pool.map((c) => {
+          const w = 1 / (1 + (localCounts.get(c.id) || 0) * 0.45);
+          total += w;
+          return w;
+        });
+        let r = Math.random() * total;
+        for (let i = 0; i < pool.length; i++) {
+          r -= weights[i];
+          if (r <= 0) {
+            chosen = pool[i];
+            break;
+          }
+        }
+      }
+
+      lastPicked = chosen.id;
+      localCounts.set(chosen.id, (localCounts.get(chosen.id) || 0) + 1);
+      steps.push({
+        step: s + 1,
+        actionType: act.code,
+        actionLabel: act.label,
+        instanceId: chosen.id,
+        instanceName: chosen.name,
+        jitterDelayMs: config.randomActionJitter ? Math.floor(1400 + Math.random() * 4800) : 1800,
+      });
+    }
+
+    const snap = await this.getCirculationSnapshot(tenantId);
+    return {
+      ...snap,
+      usingVirtualDemoPool: sourcePool.length < 2,
+      steps,
+    };
   }
 
   private emitInstanceUpdate(rt: InstanceRuntime): void {
@@ -734,6 +1083,10 @@ class WhatsAppSessionManager {
           isAdmin: botIsAdmin,
         },
       ];
+      this.groupParticipatingChips.set(
+        `${rt.tenantId}:${g.id}`,
+        nextChips.map((c: any) => String(c.instanceId)).filter(Boolean)
+      );
       const anyChipAdmin = nextChips.some((c: any) => c.isAdmin);
       const effectiveRole: 'OWNER' | 'ADMIN' | 'MEMBER' =
         botRole === 'OWNER' || nextChips.some((c: any) => c.botRole === 'OWNER')
@@ -1241,8 +1594,9 @@ class WhatsAppSessionManager {
     participantPn?: string | null;
     pushName?: string | null;
     withHumanDelay?: boolean;
+    skipResponsibilityCheck?: boolean;
   }): Promise<'approved' | 'rejected' | 'skipped'> {
-    const { rt, groupJid, participantJid, participantPn, pushName, withHumanDelay } = params;
+    const { rt, groupJid, participantJid, participantPn, pushName, withHumanDelay, skipResponsibilityCheck } = params;
     const dedupDigits = cleanJidDigits(participantPn || participantJid) || participantJid;
     const dedupKey = `${groupJid}:${dedupDigits}`;
     const lastHandled = this.recentJoinHandled.get(dedupKey);
@@ -1264,7 +1618,17 @@ class WhatsAppSessionManager {
 
     const group = await getGroupRecord(rt.tenantId, groupJid);
     if (!group || !group.config.botEnabled) return 'skipped';
-    if (!this.isResponsibleForGroup(rt, group.assignedInstanceId)) return 'skipped';
+    if (
+      !skipResponsibilityCheck &&
+      !this.isResponsibleForGroup(
+        rt,
+        group.assignedInstanceId,
+        `join_cand:${groupJid}:${participantJid}`,
+        groupJid,
+        'join_request'
+      )
+    )
+      return 'skipped';
 
     const botAdmin = group.botIsAdmin || (await this.isLiveBotAdminInGroup(rt, groupJid));
     if (!botAdmin) return 'skipped';
@@ -1384,7 +1748,16 @@ class WhatsAppSessionManager {
     ).catch(() => []);
 
     for (const row of groupRows) {
-      if (!this.isResponsibleForGroup(rt, row.assigned_instance_id)) continue;
+      if (
+        !this.isResponsibleForGroup(
+          rt,
+          row.assigned_instance_id,
+          `join_sweep:${row.group_jid}:${Math.floor(Date.now() / 10000)}`,
+          row.group_jid,
+          'join_sweep'
+        )
+      )
+        continue;
       let cfg: any = {};
       try {
         cfg = JSON.parse(row.config_json || '{}');
@@ -1407,6 +1780,7 @@ class WhatsAppSessionManager {
               participantJid: String(pJid),
               participantPn: pPn ? String(pPn) : null,
               withHumanDelay: false,
+              skipResponsibilityCheck: true,
             });
           }
         }
@@ -1441,7 +1815,17 @@ class WhatsAppSessionManager {
       if (action && action !== 'created' && action !== 'add') return;
 
       const group = await getGroupRecord(rt.tenantId, groupJid);
-      if (group && group.config.botEnabled && this.isResponsibleForGroup(rt, group.assignedInstanceId)) {
+      if (
+        group &&
+        group.config.botEnabled &&
+        this.isResponsibleForGroup(
+          rt,
+          group.assignedInstanceId,
+          `join_req:${groupJid}:${participantJid}`,
+          groupJid,
+          'join_request'
+        )
+      ) {
         webhookDispatcher
           .dispatch(rt.tenantId, 'member.join_request', {
             groupJid,
@@ -1480,7 +1864,19 @@ class WhatsAppSessionManager {
 
     const group = await getGroupRecord(rt.tenantId, groupJid);
     if (!group ||!group.config.botEnabled) return;
-    if (!this.isResponsibleForGroup(rt, group.assignedInstanceId)) return;
+    const partKey = participants
+      .map((p: any) => (typeof p === 'string' ? p : p?.id || p?.jid || p?.lid || ''))
+      .join(',');
+    if (
+      !this.isResponsibleForGroup(
+        rt,
+        group.assignedInstanceId,
+        `part:${groupJid}:${action}:${partKey}`,
+        groupJid,
+        action === 'add' ? 'welcome' : 'participant_update'
+      )
+    )
+      return;
 
     const op = await tenantService.isOperational(rt.tenantId);
     if (!op.allowed) return;
@@ -1821,10 +2217,18 @@ class WhatsAppSessionManager {
           }
           continue;
         }
-        if (!this.isResponsibleForGroup(rt, group.assignedInstanceId)) {
+        const msgActorKey = `msg:${remoteJid}:${msg.key?.id || Date.now()}`;
+        if (!this.isResponsibleForGroup(rt, group.assignedInstanceId, msgActorKey, remoteJid, 'message_action')) {
+          const circCfg = this.getCirculationConfig(rt.tenantId);
+          if (circCfg.organicPresenceEnabled && msg.key && typeof rt.sock?.readMessages === 'function' && Math.random() < 0.45) {
+            const organicDelay = Math.floor(1500 + Math.random() * 3500);
+            setTimeout(() => {
+              rt.sock?.readMessages([msg.key]).catch(() => {});
+            }, organicDelay);
+          }
           if (mentionedJids.length > 0) {
             console.log(
-              `[WhatsAppSessionManager] Menção em "${group.name}" (${remoteJid}) ignorada pela instância ${rt.id}: assigned=${group.assignedInstanceId || 'PRIMARY'}`
+              `[WhatsAppSessionManager] Menção em "${group.name}" (${remoteJid}) delegada para chip sorteado na circulação (instância atual: ${rt.id})`
             );
           }
           continue;

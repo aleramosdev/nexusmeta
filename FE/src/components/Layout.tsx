@@ -240,14 +240,14 @@ export function Layout({
         {/* Brand (Pinned Top) */}
         <div
           className={`h-16 px-4 ${
-            sidebarCollapsed ? 'lg:px-2 lg:justify-center' : 'justify-between'
+            sidebarCollapsed ? 'lg:px-0 lg:justify-center' : 'justify-between'
           } flex items-center justify-between border-b border-[var(--border)] shrink-0`}
         >
           <button
             type="button"
             onClick={() => handleSelect('overview')}
-            className={`flex items-center gap-2.5 min-w-0 text-left cursor-pointer rounded-lg py-1 ${
-              sidebarCollapsed ? 'lg:justify-center' : ''
+            className={`flex items-center gap-2.5 min-w-0 text-left cursor-pointer rounded-[10px] py-1 ${
+              sidebarCollapsed ? 'lg:w-10 lg:h-10 lg:p-0 lg:gap-0 lg:justify-center lg:mx-auto' : ''
             }`}
             aria-label="Ir para Visão Geral"
             title={tenant?.customBrandName || 'NexusWA'}
@@ -279,25 +279,28 @@ export function Layout({
         {/* Navigation Groups (Only nav scrolls inside fixed rail if viewport is short) */}
         <nav
           aria-label="Navegação do painel"
-          className={`flex-1 min-h-0 px-3 ${
-            sidebarCollapsed ? 'lg:px-2' : ''
-          } py-4 space-y-5 overflow-y-auto overflow-x-hidden`}
+          className={`flex-1 min-h-0 px-3 py-4 overflow-y-auto overflow-x-hidden ${
+            sidebarCollapsed ? 'lg:px-0 lg:py-3 lg:space-y-2 lg-no-scrollbar' : 'space-y-5'
+          }`}
         >
           {onOpenOnboarding && (
             <button
               type="button"
+              data-collapsed={sidebarCollapsed ? 'true' : undefined}
               onClick={() => {
                 onOpenOnboarding();
                 setMobileMenuOpen(false);
               }}
               aria-label="Abrir Configuração Guiada"
               title={sidebarCollapsed ? 'Configuração Guiada' : 'Abrir assistente sequencial de configuração'}
-              className={`m-nav-item w-full min-h-[38px] flex items-center ${
-                sidebarCollapsed ? 'lg:justify-center lg:px-0' : 'justify-between gap-2'
-              } px-3 py-2 rounded-[10px] text-xs font-semibold bg-[var(--accent)]/12 text-[var(--accent)] border border-[var(--accent)]/30 hover:bg-[var(--accent)]/18 cursor-pointer`}
+              className={`m-nav-item w-full min-h-[38px] flex items-center px-3 py-2 rounded-[10px] text-xs font-semibold bg-[var(--accent)]/12 text-[var(--accent)] border border-[var(--accent)]/30 hover:bg-[var(--accent)]/18 cursor-pointer ${
+                sidebarCollapsed
+                  ? 'lg:w-10 lg:h-10 lg:min-h-[40px] lg:mx-auto lg:justify-center lg:px-0 lg:py-0'
+                  : 'justify-between gap-2'
+              }`}
             >
-              <span className="flex items-center gap-2 min-w-0">
-                <AnimatedIconsax name="flash" size={16} variant="Bulk" className="shrink-0" />
+              <span className={`flex items-center gap-2 min-w-0 ${sidebarCollapsed ? 'lg:gap-0 lg:justify-center' : ''}`}>
+                <AnimatedIconsax name="flash" size={18} variant="Bulk" className="shrink-0" />
                 <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>Configuração Guiada</span>
               </span>
               {!sidebarCollapsed && (
@@ -308,18 +311,21 @@ export function Layout({
           {onOpenInstallModal && (
             <button
               type="button"
+              data-collapsed={sidebarCollapsed ? 'true' : undefined}
               onClick={() => {
                 onOpenInstallModal();
                 setMobileMenuOpen(false);
               }}
               aria-label="Instalar App no Celular ou PC"
               title={sidebarCollapsed ? 'Instalar App' : 'Instalar painel como App no Celular ou PC (PWA)'}
-              className={`m-nav-item w-full min-h-[36px] flex items-center ${
-                sidebarCollapsed ? 'lg:justify-center lg:px-0' : 'justify-between gap-2'
-              } px-3 py-2 rounded-[10px] text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/18 cursor-pointer`}
+              className={`m-nav-item w-full min-h-[36px] flex items-center px-3 py-2 rounded-[10px] text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/18 cursor-pointer ${
+                sidebarCollapsed
+                  ? 'lg:w-10 lg:h-10 lg:min-h-[40px] lg:mx-auto lg:justify-center lg:px-0 lg:py-0'
+                  : 'justify-between gap-2'
+              }`}
             >
-              <span className="flex items-center gap-2 min-w-0">
-                <AnimatedIconsax name="mobile" size={16} className="shrink-0" />
+              <span className={`flex items-center gap-2 min-w-0 ${sidebarCollapsed ? 'lg:gap-0 lg:justify-center' : ''}`}>
+                <AnimatedIconsax name="mobile" size={18} className="shrink-0" />
                 <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>Instalar App</span>
               </span>
               {!sidebarCollapsed && (
@@ -339,7 +345,7 @@ export function Layout({
                 {group.section}
               </div>
               {sidebarCollapsed && groupIdx > 0 && (
-                <div className="hidden lg:block mx-2 my-1.5 border-t border-[var(--border)]/80" aria-hidden="true" />
+                <div className="hidden lg:block w-7 mx-auto my-2 border-t border-[var(--border)]/80" aria-hidden="true" />
               )}
               {group.items.map((item) => {
                 const active = activeTab === item.id;
@@ -348,13 +354,16 @@ export function Layout({
                   <button
                     key={item.id}
                     type="button"
+                    data-collapsed={sidebarCollapsed ? 'true' : undefined}
                     aria-current={active ? 'page' : undefined}
                     aria-label={item.badge ? `${fullLabel} (${item.badge})` : fullLabel}
                     title={sidebarCollapsed ? (item.badge ? `${fullLabel} (${item.badge})` : fullLabel) : undefined}
                     onClick={() => handleSelect(item.id)}
-                    className={`m-nav-item relative w-full min-h-[40px] flex items-center justify-between ${
-                      sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''
-                    } px-2.5 py-2 rounded-[10px] text-[13px] cursor-pointer ${
+                    className={`m-nav-item relative w-full min-h-[40px] flex items-center justify-between px-2.5 py-2 rounded-[10px] text-[13px] cursor-pointer ${
+                      sidebarCollapsed
+                        ? 'lg:w-10 lg:h-10 lg:min-h-[40px] lg:mx-auto lg:justify-center lg:px-0 lg:py-0'
+                        : ''
+                    } ${
                       active
                         ? 'text-[var(--foreground)] font-semibold'
                         : 'text-[var(--muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-secondary)]/60 font-medium'
@@ -385,7 +394,7 @@ export function Layout({
                       </span>
                       <AnimatedIconsax
                         name={item.icon}
-                        size={17}
+                        size={18}
                         variant={active ? 'Bulk' : 'Linear'}
                         className={active ? 'text-[var(--accent)] shrink-0' : 'shrink-0'}
                       />
@@ -397,24 +406,26 @@ export function Layout({
                           title={item.readinessTitle}
                           aria-label={item.readinessTitle}
                           className={`w-2 h-2 rounded-full shrink-0 ${
-                            sidebarCollapsed ? 'lg:absolute lg:top-1.5 lg:right-2 lg:z-20' : ''
+                            sidebarCollapsed ? 'lg:absolute lg:top-1.5 lg:right-1.5 lg:z-20' : ''
                           } ${item.readiness === 'ready' ? 'bg-emerald-500' : 'bg-amber-400'}`}
                         />
                       )}
                       {item.id === 'reviews' ? (
                         <>
-                          <NotificationBadge
-                            open={pendingReviewCount > 0}
-                            className={`relative z-10 shrink-0 ${sidebarCollapsed ? 'lg:hidden' : ''}`}
-                          >
-                            <span className="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/35">
-                              {item.badge}
-                            </span>
-                          </NotificationBadge>
+                          <span className={sidebarCollapsed ? 'lg:hidden' : 'inline-flex'}>
+                            <NotificationBadge
+                              open={pendingReviewCount > 0}
+                              className="relative z-10 shrink-0"
+                            >
+                              <span className="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/35">
+                                {item.badge}
+                              </span>
+                            </NotificationBadge>
+                          </span>
                           {sidebarCollapsed && pendingReviewCount > 0 && (
                             <span
                               aria-hidden="true"
-                              className="hidden lg:flex absolute top-1.5 right-2 w-2.5 h-2.5 rounded-full bg-[var(--accent)] ring-2 ring-[var(--surface)] z-20"
+                              className="hidden lg:flex absolute top-1.5 right-1.5 w-2.5 h-2.5 rounded-full bg-[var(--accent)] ring-2 ring-[var(--surface)] z-20"
                             />
                           )}
                         </>
@@ -431,7 +442,9 @@ export function Layout({
                             {sidebarCollapsed && (
                               <span
                                 aria-hidden="true"
-                                className="hidden lg:block absolute top-1.5 right-2 w-2 h-2 rounded-full bg-[var(--accent)] z-20"
+                                className={`hidden lg:block absolute right-1.5 w-2 h-2 rounded-full bg-[var(--accent)] z-20 ${
+                                  item.readiness ? 'bottom-1.5' : 'top-1.5'
+                                }`}
                               />
                             )}
                           </>
@@ -448,8 +461,8 @@ export function Layout({
         {/* Plan & User Footer (Pinned Fixed Bottom — never moves on scroll) */}
         <div
           className={`p-3 ${
-            sidebarCollapsed ? 'lg:px-2 lg:py-2.5' : ''
-          } border-t border-[var(--border)] space-y-2.5 shrink-0 mt-auto bg-[var(--surface)]`}
+            sidebarCollapsed ? 'lg:px-0 lg:py-3 lg:space-y-2' : 'space-y-2.5'
+          } border-t border-[var(--border)] shrink-0 mt-auto bg-[var(--surface)]`}
         >
           {user?.role === 'SUPER_ADMIN' && adminTenants.length > 0 && (
             <div className="md:hidden">
@@ -478,12 +491,14 @@ export function Layout({
           <div
             title={`${plan?.name || 'NexusWA SaaS'} — ${tenant?.subscriptionStatus || 'ATIVO'}`}
             className={`p-3 ${
-              sidebarCollapsed ? 'lg:p-2 lg:flex lg:flex-col lg:items-center lg:gap-1' : ''
-            } rounded-xl bg-[var(--surface-secondary)]/70 border border-[var(--border)]`}
+              sidebarCollapsed
+                ? 'lg:w-10 lg:h-10 lg:mx-auto lg:p-0 lg:flex lg:items-center lg:justify-center lg:rounded-[10px]'
+                : 'rounded-xl'
+            } bg-[var(--surface-secondary)]/70 border border-[var(--border)]`}
           >
             <div
               className={`flex items-center justify-between gap-2 ${
-                sidebarCollapsed ? 'lg:justify-center lg:w-full' : ''
+                sidebarCollapsed ? 'lg:justify-center lg:w-full lg:gap-0' : ''
               }`}
             >
               <span className={`text-[11px] font-medium text-[var(--muted)] ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
@@ -523,14 +538,18 @@ export function Layout({
 
           <div
             className={`flex items-center justify-between gap-2 px-1 pt-0.5 ${
-              sidebarCollapsed ? 'lg:flex-col lg:items-center lg:gap-2 lg:px-0' : ''
+              sidebarCollapsed ? 'lg:flex-col lg:items-center lg:gap-2 lg:px-0 lg:pt-0' : ''
             }`}
           >
             <div
               title={user?.name ? `${user.name} (${user.email})` : 'Usuário'}
-              className="flex items-center gap-2.5 min-w-0"
+              className={`flex items-center gap-2.5 min-w-0 ${sidebarCollapsed ? 'lg:gap-0 lg:justify-center' : ''}`}
             >
-              <div className="w-8 h-8 rounded-full bg-[var(--surface-tertiary)] border border-[var(--border)] flex items-center justify-center text-[11px] font-bold text-[var(--foreground)] shrink-0">
+              <div
+                className={`w-8 h-8 ${
+                  sidebarCollapsed ? 'lg:w-10 lg:h-10 lg:rounded-[10px]' : 'rounded-full'
+                } bg-[var(--surface-tertiary)] border border-[var(--border)] flex items-center justify-center text-[11px] font-bold text-[var(--foreground)] shrink-0`}
+              >
                 {initials}
               </div>
               <div className={`min-w-0 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
@@ -542,7 +561,7 @@ export function Layout({
             </div>
             <div
               className={`flex items-center gap-2 shrink-0 ${
-                sidebarCollapsed ? 'lg:flex-col lg:gap-1.5' : ''
+                sidebarCollapsed ? 'lg:flex-col lg:gap-2' : ''
               }`}
             >
               <button
@@ -550,18 +569,22 @@ export function Layout({
                 onClick={openSecurityModal}
                 aria-label="Segurança 2FA, Alertas e White-Label"
                 title="Segurança (2FA), Alertas & White-Label"
-                className="m-btn w-9 h-9 flex items-center justify-center rounded-[10px] border border-[var(--border)] bg-[var(--surface-secondary)]/60 text-[var(--muted)] hover:text-[var(--accent)] hover:border-[var(--accent)]/40 cursor-pointer"
+                className={`m-btn w-9 h-9 ${
+                  sidebarCollapsed ? 'lg:w-10 lg:h-10' : ''
+                } flex items-center justify-center rounded-[10px] border border-[var(--border)] bg-[var(--surface-secondary)]/60 text-[var(--muted)] hover:text-[var(--accent)] hover:border-[var(--accent)]/40 cursor-pointer`}
               >
-                <AnimatedIconsax name="shieldSecurity" size={16} />
+                <AnimatedIconsax name="shieldSecurity" size={18} />
               </button>
               <button
                 type="button"
                 onClick={logout}
                 aria-label="Sair da conta"
                 title="Sair da Conta"
-                className="m-btn w-9 h-9 flex items-center justify-center rounded-[10px] border border-[var(--border)] bg-[var(--surface-secondary)]/60 text-[var(--muted)] hover:text-rose-500 hover:border-rose-500/40 cursor-pointer"
+                className={`m-btn w-9 h-9 ${
+                  sidebarCollapsed ? 'lg:w-10 lg:h-10' : ''
+                } flex items-center justify-center rounded-[10px] border border-[var(--border)] bg-[var(--surface-secondary)]/60 text-[var(--muted)] hover:text-rose-500 hover:border-rose-500/40 cursor-pointer`}
               >
-                <AnimatedIconsax name="logout" size={16} />
+                <AnimatedIconsax name="logout" size={18} />
               </button>
             </div>
           </div>

@@ -318,3 +318,13 @@ pre,
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(142, 142, 158, 0.4);
 }
+
+@media (min-width: 1024px) {
+  .lg-no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .lg-no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+}

@@ -7,6 +7,13 @@ const router = Router();
 router.use(requireAuth);
 
 router.get('/', asyncHandler(instancesController.list.bind(instancesController)));
+router.get('/circulation/status', asyncHandler(instancesController.getCirculationStatus.bind(instancesController)));
+router.patch(
+  '/circulation/config',
+  requireActiveSubscription,
+  asyncHandler(instancesController.updateCirculationConfig.bind(instancesController))
+);
+router.post('/circulation/simulate', asyncHandler(instancesController.simulateCirculation.bind(instancesController)));
 router.post(
   '/',
   requireActiveSubscription,
