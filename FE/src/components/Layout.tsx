@@ -147,18 +147,19 @@ export function Layout({
       ],
     },
     {
-      section: '3. Automação & Auditoria',
+      section: '3. Automação & Conteúdo',
       items: [
-        { id: 'workflows', step: '07', label: 'Automações n8n', icon: 'cpu', badge: 'n8n' },
-        { id: 'webhooks', step: '08', label: 'Webhooks & API', icon: 'link' },
-        { id: 'logs', step: '09', label: 'Logs Gerais', icon: 'activity' },
+        { id: 'posts', step: '07', label: 'Central de Postagens', icon: 'send', badge: 'AUTO' },
+        { id: 'workflows', step: '08', label: 'Automações n8n', icon: 'cpu', badge: 'n8n' },
+        { id: 'webhooks', step: '09', label: 'Webhooks & API', icon: 'link' },
+        { id: 'logs', step: '10', label: 'Logs Gerais', icon: 'activity' },
       ],
     },
     {
       section: '4. Conta & Ajuda',
       items: [
-        { id: 'billing', step: '10', label: 'Assinatura & Planos', icon: 'wallet' },
-        { id: 'faq', step: '11', label: 'FAQ & Tutoriais', icon: 'document', badge: 'MANUAL' },
+        { id: 'billing', step: '11', label: 'Assinatura & Planos', icon: 'wallet' },
+        { id: 'faq', step: '12', label: 'FAQ & Tutoriais', icon: 'document', badge: 'MANUAL' },
       ],
     },
   ];
@@ -166,7 +167,7 @@ export function Layout({
   if (user?.role === 'SUPER_ADMIN') {
     navGroups[3].items.push({
       id: 'superadmin',
-      step: '12',
+      step: '13',
       label: 'Painel SuperAdmin',
       icon: 'crown',
       badge: 'ADMIN',

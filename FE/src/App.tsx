@@ -21,6 +21,7 @@ const ModerationReviewTab = lazy(() =>
 );
 const MultiChipTab = lazy(() => import('@/pages/MultiChipTab').then((m) => ({ default: m.MultiChipTab })));
 const OverviewTab = lazy(() => import('@/pages/OverviewTab').then((m) => ({ default: m.OverviewTab })));
+const PostsTab = lazy(() => import('@/pages/PostsTab').then((m) => ({ default: m.PostsTab })));
 const SuperAdminTab = lazy(() => import('@/pages/SuperAdminTab').then((m) => ({ default: m.SuperAdminTab })));
 const WebhooksTab = lazy(() => import('@/pages/WebhooksTab').then((m) => ({ default: m.WebhooksTab })));
 const WorkflowsTab = lazy(() => import('@/pages/WorkflowsTab').then((m) => ({ default: m.WorkflowsTab })));
@@ -251,6 +252,7 @@ function AppShell() {
           />
         )}
         {activeTab === 'ai' && <AiTab onNavigate={handleNavigate} />}
+        {activeTab === 'posts' && <PostsTab />}
         {activeTab === 'workflows' && <WorkflowsTab />}
         {activeTab === 'webhooks' && (
           <WebhooksTab initialTarget={navTarget} onConsumeTarget={consumeNavTarget} />

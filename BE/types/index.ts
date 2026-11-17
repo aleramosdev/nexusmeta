@@ -23,6 +23,7 @@ export type LogCategory =
   | 'media_hash'
   | 'security'
   | 'group_ops'
+  | 'auto_post'
   | 'system';
 
 export type LogSeverity = 'info' | 'warn' | 'action' | 'error';
@@ -597,4 +598,207 @@ export interface TenantAiRoute {
   lastLatencyMs: number | null;
   totalRequests: number;
   totalFailures: number;
+}
+
+export type PostListStatus = 'draft' | 'active' | 'paused' | 'completed' | 'archived';
+export type PostTargetScope = 'selected_groups' | 'community' | 'all_bot_groups';
+export type PostRotationMode = 'sequential' | 'random_shuffle' | 'single_pass';
+export type PostScheduleMode = 'fixed_times' | 'interval' | 'manual_only';
+export type PostChipStrategy = 'tenant_circulation' | 'round_robin_list' | 'pinned_instance';
+export type PostAiMode = 'none' | 'audit_only' | 'copilot_rewrite';
+export type PostItemAiMode = 'inherit' | PostAiMode;
+export type PostContentType = 'text' | 'link' | 'image' | 'video' | 'audio' | 'document' | 'sticker' | 'poll';
+export type PostTone = 'vendas' | 'urgencia' | 'informativo' | 'animador' | 'executivo' | 'educativo' | 'descontraido';
+export type PostMentionMode = 'none' | 'admins' | 'all_silent';
+
+export interface PostExtraMediaItem {
+  mediaAssetId?: string | null;
+  mediaUrl?: string | null;
+  mediaType: 'image' | 'video' | 'document';
+  fileName?: string | null;
+  caption?: string | null;
+}
+
+export interface PostLinkItem {
+  url: string;
+  label?: string;
+  appendUtm?: boolean;
+}
+
+export interface PostAiAnalysis {
+  overallScore: number;
+  clarityScore: number;
+  engagementScore: number;
+  antiSpamScore: number;
+  generationMode: 'ai_router' | 'heuristic_fallback';
+  modelUsed: string | null;
+  imageSummary?: string | null;
+  estimatedReachMembers?: number;
+  targetGroupsCount?: number;
+  targetEngagementNote?: string | null;
+  detectedLinks: string[];
+  linkWarnings: string[];
+  strengths: string[];
+  warnings: string[];
+  improvements: string[];
+  bestPostingWindows: string[];
+  suggestedRewrite?: string | null;
+  analyzedAt: string;
+}
+
+export interface PostMediaAssetMeta {
+  id: string;
+  tenantId: string;
+  fileName: string;
+  mediaType: 'image' | 'video' | 'audio' | 'document' | 'sticker';
+  mimeType: string;
+  sizeBytes: number;
+  originalSizeBytes: number;
+  width: number | null;
+  height: number | null;
+  sha256: string;
+  url: string;
+  createdAt: string;
+}
+
+export interface PostListRecord {
+  id: string;
+  tenantId: string;
+  name: string;
+  description: string | null;
+  category: string;
+  status: PostListStatus;
+  targetScope: PostTargetScope;
+  targetCommunityId: string | null;
+  targetGroupJids: string[];
+  excludeGroupJids: string[];
+  rotationMode: PostRotationMode;
+  loopEnabled: boolean;
+  currentItemIndex: number;
+  itemsPerRun: number;
+  scheduleMode: PostScheduleMode;
+  scheduleTimes: string[];
+  intervalMinutes: number;
+  weekdays: number[];
+  timezone: string;
+  activeWindowStart: string;
+  activeWindowEnd: string;
+  startsAt: string | null;
+  endsAt: string | null;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastRunSlotKey: string | null;
+  chipStrategy: PostChipStrategy;
+  pinnedInstanceId: string | null;
+  chipRrCursor: number;
+  interGroupDelayMinSec: number;
+  interGroupDelayMaxSec: number;
+  simulateTyping: boolean;
+  cleanupPreviousPost: boolean;
+  pinMessage: boolean;
+  pinDurationHours: number;
+  mentionMode: PostMentionMode;
+  autoDeleteAfterMinutes: number;
+  defaultAiMode: PostAiMode;
+  aiTone: PostTone;
+  aiPerGroupVariation: boolean;
+  aiCustomBriefing: string | null;
+  totalRuns: number;
+  totalMessagesSent: number;
+  totalFailures: number;
+  itemsCount?: number;
+  enabledItemsCount?: number;
+  estimatedReachMembers?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PostListItemRecord {
+  id: string;
+  tenantId: string;
+  listId: string;
+  sortOrder: number;
+  isEnabled: boolean;
+  title: string;
+  contentType: PostContentType;
+  textBody: string;
+  links: PostLinkItem[];
+  mediaAssetId: string | null;
+  mediaUrl: string | null;
+  mediaMimeType: string | null;
+  mediaFilename: string | null;
+  extraMedia: PostExtraMediaItem[];
+  pollOptions: string[];
+  pollSelectableCount: number;
+  mentionModeOverride: 'inherit' | PostMentionMode;
+  autoDeleteAfterMinutesOverride: number | null;
+  spintaxEnabled: boolean;
+  aiMode: PostItemAiMode;
+  aiToneOverride: PostTone | null;
+  aiPreserveLinks: boolean;
+  aiBriefing: string | null;
+  aiAnalysis: PostAiAnalysis | null;
+  aiScore: number | null;
+  aiLastAnalyzedAt: string | null;
+  sendCount: number;
+  lastSentAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PostDispatchLogRecord {
+  id: string;
+  tenantId: string;
+  runId: string;
+  listId: string;
+  listName: string | null;
+  itemId: string;
+  itemTitle: string | null;
+  groupJid: string;
+  groupName: string | null;
+  instanceId: string | null;
+  instanceName: string | null;
+  contentType: PostContentType;
+  aiModeUsed: PostAiMode;
+  aiModelUsed: string | null;
+  renderedText: string | null;
+  links: PostLinkItem[];
+  mediaSource: string | null;
+  waMessageId: string | null;
+  deletedPreviousMsg: boolean;
+  pinnedMsg: boolean;
+  pacingDelayMs: number;
+  status: 'sent' | 'failed' | 'skipped' | 'dry_run';
+  errorMessage: string | null;
+  durationMs: number;
+  createdAt: string;
+}
+
+export interface UpcomingPostSlot {
+  listId: string;
+  listName: string;
+  scheduleMode: PostScheduleMode;
+  timezone: string;
+  scheduledForIso: string;
+  minutesUntil: number;
+  nextItemId: string | null;
+  nextItemTitle: string | null;
+  nextItemContentType: PostContentType | null;
+  targetGroupsCount: number;
+  chipStrategy: PostChipStrategy;
+}
+
+export interface PostAnalyticsSummary {
+  totalLists: number;
+  activeLists: number;
+  totalItems: number;
+  totalSent: number;
+  totalFailed: number;
+  successRate: number;
+  avgAiScore: number | null;
+  sentToday: number;
+  byChip: Array<{ instanceId: string; instanceName: string; sent: number; failed: number }>;
+  byGroup: Array<{ groupJid: string; groupName: string; sent: number; failed: number }>;
+  byContentType: Array<{ contentType: string; sent: number }>;
+  dailySeries: Array<{ date: string; sent: number; failed: number }>;
 }

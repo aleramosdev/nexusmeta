@@ -39,6 +39,7 @@ import moderationRoutes from './routes/moderation.routes.js';
 import modulesRoutes from './routes/modules.routes.js';
 import oauthRoutes from './routes/oauth.routes.js';
 import overviewRoutes from './routes/overview.routes.js';
+import postsRoutes from './routes/posts.routes.js';
 import presentationsRoutes from './routes/presentations.routes.js';
 import superAdminRoutes from './routes/superAdmin.routes.js';
 import webhooksRoutes from './routes/webhooks.routes.js';
@@ -75,7 +76,8 @@ export function createApp() {
   app.options('*', cors(corsOptions));
   app.use(compressionMiddleware);
 
-  // 4. Parser seguro com teto anti-DoS (2MB) + Proteção contra Prototype Pollution / Null Bytes / Profundidade
+  // 4. Parser dedicado para upload de mídias de postagens (20MB) + Parser global seguro (2MB) anti-DoS
+  app.use(['/api/posts/media', '/api/v1/posts/media'], express.json({ limit: '20mb' }));
   app.use(express.json({ limit: '2mb' }));
   app.use(express.urlencoded({ extended: true, limit: '2mb' }));
   app.use(sanitizeRequestPayload);
@@ -147,6 +149,7 @@ export function createApp() {
   apiRouter.use('/moderation', moderationRoutes);
   apiRouter.use('/webhooks', webhooksRoutes);
   apiRouter.use('/workflows', workflowsRoutes);
+  apiRouter.use('/posts', postsRoutes);
   apiRouter.use('/billing', billingRoutes);
   apiRouter.use('/logs', logsRoutes);
   apiRouter.use('/modules', groupModulesRoutes);

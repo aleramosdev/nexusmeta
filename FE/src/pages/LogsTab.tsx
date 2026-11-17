@@ -152,6 +152,7 @@ export function LogsTab({
           <option value="admin_alert">Alertas à Staff</option>
           <option value="blacklist">Lista Negra & DDI</option>
           <option value="group_schedule">Modo Noturno</option>
+          <option value="auto_post">Postagens Automáticas</option>
           <option value="multi_chip">Multi-Chip Sync</option>
           <option value="connection">Conexão</option>
           <option value="command">Comandos !</option>

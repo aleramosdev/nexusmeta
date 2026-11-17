@@ -401,6 +401,19 @@ async function applyIncrementalColumns(): Promise<void> {
   await ensureColumn('ai_usage_events', 'saved_by_cache', 'BOOLEAN NOT NULL DEFAULT FALSE');
   await ensureColumn('ai_usage_events', 'tokens_saved_estimate', 'INT NOT NULL DEFAULT 0');
   await exec(`ALTER TABLE ai_usage_events MODIFY COLUMN model_used VARCHAR(160) NOT NULL`).catch(() => {});
+
+  // === Central de Postagens Automáticas: Álbum Multi-Mídia, Spintax, Menções e Auto-Expiração TTL ===
+  await ensureColumn('post_lists', 'pin_duration_hours', 'INT NOT NULL DEFAULT 24');
+  await ensureColumn('post_lists', 'mention_mode', "ENUM('none', 'admins', 'all_silent') NOT NULL DEFAULT 'none'");
+  await ensureColumn('post_lists', 'auto_delete_after_minutes', 'INT NOT NULL DEFAULT 0');
+  await ensureColumn('post_list_items', 'extra_media_json', 'LONGTEXT NULL');
+  await ensureColumn(
+    'post_list_items',
+    'mention_mode_override',
+    "ENUM('inherit', 'none', 'admins', 'all_silent') NOT NULL DEFAULT 'inherit'"
+  );
+  await ensureColumn('post_list_items', 'auto_delete_after_minutes_override', 'INT NULL');
+  await ensureColumn('post_list_items', 'spintax_enabled', 'BOOLEAN NOT NULL DEFAULT TRUE');
 }
 
 async function ensureUniversalColumn(tableName: string, columnName: string, columnDef: string): Promise<void> {

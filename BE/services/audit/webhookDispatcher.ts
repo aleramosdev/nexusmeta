@@ -24,6 +24,8 @@ export const WEBHOOK_EVENT_CATALOG = [
   { key: 'group.synced', label: 'Grupos & Comunidades Sincronizados' },
   { key: 'payment.updated', label: 'Pagamento / Assinatura Atualizado' },
   { key: 'workflow.executed', label: 'Automação n8n Executada' },
+  { key: 'post.dispatched', label: 'Postagem Automática Enviada em Grupo' },
+  { key: 'post.run_completed', label: 'Execução de Lista de Postagem Concluída' },
 ];
 
 class WebhookDispatcher {

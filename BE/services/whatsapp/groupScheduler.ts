@@ -12,6 +12,7 @@ import {
 } from './groupHelper.js';
 import { jidResolver } from './jidResolver.js';
 import { moderationEngine } from './moderationEngine.js';
+import { postSchedulerService } from '../posts/postSchedulerService.js';
 import { sendQueue } from './sendQueue.js';
 
 export type ResolveGroupSocketFn = (
@@ -58,6 +59,7 @@ class GroupScheduler {
       await this.processPresentations();
       await this.processScheduledMessages();
       await this.processScheduledInviteRotations();
+      await postSchedulerService.tick().catch(() => {});
       if (this.reconcileJoinRequestsFn) {
         await this.reconcileJoinRequestsFn().catch(() => {});
       }

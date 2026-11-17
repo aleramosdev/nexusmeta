@@ -170,6 +170,11 @@ const SEO_BY_TAB: Record<AppTab, { title: string; description: string }> = {
     description:
       'Crie fluxos visuais no estilo n8n sem escrever código com gatilhos de WhatsApp, nós de condição, IA com cache e ações em grupo.',
   },
+  posts: {
+    title: 'Central de Postagens Automáticas & Estúdio IA',
+    description:
+      'Crie listas e playlists de postagem multi-grupo com circulação Multi-Chip, mídia otimizada, análise por Visão Computacional IA e modo envio puro.',
+  },
   webhooks: {
     title: '08 · Webhooks HMAC & API de Integração',
     description:

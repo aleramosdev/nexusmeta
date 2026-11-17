@@ -12,6 +12,7 @@ export type AiUsageFeature =
   | 'workflow'
   | 'apresentacao'
   | 'resumo'
+  | 'postagem_ia'
   | 'audio_stt';
 
 const MODEL_PRICING_PER_1M: Record<string, { input: number; output: number }> = {
