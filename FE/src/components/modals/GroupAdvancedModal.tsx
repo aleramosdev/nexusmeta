@@ -7,6 +7,7 @@ import {
 } from '@/components/animate-ui/components/AnimatedPrimitives';
 import { AnimatedIconsax, type IconsaxName } from '@/components/icons/AnimatedIconsax';
 import { ErrorShakeBox } from '@/components/transitions/TransitionsKit';
+import { ConfigCopyPanel } from '@/components/modals/ConfigCopyPanel';
 import { GroupModulesPanel } from '@/components/GroupModulesPanel';
 import {
   GroupExtrasAutomationPanel,
@@ -58,6 +59,7 @@ export interface RevokeReportState {
 interface GroupAdvancedModalProps {
   open: boolean;
   groups: WhatsAppGroup[];
+  allGroups?: WhatsAppGroup[];
   activeGroupId: string | null;
   communities: Community[];
   instances: WhatsAppInstance[];
@@ -72,6 +74,7 @@ interface GroupAdvancedModalProps {
 export function GroupAdvancedModal({
   open,
   groups,
+  allGroups,
   activeGroupId,
   communities,
   instances,
@@ -98,6 +101,7 @@ export function GroupAdvancedModal({
   const [saving, setSaving] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [confirmRevokeInline, setConfirmRevokeInline] = useState(false);
+  const [showCopyPanel, setShowCopyPanel] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Guard de alterações não salvas para navegação por setas / fechamento
@@ -573,6 +577,19 @@ export function GroupAdvancedModal({
                     </option>
                   ))}
                 </select>
+                <button
+                  type="button"
+                  onClick={() => setShowCopyPanel((prev) => !prev)}
+                  className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0 transition ${
+                    showCopyPanel
+                      ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-foreground)]'
+                      : 'border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] hover:border-[var(--accent)]'
+                  }`}
+                  title="Copiar configurações de outro grupo ou replicar este grupo para outros"
+                >
+                  <AnimatedIconsax name="copy" size={14} />
+                  <span>Copiar Config.</span>
+                </button>
                 {onOpenAiAdvisor && (
                   <button
                     type="button"
@@ -593,6 +610,17 @@ export function GroupAdvancedModal({
                 )}
               </div>
             </div>
+
+            {showCopyPanel && (
+              <ConfigCopyPanel
+                kind="group"
+                activeItem={activeGroup}
+                allItems={allGroups && allGroups.length > 0 ? allGroups : groups}
+                onSaved={onSaved}
+                onFeedback={setFeedback}
+                onClose={() => setShowCopyPanel(false)}
+              />
+            )}
 
             {saveGuardBlocked && (
               <ErrorShakeBox shakeKey={saveGuardShakeKey} hasError>

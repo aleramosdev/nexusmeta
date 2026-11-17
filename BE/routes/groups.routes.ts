@@ -10,6 +10,7 @@ router.use(requireAuth);
 router.get('/communities', asyncHandler(groupsController.listCommunities.bind(groupsController)));
 router.post('/sync-all', requireActiveSubscription, asyncHandler(groupsController.syncAll.bind(groupsController)));
 router.post('/bulk-revoke-links', requireActiveSubscription, asyncHandler(groupsController.bulkRevokeLinks.bind(groupsController)));
+router.post('/communities/copy-config', requireActiveSubscription, asyncHandler(groupsController.copyCommunityConfig.bind(groupsController)));
 router.post('/communities/:id/bulk-config', requireActiveSubscription, asyncHandler(groupsController.bulkConfigCommunity.bind(groupsController)));
 router.post('/communities', requireActiveSubscription, asyncHandler(groupsController.createCommunity.bind(groupsController)));
 router.patch('/communities/:id', requireActiveSubscription, asyncHandler(groupsController.updateCommunity.bind(groupsController)));
@@ -17,6 +18,7 @@ router.delete('/communities/:id', requireActiveSubscription, asyncHandler(groups
 
 router.patch('/global-settings', requireActiveSubscription, asyncHandler(groupsController.updateGlobalSettings.bind(groupsController)));
 router.get('/upcoming-events', asyncHandler(groupsController.getUpcomingEvents.bind(groupsController)));
+router.post('/copy-config', requireActiveSubscription, asyncHandler(groupsController.copyGroupConfig.bind(groupsController)));
 
 router.get('/', asyncHandler(groupsController.listGroups.bind(groupsController)));
 router.patch('/:id', requireActiveSubscription, asyncHandler(groupsController.updateGroup.bind(groupsController)));

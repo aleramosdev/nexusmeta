@@ -442,6 +442,63 @@ export class GroupsRepository extends BaseRepository {
       [actorName, snapshotId, tenantId]
     );
   }
+
+  public async findGroupsByIds(tenantId: string, groupIds: string[]): Promise<any[]> {
+    const cleanIds = Array.from(new Set(groupIds.map((id) => String(id || '').trim()).filter(Boolean)));
+    if (cleanIds.length === 0) return [];
+    const placeholders = cleanIds.map(() => '?').join(',');
+    return await this.findAll<any>(
+      `SELECT * FROM whatsapp_groups WHERE tenant_id = ? AND id IN (${placeholders})`,
+      [tenantId, ...cleanIds]
+    );
+  }
+
+  public async findCommunitiesByIds(tenantId: string, communityIds: string[]): Promise<any[]> {
+    const cleanIds = Array.from(new Set(communityIds.map((id) => String(id || '').trim()).filter(Boolean)));
+    if (cleanIds.length === 0) return [];
+    const placeholders = cleanIds.map(() => '?').join(',');
+    return await this.findAll<any>(
+      `SELECT * FROM communities WHERE tenant_id = ? AND id IN (${placeholders})`,
+      [tenantId, ...cleanIds]
+    );
+  }
+
+  public async updateCommunityIdentityCopy(params: {
+    tenantId: string;
+    targetCommunityId: string;
+    description: string | null;
+    adminGroupJid: string | null;
+    adminGroupName: string | null;
+    welcomeVeteranTemplate: string | null;
+  }): Promise<void> {
+    await this.run(
+      `UPDATE communities
+       SET description = ?,
+           admin_group_jid = ?,
+           admin_group_name = ?,
+           welcome_veteran_template = ?
+       WHERE id = ? AND tenant_id = ?`,
+      [
+        params.description,
+        params.adminGroupJid,
+        params.adminGroupName,
+        params.welcomeVeteranTemplate,
+        params.targetCommunityId,
+        params.tenantId,
+      ]
+    );
+  }
+
+  public async updateGroupAdminOverride(
+    tenantId: string,
+    groupId: string,
+    adminGroupJidOverride: string | null
+  ): Promise<void> {
+    await this.run(
+      `UPDATE whatsapp_groups SET admin_group_jid_override = ? WHERE id = ? AND tenant_id = ?`,
+      [adminGroupJidOverride, groupId, tenantId]
+    );
+  }
 }
 
 export const groupsRepository = new GroupsRepository();

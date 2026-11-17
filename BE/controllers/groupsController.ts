@@ -7,6 +7,11 @@ import { buildCsvDocument } from '../services/audit/csvHelper.js';
 import { logService } from '../services/audit/logService.js';
 import { tenantService } from '../services/tenantService.js';
 import { type BulkRevokeTarget, mergeGroupConfig, revokeInviteLinksBatch } from '../services/whatsapp/groupHelper.js';
+import {
+  applyGroupConfigPatch,
+  normalizeCopySections,
+  pickGroupConfigSections,
+} from '../services/whatsapp/configCopyHelper.js';
 import { groupScheduler } from '../services/whatsapp/groupScheduler.js';
 import { sendQueue } from '../services/whatsapp/sendQueue.js';
 import { sessionManager } from '../services/whatsapp/sessionManager.js';
@@ -588,6 +593,220 @@ class GroupsController {
   public async getUpcomingEvents(req: Request, res: Response): Promise<void> {
     const events = await groupScheduler.getUpcomingEvents(req.effectiveTenantId!);
     res.json({ success: true, events });
+  }
+
+  public async copyGroupConfig(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const sourceGroupId = String(req.body?.sourceGroupId || '').trim();
+    const rawTargets: string[] = Array.isArray(req.body?.targetGroupIds)
+      ? Array.from(new Set(req.body.targetGroupIds.map((x: any) => String(x || '').trim()).filter(Boolean)))
+      : [];
+    const targetGroupIds = rawTargets.filter((id) => id !== sourceGroupId);
+
+    if (!sourceGroupId) throw new ValidationError('Grupo de origem é obrigatório.');
+    if (targetGroupIds.length === 0) {
+      throw new ValidationError('Selecione ao menos um grupo de destino diferente da origem.');
+    }
+
+    const sourceGroup = await groupsRepository.findGroupById(tenantId, sourceGroupId);
+    if (!sourceGroup) throw new NotFoundError('Grupo de origem não encontrado.');
+
+    const targets = await groupsRepository.findGroupsByIds(tenantId, targetGroupIds);
+    if (targets.length === 0) {
+      throw new NotFoundError('Nenhum grupo de destino válido encontrado neste workspace.');
+    }
+
+    let sourceCfgRaw: any = {};
+    try {
+      sourceCfgRaw = JSON.parse(sourceGroup.config_json || '{}');
+    } catch {}
+
+    const sections = normalizeCopySections(req.body?.sections);
+    const patch = pickGroupConfigSections(sourceCfgRaw, sections);
+    const copyAdminOverride = Boolean(req.body?.copyAdminOverride);
+    const syncInviteSchedule = sections.includes('ops');
+    const updatedGroupIds: string[] = [];
+
+    for (const target of targets) {
+      let targetCfgRaw: any = {};
+      try {
+        targetCfgRaw = JSON.parse(target.config_json || '{}');
+      } catch {}
+      const nextCfg = applyGroupConfigPatch(targetCfgRaw, patch);
+      await groupsRepository.updateGroupConfigJson(tenantId, target.id, JSON.stringify(nextCfg));
+
+      if (copyAdminOverride) {
+        await groupsRepository.updateGroupAdminOverride(
+          tenantId,
+          target.id,
+          sourceGroup.admin_group_jid_override || null
+        );
+      }
+
+      if (syncInviteSchedule) {
+        await groupsRepository
+          .syncGroupInviteSchedule?.({
+            tenantId,
+            groupId: target.id,
+            autoRotateHours: Number(nextCfg.inviteAutoRotateHours || 0),
+            autoRevokeLeak: Boolean(nextCfg.inviteAutoRevokeOnLeak),
+          })
+          ?.catch(() => {});
+      }
+
+      updatedGroupIds.push(target.id);
+    }
+
+    await logService.record({
+      tenantId,
+      category: 'system',
+      severity: 'action',
+      groupJid: sourceGroup.group_jid,
+      groupName: sourceGroup.name,
+      actorName: req.user!.username,
+      title: `Configurações de "${sourceGroup.name}" copiadas para ${updatedGroupIds.length} grupo(s)`,
+      actionTaken: 'group_config_copied',
+      details: {
+        sourceGroupId,
+        targetGroupIds: updatedGroupIds,
+        sections,
+        copyAdminOverride,
+      },
+    });
+
+    res.json({
+      success: true,
+      sourceGroupId,
+      sourceGroupName: sourceGroup.name,
+      updatedCount: updatedGroupIds.length,
+      updatedGroupIds,
+      sections,
+    });
+  }
+
+  public async copyCommunityConfig(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const sourceCommunityId = String(req.body?.sourceCommunityId || '').trim();
+    const rawTargets: string[] = Array.isArray(req.body?.targetCommunityIds)
+      ? Array.from(new Set(req.body.targetCommunityIds.map((x: any) => String(x || '').trim()).filter(Boolean)))
+      : [];
+    const targetCommunityIds = rawTargets.filter((id) => id !== sourceCommunityId);
+
+    const copyIdentity = req.body?.copyIdentity !== false;
+    const copyGroupsConfig = req.body?.copyGroupsConfig !== false;
+    const onlyAdminGroups = Boolean(req.body?.onlyAdminGroups);
+
+    if (!sourceCommunityId) throw new ValidationError('Comunidade de origem é obrigatória.');
+    if (targetCommunityIds.length === 0) {
+      throw new ValidationError('Selecione ao menos uma comunidade de destino diferente da origem.');
+    }
+    if (!copyIdentity && !copyGroupsConfig) {
+      throw new ValidationError('Escolha copiar ao menos a identidade/staff ou as configurações dos grupos.');
+    }
+
+    const sourceComm = await groupsRepository.findCommunityById(tenantId, sourceCommunityId);
+    if (!sourceComm) throw new NotFoundError('Comunidade de origem não encontrada.');
+
+    const targetComms = await groupsRepository.findCommunitiesByIds(tenantId, targetCommunityIds);
+    if (targetComms.length === 0) {
+      throw new NotFoundError('Nenhuma comunidade de destino válida encontrada neste workspace.');
+    }
+
+    const sections = normalizeCopySections(req.body?.sections);
+    let sourcePatch: any = null;
+    let skippedNoSourceGroups = false;
+
+    if (copyGroupsConfig) {
+      const sourceGroups = await groupsRepository.listCommunityGroupsFull(tenantId, sourceCommunityId);
+      const refGroup = sourceGroups.find((g) => Boolean(g.bot_is_admin)) || sourceGroups[0] || null;
+      if (refGroup) {
+        let refCfgRaw: any = {};
+        try {
+          refCfgRaw = JSON.parse(refGroup.config_json || '{}');
+        } catch {}
+        sourcePatch = pickGroupConfigSections(refCfgRaw, sections);
+      } else {
+        skippedNoSourceGroups = true;
+      }
+    }
+
+    let updatedCommunitiesCount = 0;
+    let updatedGroupsCount = 0;
+    const updatedCommunityIds: string[] = [];
+
+    for (const targetComm of targetComms) {
+      if (copyIdentity) {
+        await groupsRepository.updateCommunityIdentityCopy({
+          tenantId,
+          targetCommunityId: targetComm.id,
+          description: sourceComm.description || null,
+          adminGroupJid: sourceComm.admin_group_jid || null,
+          adminGroupName: sourceComm.admin_group_name || null,
+          welcomeVeteranTemplate: sourceComm.welcome_veteran_template || null,
+        });
+      }
+
+      if (copyGroupsConfig && sourcePatch) {
+        const targetGroups = await groupsRepository.listCommunityGroupsConfig(
+          tenantId,
+          targetComm.id,
+          onlyAdminGroups
+        );
+        const syncInviteSchedule = sections.includes('ops');
+        for (const tg of targetGroups) {
+          let targetCfgRaw: any = {};
+          try {
+            targetCfgRaw = JSON.parse(tg.config_json || '{}');
+          } catch {}
+          const nextCfg = applyGroupConfigPatch(targetCfgRaw, sourcePatch);
+          await groupsRepository.updateGroupConfigJson(tenantId, tg.id, JSON.stringify(nextCfg));
+          if (syncInviteSchedule) {
+            await groupsRepository
+              .syncGroupInviteSchedule?.({
+                tenantId,
+                groupId: tg.id,
+                autoRotateHours: Number(nextCfg.inviteAutoRotateHours || 0),
+                autoRevokeLeak: Boolean(nextCfg.inviteAutoRevokeOnLeak),
+              })
+              ?.catch(() => {});
+          }
+          updatedGroupsCount += 1;
+        }
+      }
+
+      updatedCommunitiesCount += 1;
+      updatedCommunityIds.push(targetComm.id);
+    }
+
+    await logService.record({
+      tenantId,
+      category: 'system',
+      severity: 'action',
+      actorName: req.user!.username,
+      title: `Configurações da comunidade "${sourceComm.name}" copiadas para ${updatedCommunitiesCount} comunidade(s)`,
+      actionTaken: 'community_config_copied',
+      details: {
+        sourceCommunityId,
+        targetCommunityIds: updatedCommunityIds,
+        copyIdentity,
+        copyGroupsConfig,
+        onlyAdminGroups,
+        sections,
+        updatedGroupsCount,
+        skippedNoSourceGroups,
+      },
+    });
+
+    res.json({
+      success: true,
+      sourceCommunityId,
+      sourceCommunityName: sourceComm.name,
+      updatedCommunitiesCount,
+      updatedGroupsCount,
+      updatedCommunityIds,
+      sections,
+      skippedNoSourceGroups,
+    });
   }
 }
 

@@ -92,7 +92,7 @@ export function GroupsTab({
   const [groups, setGroups] = useState<WhatsAppGroup[]>([]);
   const [instances, setInstances] = useState<WhatsAppInstance[]>([]);
 
-  const [filter, setFilter] = useState<GroupsFilter>('ALL');
+  const [filter, setFilter] = useState<GroupsFilter>('ADMIN');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
@@ -210,8 +210,9 @@ export function GroupsTab({
     [communities]
   );
 
-  const adminGroups = useMemo(() => groups.filter((g) => g.botIsAdmin), [groups]);
-  const memberOnlyGroups = useMemo(() => groups.filter((g) => !g.botIsAdmin), [groups]);
+  const isAdminOrOwner = (g: WhatsAppGroup) => Boolean(g.botIsAdmin || g.botRole === 'OWNER');
+  const adminGroups = useMemo(() => groups.filter(isAdminOrOwner), [groups]);
+  const memberOnlyGroups = useMemo(() => groups.filter((g) => !isAdminOrOwner(g)), [groups]);
 
   const query = search.trim().toLowerCase();
 
@@ -227,8 +228,8 @@ export function GroupsTab({
 
   const filteredGroups = useMemo(() => {
     return groups.filter((g) => {
-      if (filter === 'ADMIN' && !g.botIsAdmin) return false;
-      if (filter === 'MEMBER' && g.botIsAdmin) return false;
+      if (filter === 'ADMIN' && !isAdminOrOwner(g)) return false;
+      if (filter === 'MEMBER' && isAdminOrOwner(g)) return false;
       if (filter === 'COMMUNITIES' && !g.communityId && !g.isCommunity) return false;
       if (!query) return true;
       return (
@@ -395,10 +396,10 @@ export function GroupsTab({
         <div className="flex flex-wrap gap-1.5">
           {(
             [
-              ['ALL', `Todos (${groups.length})`],
+              ['ADMIN', `Sou Admin / Dono (${adminGroups.length})`],
+              ['MEMBER', `Somente Usuário (${memberOnlyGroups.length})`],
               ['COMMUNITIES', `Comunidades (${communities.length})`],
-              ['ADMIN', `Sou Admin (${adminGroups.length})`],
-              ['MEMBER', `Sou Usuário (${memberOnlyGroups.length})`],
+              ['ALL', `Todos (${groups.length})`],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -582,7 +583,15 @@ export function GroupsTab({
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-bold text-[var(--foreground)] flex items-center gap-2">
             <AnimatedIconsax name="message2" size={17} className="text-cyan-400" />
-            <span>Grupos ({filteredGroups.length})</span>
+            <span>
+              {filter === 'ADMIN'
+                ? `Grupos onde Sou Admin / Dono (${filteredGroups.length})`
+                : filter === 'MEMBER'
+                  ? `Grupos onde Sou Somente Usuário (${filteredGroups.length})`
+                  : filter === 'COMMUNITIES'
+                    ? `Grupos de Comunidades (${filteredGroups.length})`
+                    : `Todos os Grupos (${filteredGroups.length})`}
+            </span>
           </h3>
         </div>
 
@@ -701,6 +710,7 @@ export function GroupsTab({
       <GroupAdvancedModal
         open={groupModalOpen}
         groups={modalGroupList}
+        allGroups={groups}
         activeGroupId={activeGroupId}
         communities={communities}
         instances={instances}

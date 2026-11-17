@@ -7,6 +7,7 @@ import {
 } from '@/components/animate-ui/components/AnimatedPrimitives';
 import { AnimatedIconsax } from '@/components/icons/AnimatedIconsax';
 import { ErrorShakeBox } from '@/components/transitions/TransitionsKit';
+import { ConfigCopyPanel } from '@/components/modals/ConfigCopyPanel';
 import { isSnapshotDirty, stableSerialize } from '@/utils/dirtyState';
 import type { RevokeReportState } from '@/components/modals/GroupAdvancedModal';
 import type { Community, GroupConfig, WhatsAppGroup } from '@/types';
@@ -56,6 +57,7 @@ export function CommunityAdvancedModal({
   const [bulkBusy, setBulkBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmRevoke, setConfirmRevoke] = useState(false);
+  const [showCopyPanel, setShowCopyPanel] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [saveGuardBlocked, setSaveGuardBlocked] = useState(false);
@@ -68,6 +70,7 @@ export function CommunityAdvancedModal({
     setGroupFilterText('');
     setConfirmDelete(false);
     setConfirmRevoke(false);
+    setShowCopyPanel(false);
     setSaveGuardBlocked(false);
     setPendingTargetId(null);
     setFeedback(null);
@@ -358,6 +361,19 @@ export function CommunityAdvancedModal({
                     </option>
                   ))}
                 </select>
+                <button
+                  type="button"
+                  onClick={() => setShowCopyPanel((prev) => !prev)}
+                  className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0 transition ${
+                    showCopyPanel
+                      ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-foreground)]'
+                      : 'border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] hover:border-[var(--accent)]'
+                  }`}
+                  title="Copiar configurações de outra comunidade ou replicar esta para outras"
+                >
+                  <AnimatedIconsax name="copy" size={14} />
+                  <span>Copiar Config.</span>
+                </button>
                 {onOpenAiAdvisor && (
                   <button
                     type="button"
@@ -378,6 +394,17 @@ export function CommunityAdvancedModal({
                 )}
               </div>
             </div>
+          )}
+
+          {!isCreate && activeComm && showCopyPanel && (
+            <ConfigCopyPanel
+              kind="community"
+              activeItem={activeComm}
+              allItems={communities}
+              onSaved={onSaved}
+              onFeedback={setFeedback}
+              onClose={() => setShowCopyPanel(false)}
+            />
           )}
 
           {saveGuardBlocked && (
