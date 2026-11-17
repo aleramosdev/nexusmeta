@@ -234,6 +234,7 @@ export function createApp() {
       'multichip',
       'ai',
       'groups',
+      'posts',
       'commands',
       'reviews',
       'workflows',

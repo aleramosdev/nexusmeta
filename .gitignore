@@ -7,6 +7,7 @@ frontend/node_modules/
 # Compilacoes e Builds
 dist/
 dist-ssr/
+target/
 *.local
 
 # Sessoes e Credenciais Sensiveis
