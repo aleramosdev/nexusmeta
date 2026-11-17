@@ -308,6 +308,7 @@ async function applyIncrementalColumns(): Promise<void> {
   await ensureColumn('users', 'notes', 'TEXT NULL');
 
   await ensureColumn('communities', 'wa_parent_jid', 'VARCHAR(120) NULL');
+  await ensureColumn('communities', 'welcome_veteran_template', 'TEXT NULL');
 
   await ensureColumn('whatsapp_groups', 'wa_parent_jid', 'VARCHAR(120) NULL');
   await ensureColumn('whatsapp_groups', 'is_community', 'BOOLEAN NOT NULL DEFAULT FALSE');

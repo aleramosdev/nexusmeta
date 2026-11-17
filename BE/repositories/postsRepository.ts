@@ -339,6 +339,9 @@ class PostsRepository {
   }
 
   public async deleteList(tenantId: string, listId: string): Promise<boolean> {
+    await exec(`DELETE FROM post_scheduled_cleanups WHERE list_id = ? AND tenant_id = ?`, [listId, tenantId]).catch(
+      () => {}
+    );
     await exec(`DELETE FROM post_list_items WHERE list_id = ? AND tenant_id = ?`, [listId, tenantId]);
     const res = await exec(`DELETE FROM post_lists WHERE id = ? AND tenant_id = ?`, [listId, tenantId]);
     return res.affectedRows > 0;

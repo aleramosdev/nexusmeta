@@ -418,8 +418,9 @@ class PostPublisherService {
           conn.instanceId,
           async () => {
             if (params.list.simulateTyping) {
+              const presenceState = contentType === 'audio' || mime.startsWith('audio/') ? 'recording' : 'composing';
               await conn.sock.presenceSubscribe?.(params.group.groupJid).catch(() => {});
-              await conn.sock.sendPresenceUpdate?.('composing', params.group.groupJid).catch(() => {});
+              await conn.sock.sendPresenceUpdate?.(presenceState, params.group.groupJid).catch(() => {});
               await new Promise((r) => setTimeout(r, 700 + Math.floor(Math.random() * 600)));
               await conn.sock.sendPresenceUpdate?.('paused', params.group.groupJid).catch(() => {});
             }

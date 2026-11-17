@@ -305,6 +305,7 @@ export interface Community {
   description: string;
   adminGroupJid: string | null;
   adminGroupName: string | null;
+  welcomeVeteranTemplate?: string | null;
   groupsCount: number;
   adminGroupsCount?: number;
   memberGroupsCount?: number;

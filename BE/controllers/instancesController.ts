@@ -255,9 +255,17 @@ class InstancesController {
 
   public async remove(req: Request, res: Response): Promise<void> {
     const tenantId = req.effectiveTenantId!;
-    await sessionManager.disconnectInstance(String(req.params.id)).catch(() => {});
-    await clearInstanceAuthState(String(req.params.id));
-    await exec(`DELETE FROM whatsapp_instances WHERE id = ? AND tenant_id = ?`, [req.params.id, tenantId]);
+    const instanceId = String(req.params.id);
+    const rows = await query<any>(`SELECT id FROM whatsapp_instances WHERE id = ? AND tenant_id = ? LIMIT 1`, [
+      instanceId,
+      tenantId,
+    ]);
+    if (!rows.length) {
+      throw new NotFoundError('Chip não encontrado.');
+    }
+    await sessionManager.disconnectInstance(instanceId).catch(() => {});
+    await clearInstanceAuthState(instanceId);
+    await exec(`DELETE FROM whatsapp_instances WHERE id = ? AND tenant_id = ?`, [instanceId, tenantId]);
     res.json({ success: true });
   }
 

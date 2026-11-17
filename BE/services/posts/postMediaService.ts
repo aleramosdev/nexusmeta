@@ -261,26 +261,75 @@ class PostMediaService {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 14000);
     try {
-      const resp = await fetch(cleanUrl, { signal: controller.signal, redirect: 'follow' });
-      if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status} ao baixar mídia`);
+      let currentUrl = cleanUrl;
+      let resp: Response | null = null;
+      for (let hop = 0; hop <= 3; hop++) {
+        if (!isSafePublicHttpUrl(currentUrl)) {
+          throw new ValidationError('Redirecionamento da mídia bloqueado pela política anti-SSRF.');
+        }
+        resp = await fetch(currentUrl, { signal: controller.signal, redirect: 'manual' });
+        if (resp.status >= 300 && resp.status < 400) {
+          const location = resp.headers.get('location');
+          if (!location || hop === 3) {
+            throw new ValidationError('Excesso de redirecionamentos ou destino inválido ao baixar mídia remota.');
+          }
+          currentUrl = new URL(location, currentUrl).toString();
+          continue;
+        }
+        break;
+      }
+
+      if (!resp || !resp.ok) {
+        throw new Error(`HTTP ${resp?.status || 502} ao baixar mídia`);
       }
       const declaredLen = Number(resp.headers.get('content-length') || 0);
       if (declaredLen > MAX_URL_FETCH_BYTES) {
         throw new ValidationError('Mídia remota ultrapassa o limite de 15 MB.');
       }
+
+      const rawContentType = String(resp.headers.get('content-type') || 'application/octet-stream')
+        .split(';')[0]
+        .trim()
+        .toLowerCase();
+      if (
+        rawContentType === 'text/html' ||
+        rawContentType === 'application/xhtml+xml' ||
+        rawContentType === 'image/svg+xml' ||
+        rawContentType.includes('javascript')
+      ) {
+        throw new ValidationError(`Tipo de conteúdo remoto não permitido para mídia (${rawContentType}).`);
+      }
+
       const arr = await resp.arrayBuffer();
       const buffer = Buffer.from(arr);
       if (buffer.length === 0 || buffer.length > MAX_URL_FETCH_BYTES) {
         throw new ValidationError('Mídia remota vazia ou acima de 15 MB.');
       }
-      const mimeType = String(resp.headers.get('content-type') || 'application/octet-stream')
-        .split(';')[0]
-        .trim()
-        .toLowerCase();
+
+      let mimeType = rawContentType;
+      if (!ALLOWED_MIME_TYPES[mimeType]) {
+        const ext = currentUrl.split('?')[0].split('#')[0].split('.').pop()?.toLowerCase() || '';
+        const extMimeMap: Record<string, string> = {
+          jpg: 'image/jpeg',
+          jpeg: 'image/jpeg',
+          png: 'image/png',
+          webp: 'image/webp',
+          gif: 'image/gif',
+          mp4: 'video/mp4',
+          mp3: 'audio/mpeg',
+          ogg: 'audio/ogg',
+          pdf: 'application/pdf',
+        };
+        if (mimeType === 'application/octet-stream' && extMimeMap[ext]) {
+          mimeType = extMimeMap[ext];
+        } else {
+          throw new ValidationError(`Tipo MIME remoto não suportado (${mimeType}).`);
+        }
+      }
+
       const urlPathName = (() => {
         try {
-          const p = new URL(cleanUrl).pathname.split('/').pop() || '';
+          const p = new URL(currentUrl).pathname.split('/').pop() || '';
           return sanitizeFileName(p, inferExtFromMime(mimeType));
         } catch {
           return `midia.${inferExtFromMime(mimeType)}`;

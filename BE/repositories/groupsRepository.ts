@@ -56,19 +56,22 @@ export class GroupsRepository extends BaseRepository {
     description?: string | null;
     adminGroupJid?: string | null;
     adminGroupName?: string | null;
+    welcomeVeteranTemplate?: string | null;
   }): Promise<void> {
     await this.run(
       `UPDATE communities
        SET name = COALESCE(?, name),
            description = COALESCE(?, description),
            admin_group_jid = ?,
-           admin_group_name = ?
+           admin_group_name = ?,
+           welcome_veteran_template = COALESCE(?, welcome_veteran_template)
        WHERE id = ? AND tenant_id = ?`,
       [
         params.name ?? null,
         params.description ?? null,
         params.adminGroupJid ?? null,
         params.adminGroupName ?? null,
+        params.welcomeVeteranTemplate ?? null,
         params.id,
         params.tenantId,
       ]

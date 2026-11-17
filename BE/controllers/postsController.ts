@@ -6,16 +6,29 @@ import { POST_TEMPLATES_CATALOG, postAiService } from '../services/posts/postAiS
 import { postMediaService } from '../services/posts/postMediaService.js';
 import { postPublisherService } from '../services/posts/postPublisherService.js';
 import { postSchedulerService } from '../services/posts/postSchedulerService.js';
+import { isSafePublicHttpUrl } from '../services/security/urlSafety.js';
+
+const safeMediaUrlSchema = z
+  .string()
+  .max(2000)
+  .nullable()
+  .optional()
+  .refine((u) => !u || isSafePublicHttpUrl(u), 'URL de mídia inválida ou bloqueada pela política anti-SSRF.');
 
 const linkItemSchema = z.object({
-  url: z.string().trim().min(4).max(1024),
+  url: z
+    .string()
+    .trim()
+    .min(4)
+    .max(1024)
+    .refine((u) => /^https?:\/\//i.test(u), 'O link deve iniciar com http:// ou https://'),
   label: z.string().trim().max(80).optional(),
   appendUtm: z.boolean().optional(),
 });
 
 const extraMediaItemSchema = z.object({
   mediaAssetId: z.string().max(64).nullable().optional(),
-  mediaUrl: z.string().max(2000).nullable().optional(),
+  mediaUrl: safeMediaUrlSchema,
   mediaType: z.enum(['image', 'video', 'document']),
   fileName: z.string().max(255).nullable().optional(),
   caption: z.string().max(1000).nullable().optional(),
@@ -67,7 +80,7 @@ export const upsertPostItemSchema = z.object({
   textBody: z.string().max(10000).optional().default(''),
   links: z.array(linkItemSchema).max(20).optional(),
   mediaAssetId: z.string().max(64).nullable().optional(),
-  mediaUrl: z.string().max(2000).nullable().optional(),
+  mediaUrl: safeMediaUrlSchema,
   mediaMimeType: z.string().max(120).nullable().optional(),
   mediaFilename: z.string().max(255).nullable().optional(),
   extraMedia: z.array(extraMediaItemSchema).max(6).optional(),
@@ -112,7 +125,7 @@ export const analyzePostAiSchema = z.object({
   textBody: z.string().max(10000).optional(),
   links: z.array(linkItemSchema).max(20).optional(),
   mediaAssetId: z.string().max(64).nullable().optional(),
-  mediaUrl: z.string().max(2000).nullable().optional(),
+  mediaUrl: safeMediaUrlSchema,
   targetGroupJids: z.array(z.string().max(120)).optional(),
   tone: z.enum(['vendas', 'urgencia', 'informativo', 'animador', 'executivo', 'educativo', 'descontraido']).optional(),
 });
@@ -124,7 +137,7 @@ export const generatePostAiSchema = z.object({
   tone: z.enum(['vendas', 'urgencia', 'informativo', 'animador', 'executivo', 'educativo', 'descontraido']).optional(),
   preserveLinks: z.boolean().optional().default(true),
   mediaAssetId: z.string().max(64).nullable().optional(),
-  mediaUrl: z.string().max(2000).nullable().optional(),
+  mediaUrl: safeMediaUrlSchema,
   generateVariantsCount: z.coerce.number().min(0).max(4).optional().default(2),
 });
 
@@ -327,6 +340,8 @@ class PostsController {
     if (!asset) throw new NotFoundError('Mídia não encontrada.');
     res.setHeader('Content-Type', asset.mimeType);
     res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     res.setHeader('Content-Disposition', `inline; filename="${asset.fileName.replace(/"/g, '')}"`);
     res.send(asset.buffer);
   }

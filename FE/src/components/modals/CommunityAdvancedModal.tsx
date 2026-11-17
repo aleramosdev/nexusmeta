@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch } from '@/services/api';
 import { LiquidButton, RippleButton } from '@/components/animate-ui/buttons/AnimatedButtons';
 import {
@@ -59,6 +59,7 @@ export function CommunityAdvancedModal({
   const [confirmRevoke, setConfirmRevoke] = useState(false);
   const [showCopyPanel, setShowCopyPanel] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const forceServerSyncRef = useRef(false);
 
   const [saveGuardBlocked, setSaveGuardBlocked] = useState(false);
   const [saveGuardShakeKey, setSaveGuardShakeKey] = useState(0);
@@ -109,6 +110,35 @@ export function CommunityAdvancedModal({
       groupIds: [...selectedGroupIds].sort(),
     });
   }, [open, initialSnapshot, name, adminGroupJid, selectedGroupIds]);
+
+  const activeCommServerSig = useMemo(() => {
+    if (isCreate || !activeComm) return '';
+    const assignedIds = groups
+      .filter((g) => g.communityId === activeComm.id)
+      .map((g) => g.id)
+      .sort();
+    return stableSerialize({
+      name: activeComm.name || '',
+      adminGroupJid: activeComm.adminGroupJid || '',
+      groupIds: assignedIds,
+    });
+  }, [isCreate, activeComm, groups]);
+
+  useEffect(() => {
+    if (!open || isCreate || !activeComm || !activeCommServerSig) return;
+    if (!forceServerSyncRef.current && isDirty) return;
+    if (activeCommServerSig === initialSnapshot && !forceServerSyncRef.current) return;
+
+    forceServerSyncRef.current = false;
+    const assignedIds = groups
+      .filter((g) => g.communityId === activeComm.id)
+      .map((g) => g.id)
+      .sort();
+    setName(activeComm.name || '');
+    setAdminGroupJid(activeComm.adminGroupJid || '');
+    setSelectedGroupIds(assignedIds);
+    setInitialSnapshot(activeCommServerSig);
+  }, [open, isCreate, activeComm?.id, activeCommServerSig, isDirty, initialSnapshot, groups]);
 
   useEffect(() => {
     if (!isDirty && saveGuardBlocked) {
@@ -401,7 +431,10 @@ export function CommunityAdvancedModal({
               kind="community"
               activeItem={activeComm}
               allItems={communities}
-              onSaved={onSaved}
+              onSaved={async () => {
+                forceServerSyncRef.current = true;
+                await onSaved();
+              }}
               onFeedback={setFeedback}
               onClose={() => setShowCopyPanel(false)}
             />

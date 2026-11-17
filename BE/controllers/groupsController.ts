@@ -32,6 +32,7 @@ class GroupsController {
           description: r.description || '',
           adminGroupJid: r.admin_group_jid || null,
           adminGroupName: r.admin_group_name || null,
+          welcomeVeteranTemplate: r.welcome_veteran_template || null,
           groupsCount,
           adminGroupsCount,
           memberGroupsCount: Math.max(0, groupsCount - adminGroupsCount),
@@ -105,9 +106,13 @@ class GroupsController {
 
   public async bulkConfigCommunity(req: Request, res: Response): Promise<void> {
     const tenantId = req.effectiveTenantId!;
+    const communityId = String(req.params.id);
+    const comm = await groupsRepository.findCommunityById(tenantId, communityId);
+    if (!comm) throw new NotFoundError('Comunidade não encontrada.');
+
     const patch = req.body?.config || {};
     const onlyAdminGroups = req.body?.onlyAdminGroups !== false;
-    const rows = await groupsRepository.listCommunityGroupsConfig(tenantId, String(req.params.id), onlyAdminGroups);
+    const rows = await groupsRepository.listCommunityGroupsConfig(tenantId, communityId, onlyAdminGroups);
 
     for (const r of rows) {
       let currentCfg: any = {};
@@ -183,23 +188,32 @@ class GroupsController {
 
   public async updateCommunity(req: Request, res: Response): Promise<void> {
     const tenantId = req.effectiveTenantId!;
-    const { name, description, adminGroupJid, adminGroupName, groupIds } = req.body || {};
+    const communityId = String(req.params.id);
+    const comm = await groupsRepository.findCommunityById(tenantId, communityId);
+    if (!comm) throw new NotFoundError('Comunidade não encontrada.');
+
+    const { name, description, adminGroupJid, adminGroupName, welcomeVeteranTemplate, groupIds } = req.body || {};
     await groupsRepository.updateCommunity({
-      id: String(req.params.id),
+      id: communityId,
       tenantId,
       name,
       description,
       adminGroupJid,
       adminGroupName,
+      welcomeVeteranTemplate,
     });
     if (Array.isArray(groupIds)) {
-      await groupsRepository.assignGroupsToCommunity(tenantId, String(req.params.id), groupIds, true);
+      await groupsRepository.assignGroupsToCommunity(tenantId, communityId, groupIds, true);
     }
     res.json({ success: true });
   }
 
   public async deleteCommunity(req: Request, res: Response): Promise<void> {
-    await groupsRepository.deleteCommunity(req.effectiveTenantId!, String(req.params.id));
+    const tenantId = req.effectiveTenantId!;
+    const communityId = String(req.params.id);
+    const comm = await groupsRepository.findCommunityById(tenantId, communityId);
+    if (!comm) throw new NotFoundError('Comunidade não encontrada.');
+    await groupsRepository.deleteCommunity(tenantId, communityId);
     res.json({ success: true });
   }
 
@@ -607,6 +621,9 @@ class GroupsController {
     if (targetGroupIds.length === 0) {
       throw new ValidationError('Selecione ao menos um grupo de destino diferente da origem.');
     }
+    if (targetGroupIds.length > 200) {
+      throw new ValidationError('Limite máximo de 200 grupos de destino por operação de cópia.');
+    }
 
     const sourceGroup = await groupsRepository.findGroupById(tenantId, sourceGroupId);
     if (!sourceGroup) throw new NotFoundError('Grupo de origem não encontrado.');
@@ -626,12 +643,18 @@ class GroupsController {
     const copyAdminOverride = Boolean(req.body?.copyAdminOverride);
     const syncInviteSchedule = sections.includes('ops');
     const updatedGroupIds: string[] = [];
+    const snapshotItems: Array<{ groupId: string; previousConfig: any; previousAdminOverride: string | null }> = [];
 
     for (const target of targets) {
       let targetCfgRaw: any = {};
       try {
         targetCfgRaw = JSON.parse(target.config_json || '{}');
       } catch {}
+      snapshotItems.push({
+        groupId: target.id,
+        previousConfig: targetCfgRaw,
+        previousAdminOverride: target.admin_group_jid_override || null,
+      });
       const nextCfg = applyGroupConfigPatch(targetCfgRaw, patch);
       await groupsRepository.updateGroupConfigJson(tenantId, target.id, JSON.stringify(nextCfg));
 
@@ -656,6 +679,20 @@ class GroupsController {
 
       updatedGroupIds.push(target.id);
     }
+
+    await groupsRepository
+      .createConfigSnapshot?.({
+        id: uuidv4(),
+        tenantId,
+        targetType: 'group',
+        targetId: sourceGroupId,
+        targetName: sourceGroup.name,
+        actorName: req.user!.username,
+        reason: `Cópia de configurações para ${updatedGroupIds.length} grupo(s)`,
+        itemsJson: JSON.stringify(snapshotItems),
+        appliedKeysJson: JSON.stringify(sections),
+      })
+      ?.catch(() => {});
 
     await logService.record({
       tenantId,
@@ -700,6 +737,9 @@ class GroupsController {
     if (targetCommunityIds.length === 0) {
       throw new ValidationError('Selecione ao menos uma comunidade de destino diferente da origem.');
     }
+    if (targetCommunityIds.length > 200) {
+      throw new ValidationError('Limite máximo de 200 comunidades de destino por operação de cópia.');
+    }
     if (!copyIdentity && !copyGroupsConfig) {
       throw new ValidationError('Escolha copiar ao menos a identidade/staff ou as configurações dos grupos.');
     }
@@ -733,8 +773,10 @@ class GroupsController {
     let updatedCommunitiesCount = 0;
     let updatedGroupsCount = 0;
     const updatedCommunityIds: string[] = [];
+    const snapshotItems: Array<{ communityId: string; previousIdentity: any; previousGroups: any[] }> = [];
 
     for (const targetComm of targetComms) {
+      const prevGroupsSnapshot: any[] = [];
       if (copyIdentity) {
         await groupsRepository.updateCommunityIdentityCopy({
           tenantId,
@@ -758,6 +800,7 @@ class GroupsController {
           try {
             targetCfgRaw = JSON.parse(tg.config_json || '{}');
           } catch {}
+          prevGroupsSnapshot.push({ groupId: tg.id, previousConfig: targetCfgRaw });
           const nextCfg = applyGroupConfigPatch(targetCfgRaw, sourcePatch);
           await groupsRepository.updateGroupConfigJson(tenantId, tg.id, JSON.stringify(nextCfg));
           if (syncInviteSchedule) {
@@ -774,9 +817,34 @@ class GroupsController {
         }
       }
 
+      snapshotItems.push({
+        communityId: targetComm.id,
+        previousIdentity: {
+          description: targetComm.description || null,
+          adminGroupJid: targetComm.admin_group_jid || null,
+          adminGroupName: targetComm.admin_group_name || null,
+          welcomeVeteranTemplate: targetComm.welcome_veteran_template || null,
+        },
+        previousGroups: prevGroupsSnapshot,
+      });
+
       updatedCommunitiesCount += 1;
       updatedCommunityIds.push(targetComm.id);
     }
+
+    await groupsRepository
+      .createConfigSnapshot?.({
+        id: uuidv4(),
+        tenantId,
+        targetType: 'community',
+        targetId: sourceCommunityId,
+        targetName: sourceComm.name,
+        actorName: req.user!.username,
+        reason: `Cópia de configurações para ${updatedCommunitiesCount} comunidade(s)`,
+        itemsJson: JSON.stringify(snapshotItems),
+        appliedKeysJson: JSON.stringify(sections),
+      })
+      ?.catch(() => {});
 
     await logService.record({
       tenantId,

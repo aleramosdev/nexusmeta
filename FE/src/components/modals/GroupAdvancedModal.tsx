@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch, downloadAuthenticatedFile } from '@/services/api';
 import { LiquidButton, RippleButton } from '@/components/animate-ui/buttons/AnimatedButtons';
 import {
@@ -103,6 +103,7 @@ export function GroupAdvancedModal({
   const [confirmRevokeInline, setConfirmRevokeInline] = useState(false);
   const [showCopyPanel, setShowCopyPanel] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const forceServerSyncRef = useRef(false);
 
   // Guard de alterações não salvas para navegação por setas / fechamento
   const [saveGuardBlocked, setSaveGuardBlocked] = useState(false);
@@ -194,6 +195,30 @@ export function GroupAdvancedModal({
       config: draftConfig,
     });
   }, [open, activeGroup, draftConfig, draftCommunityId, draftInstanceId, draftAdminOverride, initialSnapshot]);
+
+  const activeGroupServerSig = useMemo(() => {
+    if (!activeGroup) return '';
+    return stableSerialize({
+      communityId: activeGroup.communityId || '',
+      assignedInstanceId: activeGroup.assignedInstanceId || '',
+      adminGroupJidOverride: activeGroup.adminGroupJidOverride || '',
+      config: activeGroup.config,
+    });
+  }, [activeGroup]);
+
+  useEffect(() => {
+    if (!open || !activeGroup || !activeGroupServerSig) return;
+    if (!forceServerSyncRef.current && isDirty) return;
+    if (activeGroupServerSig === initialSnapshot && !forceServerSyncRef.current) return;
+
+    forceServerSyncRef.current = false;
+    const clonedConfig = JSON.parse(JSON.stringify(activeGroup.config)) as GroupConfig;
+    setDraftConfig(clonedConfig);
+    setDraftCommunityId(activeGroup.communityId || '');
+    setDraftInstanceId(activeGroup.assignedInstanceId || '');
+    setDraftAdminOverride(activeGroup.adminGroupJidOverride || '');
+    setInitialSnapshot(activeGroupServerSig);
+  }, [open, activeGroup?.id, activeGroupServerSig, isDirty, initialSnapshot]);
 
   useEffect(() => {
     if (!isDirty && saveGuardBlocked) {
@@ -616,7 +641,10 @@ export function GroupAdvancedModal({
                 kind="group"
                 activeItem={activeGroup}
                 allItems={allGroups && allGroups.length > 0 ? allGroups : groups}
-                onSaved={onSaved}
+                onSaved={async () => {
+                  forceServerSyncRef.current = true;
+                  await onSaved();
+                }}
                 onFeedback={setFeedback}
                 onClose={() => setShowCopyPanel(false)}
               />
