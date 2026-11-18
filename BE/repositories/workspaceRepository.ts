@@ -17,7 +17,7 @@ export class WorkspaceRepository extends BaseRepository {
   }
 
   public async touchApiKeyUsage(keyId: string): Promise<void> {
-    await this.run(`UPDATE api_keys SET last_used_at = NOW() WHERE id = ?`, [keyId]).catch(() => {});
+    await this.run(`UPDATE api_keys SET last_used_at = ? WHERE id = ?`, [this.nowUtc(), keyId]).catch(() => {});
   }
 
   public async listGatewayGroups(tenantId: string): Promise<any[]> {

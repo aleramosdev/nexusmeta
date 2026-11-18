@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
-import { exec, query } from '../../../BD/connection.js';
+import { whatsappIdentityRepository } from '../../repositories/whatsappIdentityRepository.js';
 import type { GroupConfig } from '../../types/index.js';
 import { universalHashService } from '../security/universalHashService.js';
 import { cleanJidDigits, jidResolver } from './jidResolver.js';
@@ -36,10 +36,7 @@ class BlacklistService {
     const realPhone = identity.phoneNumber || (memberJid.includes('@s.whatsapp.net') ? digits : null);
     const targetCheckDigits = realPhone || digits;
 
-    const rows = await query<any>(
-      `SELECT * FROM blacklist_entries WHERE tenant_id = ?`,
-      [tenantId]
-    );
+    const rows = await whatsappIdentityRepository.listBlacklistEntries(tenantId);
 
     const matchingScope = (row: any) => {
       if (row.scope === 'GLOBAL') return groupConfig.enforceGlobalBlacklist !== false;
@@ -202,23 +199,18 @@ class BlacklistService {
       throw new Error('Informe um número de telefone ou código DDI válido.');
     }
     const id = uuidv4();
-    await exec(
-      `INSERT INTO blacklist_entries (
-        id, tenant_id, scope, target_scope_id, entry_type, phone_or_ddi, ddd_code, lid, reason, added_by
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        id,
-        params.tenantId,
-        params.scope || 'GLOBAL',
-        params.targetScopeId || null,
-        params.entryType,
-        clean || params.phoneOrDdi,
-        dddCode,
-        params.lid || null,
-        params.reason || null,
-        params.addedBy || 'Painel',
-      ]
-    );
+    await whatsappIdentityRepository.insertBlacklistEntry({
+      id,
+      tenantId: params.tenantId,
+      scope: params.scope || 'GLOBAL',
+      targetScopeId: params.targetScopeId || null,
+      entryType: params.entryType,
+      phoneOrDdi: clean || params.phoneOrDdi,
+      dddCode,
+      lid: params.lid || null,
+      reason: params.reason || null,
+      addedBy: params.addedBy || 'Painel',
+    });
     return { id };
   }
 
@@ -233,12 +225,8 @@ class BlacklistService {
       reason?: string;
     }
   ): Promise<boolean> {
-    const rows = await query<any>(`SELECT * FROM blacklist_entries WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      id,
-      tenantId,
-    ]);
-    if (!rows.length) return false;
-    const cur = rows[0];
+    const cur = await whatsappIdentityRepository.findBlacklistEntryById(id, tenantId);
+    if (!cur) return false;
     const nextType = updates.entryType ?? cur.entry_type;
     let cleanPhone =
       updates.phoneOrDdi !== undefined ? this.normalizeDigits(updates.phoneOrDdi) || cur.phone_or_ddi : cur.phone_or_ddi;
@@ -252,34 +240,26 @@ class BlacklistService {
     } else {
       dddCode = null;
     }
-    await exec(
-      `UPDATE blacklist_entries
-       SET scope = ?, target_scope_id = ?, entry_type = ?, phone_or_ddi = ?, ddd_code = ?, reason = ?
-       WHERE id = ? AND tenant_id = ?`,
-      [
-        updates.scope ?? cur.scope,
-        updates.targetScopeId !== undefined ? updates.targetScopeId : cur.target_scope_id,
-        nextType,
-        cleanPhone,
-        dddCode,
-        updates.reason !== undefined ? updates.reason : cur.reason,
-        id,
-        tenantId,
-      ]
-    );
+    await whatsappIdentityRepository.updateBlacklistEntry({
+      id,
+      tenantId,
+      scope: updates.scope ?? cur.scope,
+      targetScopeId: updates.targetScopeId !== undefined ? updates.targetScopeId : cur.target_scope_id,
+      entryType: nextType,
+      phoneOrDdi: cleanPhone,
+      dddCode,
+      reason: updates.reason !== undefined ? updates.reason : cur.reason,
+    });
     return true;
   }
 
   public async removeEntry(tenantId: string, id: string): Promise<boolean> {
-    const res = await exec(`DELETE FROM blacklist_entries WHERE id = ? AND tenant_id = ?`, [id, tenantId]);
-    return Number(res?.affectedRows || 0) > 0;
+    const deleted = await whatsappIdentityRepository.deleteBlacklistEntry(id, tenantId);
+    return deleted > 0;
   }
 
   public async listEntries(tenantId: string): Promise<any[]> {
-    const rows = await query<any>(
-      `SELECT * FROM blacklist_entries WHERE tenant_id = ? ORDER BY created_at DESC`,
-      [tenantId]
-    );
+    const rows = await whatsappIdentityRepository.listBlacklistEntries(tenantId);
     return rows.map((r) => ({
       id: r.id,
       tenantId: r.tenant_id,

@@ -412,10 +412,10 @@ export function WorkflowsTab() {
         <div>
           <h1 className="text-xl font-bold text-[var(--foreground)] flex items-center gap-2.5">
             <AnimatedIconsax name="cpu" size={22} variant="Bulk" className="text-[var(--accent)]" />
-            <span>Automações Visuais n8n NexusWA</span>
+            <span>08 · Automações Visuais n8n NexusWA</span>
           </h1>
           <p className="text-xs text-[var(--muted)] mt-1">
-            Crie fluxos arrastando nós conectados entre Gatilhos do WhatsApp, Condições IF, Delays Humanos, IA e Webhooks HTTP.
+            08.1 · Crie fluxos arrastando nós conectados entre Gatilhos do WhatsApp, Condições IF, Delays Humanos, IA e Webhooks HTTP.
           </p>
         </div>
 
@@ -425,21 +425,21 @@ export function WorkflowsTab() {
             variant={subView === 'canvas' ? 'primary' : 'secondary'}
             onPress={() => setSubView('canvas')}
           >
-            Editor Visual
+            08.1 Editor Visual
           </Button>
           <Button
             size="sm"
             variant={subView === 'templates' ? 'primary' : 'secondary'}
             onPress={() => setSubView('templates')}
           >
-            Templates Prontos ({templates.length})
+            08.2 Templates Prontos ({templates.length})
           </Button>
           <Button
             size="sm"
             variant={subView === 'executions' ? 'primary' : 'secondary'}
             onPress={() => setSubView('executions')}
           >
-            Execuções ({executions.length})
+            08.3 Execuções ({executions.length})
           </Button>
           <Button size="sm" variant="primary" onPress={() => createWorkflow()} isDisabled={saving}>
             <AnimatedIconsax name="add" size={15} />

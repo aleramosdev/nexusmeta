@@ -1,5 +1,5 @@
 # Multi-stage Dockerfile para BotWhatsApp Meta SaaS (Railway / Cloud Run / VPS)
-FROM node:22-alpine AS builder
+FROM node:24-alpine AS builder
 
 WORKDIR /app
 ENV NODE_OPTIONS="--max-old-space-size=2048"
@@ -20,14 +20,16 @@ COPY tsconfig.json ./
 COPY BE/ ./BE/
 COPY BD/ ./BD/
 RUN npx tsc
-RUN mkdir -p dist/BD && cp BD/schema.sql BD/universalSchema.sql dist/BD/
+RUN mkdir -p dist/BD && cp BD/schema.sql BD/universalSchema.sql BD/schema.sqlite.sql BD/universalSchema.sqlite.sql dist/BD/
 
 # Estágio Final de Produção
-FROM node:22-alpine AS runner
+FROM node:24-alpine AS runner
 
 WORKDIR /app
 
-RUN apk add --no-cache tzdata ca-certificates
+# Mídia nativa (ffmpeg para figurinhas/áudio + yt-dlp para downloads) e TZ
+RUN apk add --no-cache tzdata ca-certificates ffmpeg python3 wget && \
+    (apk add --no-cache yt-dlp || (wget -qO /usr/local/bin/yt-dlp https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp && chmod +x /usr/local/bin/yt-dlp) || true)
 
 ENV NODE_ENV=production
 ENV PORT=3000
@@ -36,8 +38,9 @@ ENV TZ=America/Sao_Paulo
 COPY package*.json ./
 RUN npm ci --omit=dev
 
-# Copiar build do backend e assets
+# Copiar build do backend, dados/mídias e assets
 COPY --from=builder /app/dist ./dist
+COPY --from=builder /app/BE/data ./BE/data
 # Copiar build do frontend para a pasta pública
 COPY --from=builder /app/public ./public
 

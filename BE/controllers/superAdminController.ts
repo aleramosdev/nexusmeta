@@ -2,13 +2,11 @@ import bcrypt from 'bcryptjs';
 import type { Request, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
-import { exec, query } from '../../BD/connection.js';
-import {
-  DEFAULT_AI_KNOWLEDGE_BASE,
-  DEFAULT_AI_SYSTEM_PROMPT,
-  DEFAULT_GLOBAL_SETTINGS,
-} from '../config/defaults.js';
+import { toSqlUtcDate } from '../../BD/adapters/SqlDialectHelper.js';
+import { DEFAULT_AI_KNOWLEDGE_BASE, DEFAULT_AI_SYSTEM_PROMPT, DEFAULT_GLOBAL_SETTINGS } from '../config/defaults.js';
+import { toSuperAdminPaymentDto } from '../dto/billingSuperAdmin.dto.js';
 import { ConflictError, ValidationError } from '../middlewares/http.middleware.js';
+import { billingRepository } from '../repositories/billingRepository.js';
 import { logService } from '../services/audit/logService.js';
 import { mapPlanRow } from '../services/tenantService.js';
 
@@ -47,27 +45,9 @@ export const grantDaysBodySchema = z.object({
 
 class SuperAdminController {
   public async getOverview(_req: Request, res: Response): Promise<void> {
-    const [tenantStats] = await query<any>(`
-      SELECT
-        COUNT(*) AS totalTenants,
-        SUM(CASE WHEN subscription_status = 'ACTIVE' THEN 1 ELSE 0 END) AS activeCount,
-        SUM(CASE WHEN subscription_status = 'TRIAL' THEN 1 ELSE 0 END) AS trialCount,
-        SUM(CASE WHEN subscription_status IN ('PAST_DUE', 'SUSPENDED') THEN 1 ELSE 0 END) AS suspendedCount
-      FROM tenants
-    `);
-    const [chipStats] = await query<any>(`
-      SELECT
-        COUNT(*) AS totalChips,
-        SUM(CASE WHEN status = 'connected' THEN 1 ELSE 0 END) AS connectedChips
-      FROM whatsapp_instances
-    `);
-    const [groupStats] = await query<any>(`SELECT COUNT(*) AS totalGroups FROM whatsapp_groups`);
-    const [revStats] = await query<any>(`
-      SELECT
-        COALESCE(SUM(CASE WHEN status = 'approved' THEN amount ELSE 0 END), 0) AS totalRevenue,
-        COALESCE(SUM(CASE WHEN status = 'approved' AND MONTH(paid_at) = MONTH(NOW()) AND YEAR(paid_at) = YEAR(NOW()) THEN amount ELSE 0 END), 0) AS monthRevenue
-      FROM payments
-    `);
+    const now = new Date();
+    const monthStartIso = toSqlUtcDate(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0)));
+    const { tenantStats, chipStats, groupStats, revStats } = await billingRepository.getSuperAdminOverviewStats(monthStartIso);
 
     res.json({
       success: true,
@@ -86,26 +66,7 @@ class SuperAdminController {
   }
 
   public async listTenants(_req: Request, res: Response): Promise<void> {
-    const rows = await query<any>(`
-      SELECT t.*,
-        u.username AS owner_username, u.email AS owner_email, u.secondary_email AS owner_secondary_email,
-        u.name AS owner_name, u.phone AS owner_phone, u.phone2 AS owner_phone2,
-        u.cpf AS owner_cpf, u.rg AS owner_rg,
-        u.address_street AS owner_address_street, u.address_number AS owner_address_number,
-        u.address_complement AS owner_address_complement, u.address_neighborhood AS owner_address_neighborhood,
-        u.address_city AS owner_address_city, u.address_state AS owner_address_state,
-        u.address_zip AS owner_address_zip, u.notes AS owner_notes,
-        u.is_active AS owner_active,
-        p.name AS plan_name, p.price_monthly AS plan_price,
-        (SELECT COUNT(*) FROM whatsapp_instances wi WHERE wi.tenant_id = t.id) AS chips_count,
-        (SELECT COUNT(*) FROM whatsapp_instances wi WHERE wi.tenant_id = t.id AND wi.status = 'connected') AS connected_chips_count,
-        (SELECT COUNT(*) FROM whatsapp_groups wg WHERE wg.tenant_id = t.id) AS groups_count,
-        (SELECT COALESCE(SUM(amount), 0) FROM payments py WHERE py.tenant_id = t.id AND py.status = 'approved') AS total_paid
-      FROM tenants t
-      LEFT JOIN users u ON u.id = t.owner_user_id
-      LEFT JOIN plans p ON p.id = t.plan_id
-      ORDER BY t.created_at DESC
-    `);
+    const rows = await billingRepository.listAllTenantsWithOwners();
 
     const tenants = rows.map((r) => ({
       id: r.id,
@@ -180,11 +141,8 @@ class SuperAdminController {
     const username =
       desiredUsername || `${email.split('@')[0].replace(/[^a-z0-9]/g, '')}_${Math.floor(100 + Math.random() * 900)}`;
 
-    const exists = await query<any>(
-      `SELECT id FROM users WHERE LOWER(email) = ? OR LOWER(username) = ? LIMIT 1`,
-      [email, username]
-    );
-    if (exists.length > 0) {
+    const exists = await billingRepository.userExistsByEmailOrUsername(email, username);
+    if (exists) {
       throw new ConflictError('Já existe usuário cadastrado com este e-mail ou nome de usuário.');
     }
 
@@ -193,65 +151,39 @@ class SuperAdminController {
     const instanceId = uuidv4();
     const hash = await bcrypt.hash(password, await bcrypt.genSalt(12));
 
-    await exec(
-      `INSERT INTO tenants (
-        id, owner_user_id, name, plan_id, subscription_status, trial_days, trial_ends_at, current_period_end,
-        auto_renew, billing_due_day, billing_notes, payment_gateway,
-        ai_system_prompt, ai_knowledge_base, ai_personality, ai_split_messages, ai_typing_simulation, global_settings_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ${subscriptionStatus === 'TRIAL' ? 'DATE_ADD(NOW(), INTERVAL ? DAY)' : 'NULL'}, ${
-        subscriptionStatus === 'ACTIVE' ? 'DATE_ADD(NOW(), INTERVAL ? DAY)' : 'NULL'
-      }, ?, ?, ?, ?, ?, ?, 'culto_e_natural', TRUE, TRUE, ?)`,
-      [
-        tenantId,
-        userId,
-        workspaceName,
-        planId,
-        subscriptionStatus,
-        days,
-        ...(subscriptionStatus === 'TRIAL' || subscriptionStatus === 'ACTIVE' ? [days] : []),
-        autoRenew,
-        billingDueDay,
-        billingNotes,
-        paymentGateway,
-        DEFAULT_AI_SYSTEM_PROMPT,
-        DEFAULT_AI_KNOWLEDGE_BASE,
-        JSON.stringify(DEFAULT_GLOBAL_SETTINGS),
-      ]
-    );
-
-    await exec(
-      `INSERT INTO users (
-        id, username, email, secondary_email, password_hash, name, phone, phone2, cpf, rg,
-        address_street, address_number, address_complement, address_neighborhood, address_city, address_state, address_zip, notes,
-        role, tenant_id, is_active
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'TENANT_OWNER', ?, TRUE)`,
-      [
-        userId,
-        username,
-        email,
-        secondaryEmail,
-        hash,
-        name,
-        phone || null,
-        phone2 || null,
-        cpf || null,
-        rg || null,
-        b.addressStreet ? String(b.addressStreet).trim() : null,
-        b.addressNumber ? String(b.addressNumber).trim() : null,
-        b.addressComplement ? String(b.addressComplement).trim() : null,
-        b.addressNeighborhood ? String(b.addressNeighborhood).trim() : null,
-        b.addressCity ? String(b.addressCity).trim() : null,
-        b.addressState ? String(b.addressState).trim().toUpperCase().slice(0, 10) : null,
-        b.addressZip ? String(b.addressZip).replace(/\D/g, '') : null,
-        b.notes ? String(b.notes).trim() : null,
-        tenantId,
-      ]
-    );
-
-    await exec(
-      `INSERT INTO whatsapp_instances (id, tenant_id, name, role, status) VALUES (?, ?, 'Chip Principal', 'PRIMARY', 'disconnected')`,
-      [instanceId, tenantId]
-    );
+    await billingRepository.createTenantWithOwnerTx({
+      tenantId,
+      userId,
+      instanceId,
+      workspaceName,
+      planId,
+      subscriptionStatus,
+      days,
+      autoRenew,
+      billingDueDay,
+      billingNotes,
+      paymentGateway,
+      defaultPrompt: DEFAULT_AI_SYSTEM_PROMPT,
+      defaultKb: DEFAULT_AI_KNOWLEDGE_BASE,
+      defaultGlobalSettingsJson: JSON.stringify(DEFAULT_GLOBAL_SETTINGS),
+      username,
+      email,
+      secondaryEmail,
+      passwordHash: hash,
+      ownerName: name,
+      phone: phone || null,
+      phone2: phone2 || null,
+      cpf: cpf || null,
+      rg: rg || null,
+      addressStreet: b.addressStreet ? String(b.addressStreet).trim() : null,
+      addressNumber: b.addressNumber ? String(b.addressNumber).trim() : null,
+      addressComplement: b.addressComplement ? String(b.addressComplement).trim() : null,
+      addressNeighborhood: b.addressNeighborhood ? String(b.addressNeighborhood).trim() : null,
+      addressCity: b.addressCity ? String(b.addressCity).trim() : null,
+      addressState: b.addressState ? String(b.addressState).trim().toUpperCase().slice(0, 10) : null,
+      addressZip: b.addressZip ? String(b.addressZip).replace(/\D/g, '') : null,
+      notes: b.notes ? String(b.notes).trim() : null,
+    });
 
     await logService.record({
       tenantId,
@@ -288,80 +220,42 @@ class SuperAdminController {
       safeStatus = statusUpper;
     }
 
-    await exec(
-      `UPDATE tenants
-       SET name = COALESCE(?, name),
-           plan_id = COALESCE(?, plan_id),
-           subscription_status = COALESCE(?, subscription_status),
-           trial_days = COALESCE(?, trial_days),
-           auto_renew = COALESCE(?, auto_renew),
-           billing_due_day = COALESCE(?, billing_due_day),
-           payment_gateway = COALESCE(?, payment_gateway),
-           billing_notes = COALESCE(?, billing_notes)
-       WHERE id = ?`,
-      [
-        b.name ?? null,
-        b.planId ?? null,
-        safeStatus,
-        b.trialDays ?? null,
-        b.autoRenew ?? null,
-        billingDueDay,
-        b.paymentGateway ?? null,
-        b.billingNotes !== undefined ? b.billingNotes : null,
-        tenantId,
-      ]
-    );
-
-    const tenantRows = await query<any>(`SELECT owner_user_id FROM tenants WHERE id = ? LIMIT 1`, [tenantId]);
-    const ownerUserId = tenantRows[0]?.owner_user_id;
-
-    if (ownerUserId) {
-      if (b.newPassword && String(b.newPassword).trim().length >= 6) {
-        const hash = await bcrypt.hash(String(b.newPassword).trim(), await bcrypt.genSalt(12));
-        await exec(`UPDATE users SET password_hash = ? WHERE id = ?`, [hash, ownerUserId]);
-      }
-      await exec(
-        `UPDATE users
-         SET name = COALESCE(?, name),
-             email = COALESCE(?, email),
-             secondary_email = COALESCE(?, secondary_email),
-             username = COALESCE(?, username),
-             phone = COALESCE(?, phone),
-             phone2 = COALESCE(?, phone2),
-             cpf = COALESCE(?, cpf),
-             rg = COALESCE(?, rg),
-             address_street = COALESCE(?, address_street),
-             address_number = COALESCE(?, address_number),
-             address_complement = COALESCE(?, address_complement),
-             address_neighborhood = COALESCE(?, address_neighborhood),
-             address_city = COALESCE(?, address_city),
-             address_state = COALESCE(?, address_state),
-             address_zip = COALESCE(?, address_zip),
-             notes = COALESCE(?, notes),
-             is_active = COALESCE(?, is_active)
-         WHERE id = ?`,
-        [
-          b.ownerName ?? null,
-          b.ownerEmail ? String(b.ownerEmail).trim().toLowerCase() : null,
-          b.ownerSecondaryEmail !== undefined ? b.ownerSecondaryEmail : null,
-          b.ownerUsername ? String(b.ownerUsername).trim().toLowerCase() : null,
-          b.ownerPhone !== undefined ? String(b.ownerPhone || '').replace(/\D/g, '') || null : null,
-          b.ownerPhone2 !== undefined ? String(b.ownerPhone2 || '').replace(/\D/g, '') || null : null,
-          b.ownerCpf !== undefined ? String(b.ownerCpf || '').replace(/\D/g, '') || null : null,
-          b.ownerRg !== undefined ? b.ownerRg : null,
-          b.ownerAddressStreet !== undefined ? b.ownerAddressStreet : null,
-          b.ownerAddressNumber !== undefined ? b.ownerAddressNumber : null,
-          b.ownerAddressComplement !== undefined ? b.ownerAddressComplement : null,
-          b.ownerAddressNeighborhood !== undefined ? b.ownerAddressNeighborhood : null,
-          b.ownerAddressCity !== undefined ? b.ownerAddressCity : null,
-          b.ownerAddressState !== undefined ? b.ownerAddressState : null,
-          b.ownerAddressZip !== undefined ? String(b.ownerAddressZip || '').replace(/\D/g, '') || null : null,
-          b.ownerNotes !== undefined ? b.ownerNotes : null,
-          b.ownerActive !== undefined ? Boolean(b.ownerActive) : null,
-          ownerUserId,
-        ]
-      );
+    let newPasswordHash: string | null = null;
+    if (b.newPassword && String(b.newPassword).trim().length >= 6) {
+      newPasswordHash = await bcrypt.hash(String(b.newPassword).trim(), await bcrypt.genSalt(12));
     }
+
+    await billingRepository.updateTenantAndOwnerTx({
+      tenantId,
+      name: b.name ?? null,
+      planId: b.planId ?? null,
+      subscriptionStatus: safeStatus,
+      trialDays: b.trialDays ?? null,
+      autoRenew: b.autoRenew !== undefined ? Boolean(b.autoRenew) : null,
+      billingDueDay,
+      paymentGateway: b.paymentGateway ?? null,
+      billingNotes: b.billingNotes,
+      newPasswordHash,
+      ownerUpdates: {
+        name: b.ownerName ?? null,
+        email: b.ownerEmail ? String(b.ownerEmail).trim().toLowerCase() : null,
+        secondaryEmail: b.ownerSecondaryEmail,
+        username: b.ownerUsername ? String(b.ownerUsername).trim().toLowerCase() : null,
+        phone: b.ownerPhone !== undefined ? String(b.ownerPhone || '').replace(/\D/g, '') || null : undefined,
+        phone2: b.ownerPhone2 !== undefined ? String(b.ownerPhone2 || '').replace(/\D/g, '') || null : undefined,
+        cpf: b.ownerCpf !== undefined ? String(b.ownerCpf || '').replace(/\D/g, '') || null : undefined,
+        rg: b.ownerRg,
+        addressStreet: b.ownerAddressStreet,
+        addressNumber: b.ownerAddressNumber,
+        addressComplement: b.ownerAddressComplement,
+        addressNeighborhood: b.ownerAddressNeighborhood,
+        addressCity: b.ownerAddressCity,
+        addressState: b.ownerAddressState,
+        addressZip: b.ownerAddressZip !== undefined ? String(b.ownerAddressZip || '').replace(/\D/g, '') || null : undefined,
+        notes: b.ownerNotes,
+        isActive: b.ownerActive !== undefined ? Boolean(b.ownerActive) : null,
+      },
+    });
 
     await logService.record({
       tenantId,
@@ -385,24 +279,7 @@ class SuperAdminController {
     const days = Math.floor(rawDays);
     const targetMode = body.mode === 'trial' ? 'TRIAL' : 'ACTIVE';
 
-    if (targetMode === 'TRIAL') {
-      await exec(
-        `UPDATE tenants
-         SET subscription_status = 'TRIAL',
-             trial_days = ?,
-             trial_ends_at = DATE_ADD(GREATEST(NOW(), COALESCE(trial_ends_at, NOW())), INTERVAL ? DAY)
-         WHERE id = ?`,
-        [days, days, tenantId]
-      );
-    } else {
-      await exec(
-        `UPDATE tenants
-         SET subscription_status = 'ACTIVE',
-             current_period_end = DATE_ADD(GREATEST(NOW(), COALESCE(current_period_end, NOW())), INTERVAL ? DAY)
-         WHERE id = ?`,
-        [days, tenantId]
-      );
-    }
+    await billingRepository.grantDaysTx(tenantId, days, targetMode);
 
     await logService.record({
       tenantId,
@@ -420,20 +297,19 @@ class SuperAdminController {
   public async updateUser(req: Request, res: Response): Promise<void> {
     const userId = String(req.params.id);
     const { isActive, newPassword, role, name, email, phone } = req.body || {};
+    let newPasswordHash: string | null = null;
     if (newPassword && String(newPassword).length >= 6) {
-      const hash = await bcrypt.hash(String(newPassword), await bcrypt.genSalt(12));
-      await exec(`UPDATE users SET password_hash = ? WHERE id = ?`, [hash, userId]);
+      newPasswordHash = await bcrypt.hash(String(newPassword), await bcrypt.genSalt(12));
     }
-    await exec(
-      `UPDATE users
-       SET is_active = COALESCE(?, is_active),
-           role = COALESCE(?, role),
-           name = COALESCE(?, name),
-           email = COALESCE(?, email),
-           phone = COALESCE(?, phone)
-       WHERE id = ?`,
-      [isActive ?? null, role ?? null, name ?? null, email ?? null, phone ?? null, userId]
-    );
+    await billingRepository.updateUserBySuperAdmin({
+      userId,
+      newPasswordHash,
+      isActive: isActive ?? null,
+      role: role ?? null,
+      name: name ?? null,
+      email: email ?? null,
+      phone: phone ?? null,
+    });
     res.json({ success: true });
   }
 
@@ -442,16 +318,12 @@ class SuperAdminController {
     if (tenantId === '00000000-0000-4000-8000-000000000002') {
       throw new ValidationError('Não é possível remover o workspace Master.');
     }
-    await exec(`DELETE FROM whatsapp_instances WHERE tenant_id = ?`, [tenantId]);
-    await exec(`DELETE FROM whatsapp_groups WHERE tenant_id = ?`, [tenantId]);
-    await exec(`DELETE FROM communities WHERE tenant_id = ?`, [tenantId]);
-    await exec(`DELETE FROM users WHERE tenant_id = ?`, [tenantId]);
-    await exec(`DELETE FROM tenants WHERE id = ?`, [tenantId]);
+    await billingRepository.deleteTenantCascadeTx(tenantId);
     res.json({ success: true });
   }
 
   public async listPlans(_req: Request, res: Response): Promise<void> {
-    const rows = await query<any>(`SELECT * FROM plans ORDER BY sort_order ASC, price_monthly ASC`);
+    const rows = await billingRepository.listAllPlans();
     res.json({ success: true, plans: rows.map(mapPlanRow) });
   }
 
@@ -461,88 +333,42 @@ class SuperAdminController {
     const slug = String(b.slug || b.name || id)
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-');
-    await exec(
-      `INSERT INTO plans (
-        id, name, slug, description, price_monthly, currency, default_trial_days,
-        max_chips, max_groups, max_communities, ai_monthly_limit, allow_global_ai_key,
-        features_json, is_active, sort_order
-      ) VALUES (?, ?, ?, ?, ?, 'BRL', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        id,
-        String(b.name || 'Novo Plano'),
-        slug,
-        String(b.description || ''),
-        Number(b.priceMonthly || 0),
-        Math.min(Math.max(Number(b.defaultTrialDays || 7), 1), 30),
-        Number(b.maxChips || 1),
-        Number(b.maxGroups || 10),
-        Number(b.maxCommunities || 2),
-        Number(b.aiMonthlyLimit || 500),
-        Boolean(b.allowGlobalAiKey ?? false),
-        JSON.stringify(Array.isArray(b.features) ? b.features : []),
-        Boolean(b.isActive ?? true),
-        Number(b.sortOrder || 10),
-      ]
-    );
+    await billingRepository.createPlan({
+      id,
+      name: String(b.name || 'Novo Plano'),
+      slug,
+      description: String(b.description || ''),
+      priceMonthly: Number(b.priceMonthly || 0),
+      defaultTrialDays: Math.min(Math.max(Number(b.defaultTrialDays || 7), 1), 30),
+      maxChips: Number(b.maxChips || 1),
+      maxGroups: Number(b.maxGroups || 10),
+      maxCommunities: Number(b.maxCommunities || 2),
+      aiMonthlyLimit: Number(b.aiMonthlyLimit || 500),
+      allowGlobalAiKey: Boolean(b.allowGlobalAiKey ?? false),
+      featuresJson: JSON.stringify(Array.isArray(b.features) ? b.features : []),
+      isActive: Boolean(b.isActive ?? true),
+      sortOrder: Number(b.sortOrder || 10),
+    });
     res.json({ success: true, id });
   }
 
   public async deletePlan(req: Request, res: Response): Promise<void> {
-    const used = await query<any>(`SELECT COUNT(*) AS cnt FROM tenants WHERE plan_id = ?`, [req.params.id]);
-    if (Number(used[0]?.cnt || 0) > 0) {
-      await exec(`UPDATE plans SET is_active = FALSE WHERE id = ?`, [req.params.id]);
+    const result = await billingRepository.archiveOrDeletePlan(req.params.id);
+    if (result.archived) {
       res.json({ success: true, archived: true, message: 'Plano possui clientes vinculados e foi apenas desativado.' });
       return;
     }
-    await exec(`DELETE FROM plans WHERE id = ?`, [req.params.id]);
     res.json({ success: true, archived: false });
   }
 
   public async updatePlan(req: Request, res: Response): Promise<void> {
-    const b = req.body || {};
-    await exec(
-      `UPDATE plans
-       SET name = COALESCE(?, name),
-           description = COALESCE(?, description),
-           price_monthly = COALESCE(?, price_monthly),
-           default_trial_days = COALESCE(?, default_trial_days),
-           max_chips = COALESCE(?, max_chips),
-           max_groups = COALESCE(?, max_groups),
-           max_communities = COALESCE(?, max_communities),
-           ai_monthly_limit = COALESCE(?, ai_monthly_limit),
-           allow_global_ai_key = COALESCE(?, allow_global_ai_key),
-           features_json = COALESCE(?, features_json),
-           is_active = COALESCE(?, is_active),
-           sort_order = COALESCE(?, sort_order)
-       WHERE id = ?`,
-      [
-        b.name ?? null,
-        b.description ?? null,
-        b.priceMonthly ?? null,
-        b.defaultTrialDays ?? null,
-        b.maxChips ?? null,
-        b.maxGroups ?? null,
-        b.maxCommunities ?? null,
-        b.aiMonthlyLimit ?? null,
-        b.allowGlobalAiKey ?? null,
-        b.features ? JSON.stringify(b.features) : null,
-        b.isActive ?? null,
-        b.sortOrder ?? null,
-        req.params.id,
-      ]
-    );
+    await billingRepository.updatePlan(req.params.id, req.body || {});
     res.json({ success: true });
   }
 
   public async listPayments(_req: Request, res: Response): Promise<void> {
-    const rows = await query<any>(`
-      SELECT p.*, t.name AS tenant_name, pl.name AS plan_name
-      FROM payments p
-      LEFT JOIN tenants t ON t.id = p.tenant_id
-      LEFT JOIN plans pl ON pl.id = p.plan_id
-      ORDER BY p.created_at DESC LIMIT 150
-    `);
-    res.json({ success: true, payments: rows });
+    const rows = await billingRepository.listAllPayments();
+    res.json({ success: true, payments: rows.map(toSuperAdminPaymentDto) });
   }
 }
 

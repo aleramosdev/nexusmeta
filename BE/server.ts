@@ -4,6 +4,8 @@ import cors from 'cors';
 import express, { type Request, type Response } from 'express';
 import { getDbHealthMetrics } from '../BD/connection.js';
 import { env } from './config/env.js';
+import { secretsManager } from './config/secretsManager.js';
+import { circuitBreakerRegistry } from './shared/resilience/httpResilience.js';
 import { oauthController } from './controllers/oauthController.js';
 import { requireAuth } from './middlewares/auth.middleware.js';
 import {
@@ -103,6 +105,8 @@ export function createApp() {
         ok: db.mainOk,
         status: db.mainOk ? 'UP' : 'DEGRADED',
         db,
+        circuits: circuitBreakerRegistry.snapshot(),
+        secrets: secretsManager.getStatusSummary(),
         tls: {
           httpsEnabled: env.httpsEnabled,
           forceHttps: env.forceHttps,

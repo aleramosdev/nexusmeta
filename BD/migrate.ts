@@ -8,10 +8,12 @@ import {
   UNIVERSAL_DB_NAME,
   ensureDatabaseExists,
   exec,
+  getDialect,
   query,
   universalExec,
   universalQuery,
 } from './connection.js';
+import { addDaysUtcSql, insertIgnorePrefix, upsertClauseSql } from './adapters/SqlDialectHelper.js';
 import { env } from '../BE/config/env.js';
 import {
   DEFAULT_AI_KNOWLEDGE_BASE,
@@ -22,12 +24,18 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+function sanitizeIdentifier(id: string): string {
+  return id.replace(/[^a-zA-Z0-9_]/g, '');
+}
+
 async function resetLegacySchemaIfNeeded(): Promise<void> {
+  const dialect = getDialect();
   try {
-    const tables: any[] = await query(
-      `SELECT table_name AS tbl FROM information_schema.tables WHERE table_schema = ?`,
-      [DB_NAME]
-    );
+    const tables: any[] =
+      dialect === 'sqlite'
+        ? await query(`SELECT name AS tbl FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
+        : await query(`SELECT table_name AS tbl FROM information_schema.tables WHERE table_schema = ?`, [DB_NAME]);
+
     const hasMeta = tables.some((t) => (t.tbl || t.TABLE_NAME) === 'app_v2_schema_meta');
     if (hasMeta) {
       const rows: any[] = await query(`SELECT version_key FROM app_v2_schema_meta WHERE version_key = 'v2_clean_reset'`);
@@ -36,14 +44,22 @@ async function resetLegacySchemaIfNeeded(): Promise<void> {
 
     if (tables.length > 0) {
       console.log('[DATABASE] Limpando tabelas legadas para construcao do novo schema v2...');
-      await exec('SET FOREIGN_KEY_CHECKS = 0');
+      if (dialect === 'sqlite') {
+        await exec('PRAGMA foreign_keys = OFF');
+      } else {
+        await exec('SET FOREIGN_KEY_CHECKS = 0');
+      }
       for (const row of tables) {
-        const name = row.tbl || row.TABLE_NAME;
+        const name = sanitizeIdentifier(String(row.tbl || row.TABLE_NAME || ''));
         if (name) {
-          await exec(`DROP TABLE IF EXISTS \`${name}\``);
+          await exec(dialect === 'sqlite' ? `DROP TABLE IF EXISTS "${name}"` : `DROP TABLE IF EXISTS \`${name}\``);
         }
       }
-      await exec('SET FOREIGN_KEY_CHECKS = 1');
+      if (dialect === 'sqlite') {
+        await exec('PRAGMA foreign_keys = ON');
+      } else {
+        await exec('SET FOREIGN_KEY_CHECKS = 1');
+      }
     }
   } catch (err: any) {
     console.warn('[DATABASE] Aviso ao verificar reset legado:', err?.message || err);
@@ -121,24 +137,29 @@ async function seedDefaultPlans(): Promise<void> {
   ).catch(() => []);
   const shouldForcePlanRefresh = v3Rows.length === 0;
 
+  const dialect = getDialect();
+  const ignoreKw = insertIgnorePrefix(dialect);
+
   for (const p of defaultPlans) {
     if (shouldForcePlanRefresh) {
+      const upsert = upsertClauseSql(dialect, ['id'], [
+        { column: 'name' },
+        { column: 'description' },
+        { column: 'price_monthly' },
+        { column: 'max_chips' },
+        { column: 'max_groups' },
+        { column: 'max_communities' },
+        { column: 'ai_monthly_limit' },
+        { column: 'allow_global_ai_key' },
+        { column: 'features_json' },
+      ]);
       await exec(
         `INSERT INTO plans (
           id, name, slug, description, price_monthly, currency, default_trial_days,
           max_chips, max_groups, max_communities, ai_monthly_limit, allow_global_ai_key,
           features_json, is_active, sort_order
-        ) VALUES (?, ?, ?, ?, ?, 'BRL', ?, ?, ?, ?, ?, ?, ?, TRUE, ?)
-        ON DUPLICATE KEY UPDATE
-          name = VALUES(name),
-          description = VALUES(description),
-          price_monthly = VALUES(price_monthly),
-          max_chips = VALUES(max_chips),
-          max_groups = VALUES(max_groups),
-          max_communities = VALUES(max_communities),
-          ai_monthly_limit = VALUES(ai_monthly_limit),
-          allow_global_ai_key = VALUES(allow_global_ai_key),
-          features_json = VALUES(features_json)`,
+        ) VALUES (?, ?, ?, ?, ?, 'BRL', ?, ?, ?, ?, ?, ?, ?, 1, ?)
+        ${upsert}`,
         [
           p.id,
           p.name,
@@ -157,11 +178,11 @@ async function seedDefaultPlans(): Promise<void> {
       );
     } else {
       await exec(
-        `INSERT IGNORE INTO plans (
+        `${ignoreKw} plans (
           id, name, slug, description, price_monthly, currency, default_trial_days,
           max_chips, max_groups, max_communities, ai_monthly_limit, allow_global_ai_key,
           features_json, is_active, sort_order
-        ) VALUES (?, ?, ?, ?, ?, 'BRL', ?, ?, ?, ?, ?, ?, ?, TRUE, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, 'BRL', ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
         [
           p.id,
           p.name,
@@ -182,11 +203,12 @@ async function seedDefaultPlans(): Promise<void> {
   }
 
   if (shouldForcePlanRefresh) {
-    await exec(`INSERT IGNORE INTO app_v2_schema_meta (version_key) VALUES ('v3_byo_software_plans')`);
+    await exec(`${ignoreKw} app_v2_schema_meta (version_key) VALUES ('v3_byo_software_plans')`);
   }
 }
 
 async function seedSuperAdmin(): Promise<void> {
+  const dialect = getDialect();
   const adminUserId = '00000000-0000-4000-8000-000000000001';
   const adminTenantId = '00000000-0000-4000-8000-000000000002';
 
@@ -195,20 +217,25 @@ async function seedSuperAdmin(): Promise<void> {
     [adminUserId]
   );
 
+  const tenantUpsert = upsertClauseSql(dialect, ['id'], [
+    { column: 'subscription_status', expr: `'ACTIVE'` },
+    { column: 'plan_id', expr: `'plan-master'` },
+  ]);
+  const tenYearsIso = addDaysUtcSql(3650);
+
   await exec(
     `INSERT INTO tenants (
       id, owner_user_id, name, plan_id, subscription_status, trial_days,
       trial_ends_at, current_period_end, auto_renew, payment_gateway,
       ai_system_prompt, ai_knowledge_base, ai_personality,
       ai_split_messages, ai_typing_simulation, global_settings_json
-    ) VALUES (?, ?, ?, 'plan-master', 'ACTIVE', 7, NULL, DATE_ADD(NOW(), INTERVAL 10 YEAR), FALSE, 'manual', ?, ?, 'culto_e_natural', TRUE, TRUE, ?)
-    ON DUPLICATE KEY UPDATE
-      subscription_status = 'ACTIVE',
-      plan_id = 'plan-master'`,
+    ) VALUES (?, ?, ?, 'plan-master', 'ACTIVE', 7, NULL, ?, 0, 'manual', ?, ?, 'culto_e_natural', 1, 1, ?)
+    ${tenantUpsert}`,
     [
       adminTenantId,
       adminUserId,
       'Administração Master',
+      tenYearsIso,
       DEFAULT_AI_SYSTEM_PROMPT,
       DEFAULT_AI_KNOWLEDGE_BASE,
       JSON.stringify(DEFAULT_GLOBAL_SETTINGS),
@@ -223,7 +250,7 @@ async function seedSuperAdmin(): Promise<void> {
     await exec(
       `INSERT INTO users (
         id, username, email, secondary_email, password_hash, name, phone, role, tenant_id, is_active
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'SUPER_ADMIN', ?, TRUE)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'SUPER_ADMIN', ?, 1)`,
       [
         adminUserId,
         env.adminInitialUsername,
@@ -252,29 +279,65 @@ async function seedSuperAdmin(): Promise<void> {
   );
 }
 
+function toSqliteColumnDef(def: string): string {
+  return def
+    .replace(/\bENUM\s*\([^)]+\)/gi, 'TEXT')
+    .replace(/\b(BIGINT\s+UNSIGNED|SMALLINT\s+UNSIGNED|BIGINT|INT)\b/gi, 'INTEGER')
+    .replace(/\bDECIMAL\s*\([^)]+\)/gi, 'REAL')
+    .replace(/\b(LONGTEXT|TEXT|VARCHAR\s*\([^)]+\))/gi, 'TEXT')
+    .replace(/\bBOOLEAN\s+NOT\s+NULL\s+DEFAULT\s+TRUE\b/gi, 'INTEGER NOT NULL DEFAULT 1')
+    .replace(/\bBOOLEAN\s+NOT\s+NULL\s+DEFAULT\s+FALSE\b/gi, 'INTEGER NOT NULL DEFAULT 0')
+    .replace(/\bBOOLEAN\b/gi, 'INTEGER');
+}
+
 async function ensureColumn(tableName: string, columnName: string, columnDef: string): Promise<void> {
+  const safeTable = sanitizeIdentifier(tableName);
+  const safeCol = sanitizeIdentifier(columnName);
+  const dialect = getDialect();
+
+  if (dialect === 'sqlite') {
+    const cols = await query<any>(`PRAGMA table_info("${safeTable}")`);
+    if (!cols.some((c) => String(c.name) === safeCol)) {
+      await exec(`ALTER TABLE "${safeTable}" ADD COLUMN "${safeCol}" ${toSqliteColumnDef(columnDef)}`).catch(() => {});
+    }
+    return;
+  }
+
   const existing = await query<any>(
     `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ? LIMIT 1`,
-    [tableName, columnName]
+    [safeTable, safeCol]
   );
   if (!existing.length) {
-    await exec(`ALTER TABLE \`${tableName}\` ADD COLUMN \`${columnName}\` ${columnDef}`);
+    await exec(`ALTER TABLE \`${safeTable}\` ADD COLUMN \`${safeCol}\` ${columnDef}`);
   }
 }
 
 async function ensureIndex(tableName: string, indexName: string, columnsSql: string): Promise<void> {
+  const safeTable = sanitizeIdentifier(tableName);
+  const safeIdx = sanitizeIdentifier(indexName);
+  const dialect = getDialect();
+
+  if (dialect === 'sqlite') {
+    await exec(`CREATE INDEX IF NOT EXISTS "${safeIdx}" ON "${safeTable}" (${columnsSql})`).catch(() => {});
+    return;
+  }
+
   const existing = await query<any>(
     `SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS
      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? LIMIT 1`,
-    [tableName, indexName]
+    [safeTable, safeIdx]
   );
   if (!existing.length) {
-    await exec(`CREATE INDEX \`${indexName}\` ON \`${tableName}\` (${columnsSql})`).catch(() => {});
+    await exec(`CREATE INDEX \`${safeIdx}\` ON \`${safeTable}\` (${columnsSql})`).catch(() => {});
   }
 }
 
 async function applyIncrementalColumns(): Promise<void> {
+  if (getDialect() === 'sqlite') {
+    // schema.sqlite.sql já nasce completo e idempotente; evita ALTER incompatível em sqlite
+    return;
+  }
   await ensureColumn('tenants', 'billing_due_day', 'INT NOT NULL DEFAULT 10');
   await ensureColumn('tenants', 'billing_notes', 'TEXT NULL');
   await ensureColumn('tenants', 'ai_name', "VARCHAR(60) NOT NULL DEFAULT 'Gege'");
@@ -490,12 +553,14 @@ async function migrateAutoApproveJoinDefault(): Promise<void> {
 }
 
 async function runUniversalMigrations(): Promise<void> {
-  const srcSchema = path.resolve(process.cwd(), 'BD/universalSchema.sql');
-  const distSchema = path.join(__dirname, 'universalSchema.sql');
+  const dialect = getDialect();
+  const fileName = dialect === 'sqlite' ? 'universalSchema.sqlite.sql' : 'universalSchema.sql';
+  const srcSchema = path.resolve(process.cwd(), `BD/${fileName}`);
+  const distSchema = path.join(__dirname, fileName);
   const schemaPath = fs.existsSync(srcSchema) ? srcSchema : distSchema;
 
   if (!fs.existsSync(schemaPath)) {
-    throw new Error('Arquivo universalSchema.sql nao encontrado.');
+    throw new Error(`Arquivo ${fileName} nao encontrado.`);
   }
 
   const rawSql = fs.readFileSync(schemaPath, 'utf-8');
@@ -511,26 +576,30 @@ async function runUniversalMigrations(): Promise<void> {
     await universalExec(stmt);
   }
 
-  await ensureUniversalColumn('universal_media_hashes', 'dhash_u64', 'BIGINT UNSIGNED NULL');
-  await ensureUniversalColumn('universal_media_hashes', 'dhash_prefix', 'SMALLINT UNSIGNED NULL');
-  await ensureUniversalIndex('universal_media_hashes', 'idx_umh_dhash_prefix', 'media_type, dhash_prefix');
-  await universalExec(
-    `ALTER TABLE universal_list_entries MODIFY COLUMN match_type ENUM('PHONE', 'DDI', 'DDD', 'DOMAIN', 'REGEX', 'KEYWORD') NOT NULL`
-  ).catch(() => {});
+  if (dialect === 'mysql') {
+    await ensureUniversalColumn('universal_media_hashes', 'dhash_u64', 'BIGINT UNSIGNED NULL');
+    await ensureUniversalColumn('universal_media_hashes', 'dhash_prefix', 'SMALLINT UNSIGNED NULL');
+    await ensureUniversalIndex('universal_media_hashes', 'idx_umh_dhash_prefix', 'media_type, dhash_prefix');
+    await universalExec(
+      `ALTER TABLE universal_list_entries MODIFY COLUMN match_type ENUM('PHONE', 'DDI', 'DDD', 'DOMAIN', 'REGEX', 'KEYWORD') NOT NULL`
+    ).catch(() => {});
+  }
 
-  console.log(`[DATABASE] Banco Universal separado pronto: ${UNIVERSAL_DB_NAME}`);
+  console.log(`[DATABASE] Banco Universal (${dialect}) pronto: ${dialect === 'sqlite' ? env.sqliteUniversalDbPath : UNIVERSAL_DB_NAME}`);
 }
 
 export async function runMigrations(): Promise<void> {
+  const dialect = getDialect();
   await ensureDatabaseExists();
   await resetLegacySchemaIfNeeded();
 
-  const srcSchema = path.resolve(process.cwd(), 'BD/schema.sql');
-  const distSchema = path.join(__dirname, 'schema.sql');
+  const fileName = dialect === 'sqlite' ? 'schema.sqlite.sql' : 'schema.sql';
+  const srcSchema = path.resolve(process.cwd(), `BD/${fileName}`);
+  const distSchema = path.join(__dirname, fileName);
   const schemaPath = fs.existsSync(srcSchema) ? srcSchema : distSchema;
 
   if (!fs.existsSync(schemaPath)) {
-    throw new Error('Arquivo schema.sql nao encontrado.');
+    throw new Error(`Arquivo ${fileName} nao encontrado.`);
   }
 
   const rawSql = fs.readFileSync(schemaPath, 'utf-8');
@@ -551,11 +620,11 @@ export async function runMigrations(): Promise<void> {
   await migrateNativeHistoryAndPhase6Cleanup();
 
   await exec(
-    `INSERT IGNORE INTO app_v2_schema_meta (version_key) VALUES ('v2_clean_reset')`
+    `${insertIgnorePrefix(dialect)} app_v2_schema_meta (version_key) VALUES ('v2_clean_reset')`
   );
 
   await runUniversalMigrations();
   await seedDefaultPlans();
   await seedSuperAdmin();
-  console.log('[DATABASE] Migracoes v3 + Banco Universal concluidas com sucesso.');
+  console.log(`[DATABASE] Migracoes v3 + Banco Universal (${dialect}) concluidas com sucesso.`);
 }

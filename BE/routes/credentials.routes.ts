@@ -1,5 +1,11 @@
 import { Router } from 'express';
-import { credentialsController, upsertCredentialBodySchema } from '../controllers/credentialsController.js';
+import { credentialsController } from '../controllers/credentialsController.js';
+import {
+  emptyQueryDto,
+  updateCredentialBodyDto,
+  upsertCredentialBodySchema,
+  uuidIdParamDto,
+} from '../dto/index.js';
 import { requireActiveSubscription, requireAuth, requireRole } from '../middlewares/auth.middleware.js';
 import { asyncHandler, validateRequest } from '../middlewares/http.middleware.js';
 import { blockImpersonationForSecrets, validateUuidParam } from '../middlewares/security.middleware.js';
@@ -7,7 +13,11 @@ import { blockImpersonationForSecrets, validateUuidParam } from '../middlewares/
 const router = Router();
 router.use(requireAuth);
 
-router.get('/', asyncHandler(credentialsController.list.bind(credentialsController)));
+router.get(
+  '/',
+  validateRequest({ query: emptyQueryDto }),
+  asyncHandler(credentialsController.list.bind(credentialsController))
+);
 router.post(
   '/',
   blockImpersonationForSecrets,
@@ -22,6 +32,7 @@ router.patch(
   validateUuidParam('id'),
   requireActiveSubscription,
   requireRole('SUPER_ADMIN', 'TENANT_OWNER'),
+  validateRequest({ params: uuidIdParamDto, body: updateCredentialBodyDto }),
   asyncHandler(credentialsController.update.bind(credentialsController))
 );
 router.delete(
@@ -29,6 +40,7 @@ router.delete(
   blockImpersonationForSecrets,
   validateUuidParam('id'),
   requireRole('SUPER_ADMIN', 'TENANT_OWNER'),
+  validateRequest({ params: uuidIdParamDto }),
   asyncHandler(credentialsController.remove.bind(credentialsController))
 );
 

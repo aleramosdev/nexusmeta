@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
-import { query } from '../../BD/connection.js';
 import { authRepository } from '../repositories/authRepository.js';
+import { tenantRepository } from '../repositories/tenantRepository.js';
 import { getRequestContext, logSecurityEvent } from '../services/audit/logger.js';
 import { jwtService } from '../services/security/jwtService.js';
 import { tenantService } from '../services/tenantService.js';
@@ -105,8 +105,8 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
         res.status(400).json({ success: false, error: 'Workspace alvo inválido.' });
         return;
       }
-      const tenantCheck = await query<any>(`SELECT id FROM tenants WHERE id = ? LIMIT 1`, [targetTenantId]);
-      if (!tenantCheck.length) {
+      const tenantFound = await tenantRepository.exists(targetTenantId);
+      if (!tenantFound) {
         res.status(404).json({ success: false, error: 'Workspace selecionado não encontrado.' });
         return;
       }

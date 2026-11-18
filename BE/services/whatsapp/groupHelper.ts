@@ -1,6 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
-import { exec, query } from '../../../BD/connection.js';
 import { createDefaultGroupConfig, DEFAULT_TEMPLATES } from '../../config/defaults.js';
+import { aiRepository } from '../../repositories/aiRepository.js';
+import { groupsRepository } from '../../repositories/groupsRepository.js';
 import type { GroupConfig } from '../../types/index.js';
 import { formatNowInTimezone } from '../../utils/timezone.js';
 import { cleanJidDigits, jidResolver } from './jidResolver.js';
@@ -61,6 +62,10 @@ export function mergeGroupConfig(raw: any): GroupConfig {
     extraProtections: {
       ...base.extraProtections,
       ...(raw.extraProtections || {}),
+      punishments: {
+        ...(base.extraProtections.punishments || {}),
+        ...(raw.extraProtections?.punishments || {}),
+      },
       authorizedPromoters: Array.isArray(raw.extraProtections?.authorizedPromoters)
         ? raw.extraProtections.authorizedPromoters.map(String)
         : base.extraProtections.authorizedPromoters,
@@ -103,6 +108,14 @@ export function mergeGroupConfig(raw: any): GroupConfig {
       customShopItems: Array.isArray(raw.economy?.customShopItems)
         ? raw.economy.customShopItems
         : base.economy.customShopItems,
+      mysteryBoxes: {
+        ...(base.economy.mysteryBoxes || {}),
+        ...(raw.economy?.mysteryBoxes || {}),
+      },
+      emojiGold: {
+        ...(base.economy.emojiGold || {}),
+        ...(raw.economy?.emojiGold || {}),
+      },
     },
     fun: {
       ...base.fun,
@@ -113,6 +126,22 @@ export function mergeGroupConfig(raw: any): GroupConfig {
       ...base.groupRental,
       ...(raw.groupRental || {}),
     },
+    customBotTexts: {
+      ...(base.customBotTexts || {}),
+      ...(raw.customBotTexts || {}),
+    },
+    cooldownsConfig: {
+      ...(base.cooldownsConfig || { globalSeconds: 0, byCategory: {}, byCommand: {} }),
+      ...(raw.cooldownsConfig || {}),
+      byCategory: {
+        ...(base.cooldownsConfig?.byCategory || {}),
+        ...(raw.cooldownsConfig?.byCategory || {}),
+      },
+      byCommand: {
+        ...(base.cooldownsConfig?.byCommand || {}),
+        ...(raw.cooldownsConfig?.byCommand || {}),
+      },
+    },
     disabledCommandKeys: Array.isArray(raw.disabledCommandKeys) ? raw.disabledCommandKeys : [],
     disabledModules: Array.isArray(raw.disabledModules) ? raw.disabledModules : [],
     commandOverrides:
@@ -121,15 +150,8 @@ export function mergeGroupConfig(raw: any): GroupConfig {
 }
 
 export async function getGroupRecord(tenantId: string, groupJid: string): Promise<GroupRecord | null> {
-  const rows = await query<any>(
-    `SELECT g.*, c.name AS community_name, c.admin_group_jid AS community_admin_group_jid
-     FROM whatsapp_groups g
-     LEFT JOIN communities c ON g.community_id = c.id
-     WHERE g.tenant_id = ? AND g.group_jid = ? LIMIT 1`,
-    [tenantId, groupJid]
-  );
-  if (!rows.length) return null;
-  const r = rows[0];
+  const r = await groupsRepository.findGroupWithCommunityByJid(tenantId, groupJid);
+  if (!r) return null;
   let parsedCfg: any = {};
   try {
     parsedCfg = JSON.parse(r.config_json || '{}');
@@ -307,19 +329,15 @@ export async function recordMemoryMessage(params: {
   text: string;
 }): Promise<void> {
   try {
-    await exec(
-      `INSERT INTO ai_chat_memory (id, tenant_id, group_jid, sender_jid, sender_name, role, message_text)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [
-        uuidv4(),
-        params.tenantId,
-        params.groupJid,
-        params.senderJid || null,
-        params.senderName || null,
-        params.role,
-        params.text.slice(0, 4000),
-      ]
-    );
+    await aiRepository.insertChatMemory({
+      id: uuidv4(),
+      tenantId: params.tenantId,
+      groupJid: params.groupJid,
+      senderJid: params.senderJid || null,
+      senderName: params.senderName || null,
+      role: params.role,
+      messageText: params.text.slice(0, 4000),
+    });
   } catch {}
 }
 
@@ -350,26 +368,16 @@ export async function persistGroupInviteLink(params: {
 }): Promise<void> {
   const hours = Math.max(0, Number(params.autoRotateHours || 0));
   const nextRotateAt = hours > 0 ? new Date(Date.now() + hours * 3600_000) : null;
-  const where = params.tenantId ? 'tenant_id = ? AND group_jid = ?' : 'group_jid = ?';
-  const args: any[] = [
-    params.inviteCode,
-    params.inviteUrl,
-    nextRotateAt,
-    params.reason ? params.reason.slice(0, 250) : null,
-  ];
-  if (params.tenantId) args.push(params.tenantId);
-  args.push(params.groupJid);
-
-  await exec(
-    `UPDATE whatsapp_groups
-     SET invite_code = COALESCE(?, invite_code),
-         invite_url = COALESCE(?, invite_url),
-         invite_rotated_at = NOW(),
-         invite_next_rotate_at = COALESCE(?, invite_next_rotate_at),
-         invite_last_reason = COALESCE(?, invite_last_reason)
-     WHERE ${where}`,
-    args
-  ).catch(() => {});
+  await groupsRepository
+    .updateGroupInviteRotationByJid({
+      tenantId: params.tenantId,
+      groupJid: params.groupJid,
+      inviteCode: params.inviteCode,
+      inviteUrl: params.inviteUrl,
+      nextRotateAt,
+      reason: params.reason ? params.reason.slice(0, 250) : null,
+    })
+    .catch(() => {});
 }
 
 export async function rotateGroupInviteLink(params: {

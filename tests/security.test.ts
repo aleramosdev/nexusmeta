@@ -13,16 +13,17 @@ import { buildCsvDocument, escapeCsvCell } from '../BE/services/audit/csvHelper.
 import { createApp } from '../BE/server.js';
 
 describe('CryptoService (AES-256-GCM + Hashing)', () => {
-  it('criptografa com prefixo enc:v1:, usa IVs unicos e descriptografa corretamente', () => {
+  it('criptografa com prefixo enc:v2: (HKDF), usa IVs unicos e descriptografa corretamente', () => {
     const secret = 'AIzaSyTestSecretKey_123456789';
     const enc1 = cryptoService.encrypt(secret);
     const enc2 = cryptoService.encrypt(secret);
 
-    expect(enc1).toMatch(/^enc:v1:/);
-    expect(enc2).toMatch(/^enc:v1:/);
+    expect(enc1).toMatch(/^enc:v2:/);
+    expect(enc2).toMatch(/^enc:v2:/);
     expect(enc1).not.toBe(enc2);
     expect(cryptoService.decrypt(enc1)).toBe(secret);
     expect(cryptoService.decrypt(enc2)).toBe(secret);
+    expect(cryptoService.rotateCiphertextToV2(enc1)).toBe(enc1);
   });
 
   it('nao descriptografa payload adulterado', () => {

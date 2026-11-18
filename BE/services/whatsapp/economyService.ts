@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
-import { exec, query } from '../../../BD/connection.js';
+import type { UnitOfWorkClient } from '../../../BD/ports/DatabaseAdapter.js';
+import { economyRepository } from '../../repositories/economyRepository.js';
 import type { GroupConfig } from '../../types/index.js';
 
 export const JOB_ROLES = [
@@ -42,31 +43,29 @@ class EconomyService {
     memberName?: string,
     maxEnergy = 100
   ): Promise<EconomyUserRow> {
-    const rows = await query<any>(
-      `SELECT * FROM group_economy_users WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? LIMIT 1`,
-      [tenantId, groupJid, memberJid]
-    );
-    if (rows.length) {
+    const existing = await economyRepository.findUser(tenantId, groupJid, memberJid);
+    if (existing) {
       return {
-        ...rows[0],
-        wallet: Number(rows[0].wallet || 0),
-        bank: Number(rows[0].bank || 0),
-        energy: Number(rows[0].energy ?? maxEnergy),
-        job_role_index: Number(rows[0].job_role_index || 0),
-        job_streak: Number(rows[0].job_streak || 0),
-        faucet_today: Number(rows[0].faucet_today || 0),
-        elo: Number(rows[0].elo || 1000),
-        wins: Number(rows[0].wins || 0),
-        losses: Number(rows[0].losses || 0),
+        ...existing,
+        wallet: Number(existing.wallet || 0),
+        bank: Number(existing.bank || 0),
+        energy: Number(existing.energy ?? maxEnergy),
+        job_role_index: Number(existing.job_role_index || 0),
+        job_streak: Number(existing.job_streak || 0),
+        faucet_today: Number(existing.faucet_today || 0),
+        elo: Number(existing.elo || 1000),
+        wins: Number(existing.wins || 0),
+        losses: Number(existing.losses || 0),
       };
     }
 
-    const id = uuidv4();
-    await exec(
-      `INSERT INTO group_economy_users (id, tenant_id, group_jid, member_jid, member_name, wallet, bank, energy)
-       VALUES (?, ?, ?, ?, ?, 0, 0, ?)`,
-      [id, tenantId, groupJid, memberJid, memberName || null, maxEnergy]
-    );
+    const id = await economyRepository.insertUser({
+      tenantId,
+      groupJid,
+      memberJid,
+      memberName: memberName || null,
+      maxEnergy,
+    });
     return {
       id,
       wallet: 0,
@@ -110,19 +109,20 @@ class EconomyService {
         actualDelta = remaining;
         capped = true;
       }
-      await exec(
-        `UPDATE group_economy_users SET faucet_today = ?, faucet_date = ? WHERE id = ?`,
-        [usedToday + actualDelta, today, user.id]
-      );
+      await economyRepository.setFaucet(user.id, usedToday + actualDelta, today);
     }
 
     const nextWallet = Math.max(0, user.wallet + actualDelta);
-    await exec(`UPDATE group_economy_users SET wallet = ? WHERE id = ?`, [nextWallet, user.id]);
-    await exec(
-      `INSERT INTO group_economy_ledger (id, tenant_id, group_jid, member_jid, tx_type, amount, description)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [uuidv4(), tenantId, groupJid, memberJid, txType, actualDelta, description]
-    );
+    await economyRepository.setWallet(user.id, nextWallet);
+    await economyRepository.insertLedgerEntry({
+      id: uuidv4(),
+      tenantId,
+      groupJid,
+      memberJid,
+      txType,
+      amount: actualDelta,
+      description,
+    });
     return { newWallet: nextWallet, capped };
   }
 
@@ -137,7 +137,7 @@ class EconomyService {
     const user = await this.getOrCreateUser(tenantId, groupJid, memberJid, undefined, cfg.maxEnergy);
     if (user.energy < cost) return { ok: false, energy: user.energy };
     const next = user.energy - cost;
-    await exec(`UPDATE group_economy_users SET energy = ? WHERE id = ?`, [next, user.id]);
+    await economyRepository.setEnergy(user.id, next);
     return { ok: true, energy: next };
   }
 
@@ -151,7 +151,7 @@ class EconomyService {
       }
     }
     const reward = Math.max(1, cfg.dailyReward || 100);
-    await exec(`UPDATE group_economy_users SET last_daily_at = NOW(), energy = ? WHERE id = ?`, [cfg.maxEnergy || 100, user.id]);
+    await economyRepository.markDailyClaimed(user.id, cfg.maxEnergy || 100);
     const res = await this.addWallet(tenantId, groupJid, memberJid, reward, 'daily', 'Recompensa diária', cfg);
     return `${cfg.currencyEmoji} *DIÁRIA RESGATADA!*\n+${reward} ${cfg.currencyName}\n⚡ Energia restaurada!\n💰 Carteira: *${res.newWallet}*`;
   }
@@ -175,11 +175,7 @@ class EconomyService {
     const bonusPct = Math.min(0.5, nextStreak * 0.05);
     const earned = Math.round(role.salario * (1 + bonusPct));
 
-    await exec(`UPDATE group_economy_users SET job_streak = ?, job_role_index = ?, last_work_at = NOW() WHERE id = ?`, [
-      nextStreak,
-      roleIdx,
-      user.id,
-    ]);
+    await economyRepository.updateWorkProgress(user.id, nextStreak, roleIdx);
     const res = await this.addWallet(tenantId, groupJid, memberJid, earned, 'work', `Trabalho (${role.nome})`, cfg);
     return `💼 *TRABALHO CONCLUÍDO!*\nCargo: ${role.emoji} *${role.nome}* (Streak: ${nextStreak})\nGanho: *+${earned} ${cfg.currencyEmoji}*\n💰 Carteira: *${res.newWallet}*`;
   }
@@ -189,7 +185,7 @@ class EconomyService {
     const user = await this.getOrCreateUser(tenantId, groupJid, memberJid, undefined, cfg.maxEnergy);
     const amount = amountRaw.toLowerCase() === 'tudo' ? user.wallet : parseInt(amountRaw, 10);
     if (!amount || amount <= 0 || amount > user.wallet) return `❌ Valor inválido. Sua carteira tem *${user.wallet}* ${cfg.currencyEmoji}.`;
-    await exec(`UPDATE group_economy_users SET wallet = wallet - ?, bank = bank + ? WHERE id = ?`, [amount, amount, user.id]);
+    await economyRepository.transferBetweenWalletAndBank(user.id, -amount, amount);
     return `🏦 Depositado *${amount} ${cfg.currencyEmoji}* no banco!\n💰 Carteira: ${user.wallet - amount} | 🏦 Banco: ${user.bank + amount}`;
   }
 
@@ -198,7 +194,7 @@ class EconomyService {
     const user = await this.getOrCreateUser(tenantId, groupJid, memberJid, undefined, cfg.maxEnergy);
     const amount = amountRaw.toLowerCase() === 'tudo' ? user.bank : parseInt(amountRaw, 10);
     if (!amount || amount <= 0 || amount > user.bank) return `❌ Valor inválido. Seu banco tem *${user.bank}* ${cfg.currencyEmoji}.`;
-    await exec(`UPDATE group_economy_users SET bank = bank - ?, wallet = wallet + ? WHERE id = ?`, [amount, amount, user.id]);
+    await economyRepository.transferBetweenWalletAndBank(user.id, amount, -amount);
     return `🏦 Sacado *${amount} ${cfg.currencyEmoji}* do banco!\n💰 Carteira: ${user.wallet + amount} | 🏦 Banco: ${user.bank - amount}`;
   }
 
@@ -232,7 +228,7 @@ class EconomyService {
       return '⏳ Aguarde 2h entre tentativas de roubo!';
     }
     const victim = await this.getOrCreateUser(tenantId, groupJid, victimJid, undefined, cfg.maxEnergy);
-    await exec(`UPDATE group_economy_users SET last_rob_at = NOW() WHERE id = ?`, [thief.id]);
+    await economyRepository.markLastRobAt(thief.id);
 
     if (victim.shield_until && new Date(victim.shield_until).getTime() > Date.now()) {
       const fine = Math.min(thief.wallet, 50);
@@ -268,8 +264,10 @@ class EconomyService {
       name: string;
       description: string;
       price: number;
-      effect: 'shield' | 'energy' | 'boost_xp' | 'custom_message';
+      effect: 'shield' | 'energy' | 'boost_xp' | 'rpg_item' | 'custom_message';
       durationHours: number;
+      itemName?: string;
+      category?: string;
       enabled: boolean;
       customReply: string;
     };
@@ -325,6 +323,8 @@ class EconomyService {
         price: Math.max(0, Number(raw.price || 0)),
         effect: raw.effect || 'custom_message',
         durationHours: Math.max(1, Number(raw.durationHours || 24)),
+        itemName: raw.itemName,
+        category: raw.category,
         enabled: raw.enabled !== false,
         customReply: raw.customReply || '',
       });
@@ -340,22 +340,32 @@ class EconomyService {
       await this.addWallet(tenantId, groupJid, memberJid, -selected.price, 'shop', `Compra ${selected.name}`, cfg);
       const durHours = Math.max(1, Number(selected.durationHours || 24));
       if (selected.effect === 'shield') {
-        await exec(
-          `UPDATE group_economy_users SET shield_until = DATE_ADD(NOW(), INTERVAL ? HOUR) WHERE id = ?`,
-          [durHours, user.id]
-        );
+        await economyRepository.activateShield(user.id, durHours);
         return selected.customReply || `[OK] *${selected.name}* ativado por ${durHours} horas!`;
       }
       if (selected.effect === 'energy') {
-        await exec(`UPDATE group_economy_users SET energy = ? WHERE id = ?`, [cfg.maxEnergy || 100, user.id]);
+        await economyRepository.setEnergy(user.id, cfg.maxEnergy || 100);
         return selected.customReply || `[OK] *${selected.name}* concluído — energia em ${cfg.maxEnergy || 100}!`;
       }
       if (selected.effect === 'boost_xp') {
-        await exec(
-          `UPDATE group_economy_users SET xp_boost_multiplier = 2.00, xp_boost_until = DATE_ADD(NOW(), INTERVAL ? HOUR) WHERE id = ?`,
-          [durHours, user.id]
-        );
+        await economyRepository.activateXpBoost(user.id, 2.0, durHours);
         return selected.customReply || `[OK] *${selected.name}* (2x XP) ativado por ${durHours}h!`;
+      }
+      if (selected.effect === 'rpg_item') {
+        const invName = selected.itemName || selected.name;
+        await economyRepository.addInventoryItem({
+          tenantId,
+          groupJid,
+          memberJid,
+          itemId: selected.code,
+          itemName: invName,
+          category: selected.category || 'shop',
+          quantity: 1,
+        });
+        return (
+          selected.customReply ||
+          `🎒 *${invName}* adicionado ao seu inventário! Use \`!mercado vender ${selected.code} 150\` se quiser revendê-lo.`
+        );
       }
       const tag = `@${memberJid.split('@')[0].split(':')[0]}`;
       return (selected.customReply || `[OK] ${tag} adquiriu *${selected.name}* na loja por *${selected.price}*!`)
@@ -374,12 +384,7 @@ class EconomyService {
   }
 
   public async getRichRanking(tenantId: string, groupJid: string, limit = 10): Promise<any[]> {
-    return query<any>(
-      `SELECT member_jid, member_name, wallet, bank, (wallet + bank) AS total
-       FROM group_economy_users WHERE tenant_id = ? AND group_jid = ?
-       ORDER BY total DESC LIMIT ?`,
-      [tenantId, groupJid, limit]
-    );
+    return economyRepository.listRichRanking(tenantId, groupJid, limit);
   }
 
   // === COFRE COMUNITÁRIO (!cofre) ===
@@ -389,14 +394,12 @@ class EconomyService {
     memberJid: string,
     action: string,
     amountRaw: string,
-    cfg: GroupConfig['economy']
+    cfg: GroupConfig['economy'],
+    isAdmin = false,
+    targetJid?: string | null
   ): Promise<string> {
     if (!cfg.modules.vault) return '❌ O Cofre do Grupo está desativado.';
-    await exec(
-      `INSERT IGNORE INTO group_economy_vault (id, tenant_id, group_jid, vault_balance, jackpot_balance, lottery_pot)
-       VALUES (?, ?, ?, 0, 100, 0)`,
-      [uuidv4(), tenantId, groupJid]
-    );
+    await economyRepository.ensureVault(tenantId, groupJid, 100);
     const act = action.toLowerCase().trim();
     if (act === 'doar' || act === 'depositar' || /^\d+$/.test(act)) {
       const val = parseInt(/^\d+$/.test(act) ? act : amountRaw, 10);
@@ -404,25 +407,93 @@ class EconomyService {
       if (!val || val <= 0 || val > user.wallet) {
         return `❌ Informe um valor válido até *${user.wallet} ${cfg.currencyEmoji}*. Ex: \`!cofre doar 100\``;
       }
-      await this.addWallet(tenantId, groupJid, memberJid, -val, 'vault_donate', 'Doação ao cofre do grupo', cfg);
-      await exec(
-        `UPDATE group_economy_vault SET vault_balance = vault_balance + ? WHERE tenant_id = ? AND group_jid = ?`,
-        [val, tenantId, groupJid]
-      );
+      await economyRepository.transaction(async (tx) => {
+        await economyRepository.setWallet(user.id, Math.max(0, Number(user.wallet || 0) - val), tx);
+        await economyRepository.insertLedgerEntry(
+          { tenantId, groupJid, memberJid, txType: 'vault_donate', amount: -val, description: 'Doação ao cofre do grupo' },
+          tx
+        );
+        await economyRepository.addVaultBalance(tenantId, groupJid, val, tx);
+      });
       return `🏛️ *COFRE DO GRUPO*\nVocê contribuiu com *${val} ${cfg.currencyEmoji}* para o cofre comunitário!`;
     }
 
-    const rows = await query<any>(
-      `SELECT vault_balance, jackpot_balance, lottery_pot FROM group_economy_vault WHERE tenant_id = ? AND group_jid = ? LIMIT 1`,
-      [tenantId, groupJid]
-    );
-    const v = rows[0] || { vault_balance: 0, jackpot_balance: 100, lottery_pot: 0 };
+    if (act === 'retirar' || act === 'sacar') {
+      if (!isAdmin) return '🔒 Apenas administradores podem retirar fundos do cofre comunitário.';
+      const val = parseInt(amountRaw, 10);
+      const v = await economyRepository.getVault(tenantId, groupJid);
+      const vaultBal = Number(v?.vault_balance || 0);
+      if (!val || val <= 0 || val > vaultBal) {
+        return `❌ Valor inválido. Saldo atual do cofre: *${vaultBal} ${cfg.currencyEmoji}*. Ex: \`!cofre retirar 100\``;
+      }
+      const adminUser = await this.getOrCreateUser(tenantId, groupJid, memberJid, undefined, cfg.maxEnergy);
+      await economyRepository.transaction(async (tx) => {
+        await economyRepository.addVaultBalance(tenantId, groupJid, -val, tx);
+        await economyRepository.setWallet(adminUser.id, Number(adminUser.wallet || 0) + val, tx);
+        await economyRepository.insertLedgerEntry(
+          { tenantId, groupJid, memberJid, txType: 'vault_withdraw', amount: val, description: 'Retirada administrativa do cofre' },
+          tx
+        );
+      });
+      return `🏛️ *COFRE DO GRUPO (ADMIN)*\nVocê retirou *${val} ${cfg.currencyEmoji}* do cofre comunitário! Saldo restante: *${vaultBal - val} ${cfg.currencyEmoji}*`;
+    }
+
+    if (act === 'distribuir' || act === 'repartir') {
+      if (!isAdmin) return '🔒 Apenas administradores podem distribuir fundos do cofre comunitário.';
+      const val = parseInt(amountRaw, 10);
+      const v = await economyRepository.getVault(tenantId, groupJid);
+      const vaultBal = Number(v?.vault_balance || 0);
+      if (!val || val <= 0 || val > vaultBal) {
+        return `❌ Valor inválido. Saldo atual do cofre: *${vaultBal} ${cfg.currencyEmoji}*. Ex: \`!cofre distribuir 300\``;
+      }
+      if (targetJid) {
+        const dest = await this.getOrCreateUser(tenantId, groupJid, targetJid, undefined, cfg.maxEnergy);
+        await economyRepository.transaction(async (tx) => {
+          await economyRepository.addVaultBalance(tenantId, groupJid, -val, tx);
+          await economyRepository.setWallet(dest.id, Number(dest.wallet || 0) + val, tx);
+          await economyRepository.insertLedgerEntry(
+            { tenantId, groupJid, memberJid: targetJid, txType: 'vault_distribute', amount: val, description: 'Premiação do cofre do grupo' },
+            tx
+          );
+        });
+        const tag = `@${targetJid.split('@')[0].split(':')[0]}`;
+        return `🏛️ *COFRE DISTRIBUÍDO!*\n${tag} recebeu *${val} ${cfg.currencyEmoji}* direto do cofre comunitário!`;
+      }
+      const peers = await economyRepository.listRecentOtherMembers(tenantId, groupJid, memberJid, 25);
+      const recipients = [memberJid, ...peers.map((p) => p.member_jid)];
+      const each = Math.floor(val / recipients.length);
+      if (each < 1) {
+        return `❌ O valor (*${val}*) precisa ser pelo menos igual ao número de membros ativos (${recipients.length}).`;
+      }
+      const totalDistributed = each * recipients.length;
+      await economyRepository.transaction(async (tx) => {
+        await economyRepository.addVaultBalance(tenantId, groupJid, -totalDistributed, tx);
+        for (const jid of recipients) {
+          const recUser = await economyRepository.findUser(tenantId, groupJid, jid, tx);
+          if (recUser) {
+            await economyRepository.setWallet(recUser.id, Number(recUser.wallet || 0) + each, tx);
+            await economyRepository.insertLedgerEntry(
+              { tenantId, groupJid, memberJid: jid, txType: 'vault_distribute', amount: each, description: 'Distribuição comunitária do cofre' },
+              tx
+            );
+          }
+        }
+      });
+      return `🏛️ *COFRE DISTRIBUÍDO PARA ${recipients.length} MEMBROS!*\nCada membro ativo recebeu *${each} ${cfg.currencyEmoji}* (total: *${totalDistributed} ${cfg.currencyEmoji}*).`;
+    }
+
+    const v = (await economyRepository.getVault(tenantId, groupJid)) || {
+      vault_balance: 0,
+      jackpot_balance: 100,
+      lottery_pot: 0,
+      lottery_tickets_json: '[]',
+    };
     return (
       `🏛️ *COFRE COMUNITÁRIO DO GRUPO*\n` +
       `• Saldo do Cofre: *${v.vault_balance} ${cfg.currencyEmoji}*\n` +
       `• Pote do Jackpot: *${v.jackpot_balance} ${cfg.currencyEmoji}*\n` +
       `• Pote da Loteria: *${v.lottery_pot} ${cfg.currencyEmoji}*\n\n` +
-      `Para contribuir: \`!cofre doar <valor>\``
+      `Comandos: \`!cofre doar <valor>\`${isAdmin ? ' | `!cofre retirar <valor>` | `!cofre distribuir <valor>`' : ''}`
     );
   }
 
@@ -436,19 +507,12 @@ class EconomyService {
     cfg: GroupConfig['economy']
   ): Promise<{ text: string; winnerJid?: string }> {
     if (!cfg.modules.lottery) return { text: '❌ A Loteria está desativada neste grupo.' };
-    await exec(
-      `INSERT IGNORE INTO group_economy_vault (id, tenant_id, group_jid, vault_balance, jackpot_balance, lottery_pot, lottery_tickets_json)
-       VALUES (?, ?, ?, 0, 100, 0, '[]')`,
-      [uuidv4(), tenantId, groupJid]
-    );
-    const rows = await query<any>(
-      `SELECT lottery_pot, lottery_tickets_json FROM group_economy_vault WHERE tenant_id = ? AND group_jid = ? LIMIT 1`,
-      [tenantId, groupJid]
-    );
-    const pot = Number(rows[0]?.lottery_pot || 0);
+    await economyRepository.ensureVault(tenantId, groupJid, 100);
+    const vaultRow = await economyRepository.getVault(tenantId, groupJid);
+    const pot = Number(vaultRow?.lottery_pot || 0);
     let tickets: string[] = [];
     try {
-      tickets = JSON.parse(rows[0]?.lottery_tickets_json || '[]');
+      tickets = JSON.parse(vaultRow?.lottery_tickets_json || '[]');
     } catch {}
 
     const ticketPrice = Math.max(20, cfg.minBet * 5);
@@ -462,10 +526,7 @@ class EconomyService {
       await this.addWallet(tenantId, groupJid, memberJid, -ticketPrice, 'lottery_buy', 'Bilhete de loteria', cfg);
       tickets.push(memberJid);
       const nextPot = pot + ticketPrice;
-      await exec(
-        `UPDATE group_economy_vault SET lottery_pot = ?, lottery_tickets_json = ? WHERE tenant_id = ? AND group_jid = ?`,
-        [nextPot, JSON.stringify(tickets), tenantId, groupJid]
-      );
+      await economyRepository.updateLottery(tenantId, groupJid, nextPot, JSON.stringify(tickets));
       return {
         text: `🎫 *BILHETE COMPRADO!*\nPote atual: *${nextPot} ${cfg.currencyEmoji}* (${tickets.length} bilhete(s)).`,
       };
@@ -476,10 +537,7 @@ class EconomyService {
       if (!tickets.length) return { text: '🎫 Nenhum bilhete vendido ainda para sortear.' };
       const winnerJid = tickets[Math.floor(Math.random() * tickets.length)];
       const prize = Math.max(ticketPrice, pot);
-      await exec(
-        `UPDATE group_economy_vault SET lottery_pot = 0, lottery_tickets_json = '[]' WHERE tenant_id = ? AND group_jid = ?`,
-        [tenantId, groupJid]
-      );
+      await economyRepository.resetLottery(tenantId, groupJid);
       await this.addWallet(tenantId, groupJid, winnerJid, prize, 'lottery_win', 'Prêmio da Loteria', cfg);
       const wTag = `@${winnerJid.split('@')[0].split(':')[0]}`;
       return {
@@ -512,9 +570,11 @@ class EconomyService {
     if (!amount || amount < 20 || amount > sender.wallet) {
       return { text: `🌧️ Uso: \`!chuva <valor>\` (mínimo 20, seu saldo: *${sender.wallet}*).`, mentions: [] };
     }
-    const others = await query<any>(
-      `SELECT member_jid FROM group_economy_users WHERE tenant_id = ? AND group_jid = ? AND member_jid != ? ORDER BY updated_at DESC LIMIT ?`,
-      [tenantId, groupJid, senderJid, Math.max(1, Math.min(10, maxRecipients || 5))]
+    const others = await economyRepository.listRecentOtherMembers(
+      tenantId,
+      groupJid,
+      senderJid,
+      Math.max(1, Math.min(10, maxRecipients || 5))
     );
     if (!others.length) {
       return { text: '🌧️ Ainda não há outros membros com carteira ativa no grupo para receber a chuva!', mentions: [] };
@@ -567,28 +627,24 @@ class EconomyService {
     cfg: GroupConfig['economy']
   ): Promise<string> {
     if (!cfg.modules.loans) return '❌ Empréstimos desativados neste grupo.';
-    const active = await query<any>(
-      `SELECT * FROM group_economy_loans WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? AND status = 'active' LIMIT 1`,
-      [tenantId, groupJid, memberJid]
-    );
+    const loan = await economyRepository.findActiveLoan(tenantId, groupJid, memberJid);
     const act = action.toLowerCase().trim();
 
     if (act === 'pagar' || act === 'quitar') {
-      if (!active.length) return '✅ Você não possui empréstimos pendentes.';
-      const loan = active[0];
+      if (!loan) return '✅ Você não possui empréstimos pendentes.';
       const user = await this.getOrCreateUser(tenantId, groupJid, memberJid, undefined, cfg.maxEnergy);
       const due = Number(loan.total_due || 0);
       if (user.wallet < due) {
         return `❌ Você precisa de *${due} ${cfg.currencyEmoji}* na carteira para quitar seu empréstimo.`;
       }
       await this.addWallet(tenantId, groupJid, memberJid, -due, 'loan_repay', 'Quitação de empréstimo', cfg);
-      await exec(`UPDATE group_economy_loans SET status = 'paid' WHERE id = ?`, [loan.id]);
+      await economyRepository.markLoanPaid(loan.id);
       return `✅ *EMPRÉSTIMO QUITADO!* Você pagou *${due} ${cfg.currencyEmoji}* e liberou seu crédito.`;
     }
 
     if (act === 'pedir' || /^\d+$/.test(act)) {
-      if (active.length) {
-        return `⚠️ Você já tem um empréstimo ativo de *${active[0].total_due} ${cfg.currencyEmoji}*. Use \`!emprestimo pagar\`.`;
+      if (loan) {
+        return `⚠️ Você já tem um empréstimo ativo de *${loan.total_due} ${cfg.currencyEmoji}*. Use \`!emprestimo pagar\`.`;
       }
       const val = parseInt(/^\d+$/.test(act) ? act : amountRaw, 10);
       if (!val || val < 50 || val > 2000) {
@@ -596,17 +652,20 @@ class EconomyService {
       }
       const interest = Math.round(val * ((cfg.loanInterestPct || 15) / 100));
       const totalDue = val + interest;
-      await exec(
-        `INSERT INTO group_economy_loans (id, tenant_id, group_jid, member_jid, principal, total_due, due_at, status)
-         VALUES (?, ?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 7 DAY), 'active')`,
-        [uuidv4(), tenantId, groupJid, memberJid, val, totalDue]
-      );
+      await economyRepository.createLoan({
+        tenantId,
+        groupJid,
+        memberJid,
+        principal: val,
+        totalDue,
+        dueDays: 7,
+      });
       await this.addWallet(tenantId, groupJid, memberJid, val, 'loan_take', 'Empréstimo bancário', cfg);
       return `🏦 *EMPRÉSTIMO APROVADO!*\nRecebido: *+${val} ${cfg.currencyEmoji}*\nTotal a pagar (${cfg.loanInterestPct || 15}% juros): *${totalDue} ${cfg.currencyEmoji}*\nPara quitar: \`!emprestimo pagar\``;
     }
 
-    if (active.length) {
-      return `🏦 *SEU EMPRÉSTIMO ATIVO*\nValor para quitação: *${active[0].total_due} ${cfg.currencyEmoji}*\nUse \`!emprestimo pagar\` para quitar.`;
+    if (loan) {
+      return `🏦 *SEU EMPRÉSTIMO ATIVO*\nValor para quitação: *${loan.total_due} ${cfg.currencyEmoji}*\nUse \`!emprestimo pagar\` para quitar.`;
     }
     return `🏦 *BANCO DE CRÉDITO*\nJuros atuais: *${cfg.loanInterestPct || 15}%*\nUse \`!emprestimo pedir <valor>\` ou \`!emprestimo pagar\`.`;
   }
@@ -621,17 +680,13 @@ class EconomyService {
     cfg: GroupConfig['economy']
   ): Promise<string> {
     if (!cfg.modules.investments) return '❌ Investimentos desativados neste grupo.';
-    const rows = await query<any>(
-      `SELECT * FROM group_economy_investments WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? LIMIT 1`,
-      [tenantId, groupJid, memberJid]
-    );
+    const inv = await economyRepository.findInvestment(tenantId, groupJid, memberJid);
     const act = action.toLowerCase().trim();
 
     if (act === 'resgatar' || act === 'sacar') {
-      if (!rows.length || Number(rows[0].amount) <= 0) {
+      if (!inv || Number(inv.amount) <= 0) {
         return '📈 Você não possui investimentos ativos para resgatar.';
       }
-      const inv = rows[0];
       const baseAmt = Number(inv.amount);
       const hoursElapsed = Math.max(0.2, (Date.now() - new Date(inv.invested_at).getTime()) / 3600_000);
       const ratePct =
@@ -639,7 +694,7 @@ class EconomyService {
         Math.random() * Math.max(0, (cfg.investYieldMaxPct || 5) - (cfg.investYieldMinPct || 2));
       const profit = hoursElapsed >= 1 ? Math.max(1, Math.round(baseAmt * (ratePct / 100))) : 0;
       const total = baseAmt + profit;
-      await exec(`DELETE FROM group_economy_investments WHERE id = ?`, [inv.id]);
+      await economyRepository.deleteInvestment(inv.id);
       await this.addWallet(tenantId, groupJid, memberJid, total, 'invest_withdraw', 'Resgate de investimento', cfg);
       return `📈 *INVESTIMENTO RESGATADO!*\nPrincipal: *${baseAmt}* | Rendimento: *+${profit} ${cfg.currencyEmoji}*\nTotal creditado: *${total} ${cfg.currencyEmoji}*`;
     }
@@ -649,22 +704,11 @@ class EconomyService {
       const user = await this.getOrCreateUser(tenantId, groupJid, memberJid, undefined, cfg.maxEnergy);
       if (val > user.wallet) return `❌ Saldo insuficiente na carteira (*${user.wallet}*).`;
       await this.addWallet(tenantId, groupJid, memberJid, -val, 'invest_in', 'Aplicação em investimento', cfg);
-      if (rows.length) {
-        await exec(
-          `UPDATE group_economy_investments SET amount = amount + ?, last_yield_at = NOW() WHERE id = ?`,
-          [val, rows[0].id]
-        );
-      } else {
-        await exec(
-          `INSERT INTO group_economy_investments (id, tenant_id, group_jid, member_jid, amount, invested_at, last_yield_at)
-           VALUES (?, ?, ?, ?, ?, NOW(), NOW())`,
-          [uuidv4(), tenantId, groupJid, memberJid, val]
-        );
-      }
+      await economyRepository.depositInvestment({ tenantId, groupJid, memberJid, amount: val });
       return `📈 *APLICAÇÃO REALIZADA!*\nVocê investiu *${val} ${cfg.currencyEmoji}* (rendimento estimado: ${cfg.investYieldMinPct}% a ${cfg.investYieldMaxPct}%).\nUse \`!investir resgatar\` para retirar.`;
     }
 
-    const currentAmt = Number(rows[0]?.amount || 0);
+    const currentAmt = Number(inv?.amount || 0);
     return `📈 *FUNDO DE INVESTIMENTOS*\nAplicado atualmente: *${currentAmt} ${cfg.currencyEmoji}*\nFaixa de rendimento: *${cfg.investYieldMinPct}% a ${cfg.investYieldMaxPct}%*\n\nUse \`!investir <valor>\` ou \`!investir resgatar\`.`;
   }
 
@@ -694,16 +738,16 @@ class EconomyService {
     const user = await this.getOrCreateUser(tenantId, groupJid, memberJid, undefined, cfg.maxEnergy);
     if (user.wallet < rec.cost) return `❌ Você precisa de *${rec.cost} ${cfg.currencyEmoji}* para forjar *${rec.name}*.`;
     await this.addWallet(tenantId, groupJid, memberJid, -rec.cost, 'craft', `Forjou ${rec.name}`, cfg);
-    await exec(
-      `INSERT INTO group_economy_inventory (id, tenant_id, group_jid, member_jid, item_id, item_name, category, quantity)
-       VALUES (?, ?, ?, ?, ?, ?, 'equip', 1)
-       ON DUPLICATE KEY UPDATE quantity = quantity + 1`,
-      [uuidv4(), tenantId, groupJid, memberJid, key, rec.name]
-    );
-    await exec(
-      `UPDATE group_rpg_profiles SET atk = atk + ? WHERE tenant_id = ? AND group_jid = ? AND member_jid = ?`,
-      [rec.atkBonus, tenantId, groupJid, memberJid]
-    ).catch(() => {});
+    await economyRepository.addInventoryItem({
+      tenantId,
+      groupJid,
+      memberJid,
+      itemId: key,
+      itemName: rec.name,
+      category: 'equip',
+      quantity: 1,
+    });
+    await economyRepository.addRpgAtkBonus(tenantId, groupJid, memberJid, rec.atkBonus).catch(() => {});
     return `⚒️ *ITEM FORJADO!*\nVocê criou *${rec.name}* (+${rec.atkBonus} Poder RPG)!`;
   }
 
@@ -720,43 +764,79 @@ class EconomyService {
     if (!cfg.modules.market) return '❌ Mercado desativado neste grupo.';
     const act = action.toLowerCase().trim();
 
+    if (act === 'inventario' || act === 'mochila' || act === 'itens') {
+      const inv = await economyRepository.listInventory(tenantId, groupJid, memberJid);
+      if (!inv.length) {
+        return '🎒 *SEU INVENTÁRIO* está vazio!\nConsiga itens em `!minerar`, `!pescar`, `!craft` ou `!comprar`.';
+      }
+      const rows = inv.map((it) => `• *${it.item_name}* (\`${it.item_id}\`) x${it.quantity}`);
+      return `🎒 *SEU INVENTÁRIO*\n${rows.join('\n')}\n\nPara vender: \`!mercado vender <item> <preco>\``;
+    }
+
     if (act === 'anunciar' || act === 'vender') {
       const itemName = (arg1 || '').trim();
       const price = parseInt(arg2 || '0', 10);
       if (!itemName || !price || price <= 0) {
-        return '🤝 Uso: `!mercado vender <nome_do_item> <preco>`';
+        return '🤝 Uso: `!mercado vender <item_do_inventario> <preco>`';
+      }
+      const invItem = await economyRepository.findInventoryItemByKeyOrName(
+        tenantId,
+        groupJid,
+        memberJid,
+        itemName
+      );
+      if (!invItem || Number(invItem.quantity || 0) < 1) {
+        return `❌ Você não possui *${itemName}* no seu inventário! Use \`!mercado inventario\`, \`!minerar\`, \`!craft\` ou \`!comprar\` para obter itens.`;
       }
       const id = uuidv4().slice(0, 6).toUpperCase();
-      await exec(
-        `INSERT INTO group_economy_market (id, tenant_id, group_jid, seller_jid, item_id, item_name, quantity, price, status)
-         VALUES (?, ?, ?, ?, ?, ?, 1, ?, 'active')`,
-        [id, tenantId, groupJid, memberJid, itemName.toLowerCase(), itemName, price]
-      );
-      return `🤝 *ITEM ANUNCIADO NO MERCADO!*\nCódigo: *#${id}* — *${itemName}* por *${price} ${cfg.currencyEmoji}*\nPara comprar: \`!mercado comprar ${id}\``;
+      await economyRepository.transaction(async (tx) => {
+        await economyRepository.decrementInventoryItem(invItem.id, Number(invItem.quantity), tx);
+        await economyRepository.createMarketListing(
+          {
+            id,
+            tenantId,
+            groupJid,
+            sellerJid: memberJid,
+            itemId: invItem.item_id,
+            itemName: invItem.item_name,
+            quantity: 1,
+            price,
+          },
+          tx
+        );
+      });
+      return `🤝 *ITEM ANUNCIADO NO MERCADO!*\nCódigo: *#${id}* — *${invItem.item_name}* por *${price} ${cfg.currencyEmoji}*\nPara comprar: \`!mercado comprar ${id}\``;
     }
 
     if (act === 'comprar') {
       const code = (arg1 || '').replace('#', '').trim().toUpperCase();
-      const rows = await query<any>(
-        `SELECT * FROM group_economy_market WHERE tenant_id = ? AND group_jid = ? AND id = ? AND status = 'active' LIMIT 1`,
-        [tenantId, groupJid, code]
-      );
-      if (!rows.length) return '❌ Anúncio não encontrado ou já vendido.';
-      const listing = rows[0];
+      const listing = await economyRepository.findActiveMarketListing(tenantId, groupJid, code);
+      if (!listing) return '❌ Anúncio não encontrado ou já vendido.';
       if (listing.seller_jid === memberJid) return '😅 Você é o vendedor deste anúncio.';
       const buyer = await this.getOrCreateUser(tenantId, groupJid, memberJid, undefined, cfg.maxEnergy);
       const price = Number(listing.price || 0);
       if (buyer.wallet < price) return `❌ Saldo insuficiente (*${buyer.wallet}/${price}*).`;
-      await exec(`UPDATE group_economy_market SET status = 'sold' WHERE id = ?`, [listing.id]);
+      await economyRepository.transaction(async (tx) => {
+        await economyRepository.markMarketListingSold(listing.id, tx);
+        await economyRepository.addInventoryItem(
+          {
+            tenantId,
+            groupJid,
+            memberJid,
+            itemId: listing.item_id || String(listing.item_name).toLowerCase(),
+            itemName: listing.item_name,
+            category: 'market',
+            quantity: Number(listing.quantity || 1),
+          },
+          tx
+        );
+      });
       await this.addWallet(tenantId, groupJid, memberJid, -price, 'market_buy', `Comprou ${listing.item_name}`, cfg);
       await this.addWallet(tenantId, groupJid, listing.seller_jid, price, 'market_sell', `Vendeu ${listing.item_name}`, cfg);
-      return `🤝 *COMPRA CONCLUÍDA!*\nVocê adquiriu *${listing.item_name}* por *${price} ${cfg.currencyEmoji}*!`;
+      return `🤝 *COMPRA CONCLUÍDA!*\nVocê adquiriu *${listing.item_name}* por *${price} ${cfg.currencyEmoji}* (enviado para seu \`!mercado inventario\`)!`;
     }
 
-    const active = await query<any>(
-      `SELECT id, item_name, price FROM group_economy_market WHERE tenant_id = ? AND group_jid = ? AND status = 'active' ORDER BY created_at DESC LIMIT 10`,
-      [tenantId, groupJid]
-    );
+    const active = await economyRepository.listActiveMarketListings(tenantId, groupJid, 10);
     if (!active.length) {
       return `🤝 *MERCADO DO GRUPO*\nNenhum item anunciado no momento.\nAnuncie com: \`!mercado vender <item> <preco>\``;
     }
@@ -798,14 +878,9 @@ class EconomyService {
     cfg: GroupConfig['economy']
   ): Promise<string> {
     if (!cfg.modules.robbery) return '❌ Módulo de roubo/vingança desativado.';
-    const rows = await query<any>(
-      `SELECT description FROM group_economy_ledger
-       WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? AND tx_type = 'robbed'
-       ORDER BY created_at DESC LIMIT 1`,
-      [tenantId, groupJid, memberJid]
-    );
-    if (!rows.length) return '⚡ Ninguém roubou você recentemente neste grupo!';
-    const match = String(rows[0].description || '').match(/(\d+@s\.whatsapp\.net|\d+@lid)/);
+    const desc = await economyRepository.getLatestRobberDescription(tenantId, groupJid, memberJid);
+    if (!desc) return '⚡ Ninguém roubou você recentemente neste grupo!';
+    const match = desc.match(/(\d+@s\.whatsapp\.net|\d+@lid)/);
     if (!match) return '⚡ Não foi possível localizar o autor do último roubo.';
     return this.robUser(tenantId, groupJid, memberJid, match[1], cfg);
   }
@@ -817,12 +892,7 @@ class EconomyService {
     memberJid: string,
     cfg: GroupConfig['economy']
   ): Promise<string> {
-    const today = new Date().toISOString().slice(0, 10);
-    const txs = await query<any>(
-      `SELECT tx_type FROM group_economy_ledger
-       WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? AND DATE(created_at) = ?`,
-      [tenantId, groupJid, memberJid, today]
-    );
+    const txs = await economyRepository.listTodayLedgerTypes(tenantId, groupJid, memberJid);
     const types = new Set(txs.map((t) => String(t.tx_type)));
     const m1 = types.has('daily');
     const m2 = types.has('work');

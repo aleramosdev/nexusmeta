@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { v4 as uuidv4 } from 'uuid';
-import { exec, query } from '../../../BD/connection.js';
+import { auditRepository } from '../../repositories/auditRepository.js';
+import { resilientFetch } from '../../shared/resilience/httpResilience.js';
 import { cryptoService } from '../security/cryptoService.js';
 import { isSafePublicHttpUrl } from '../security/urlSafety.js';
 import { realtimeHub } from './realtimeHub.js';
@@ -36,10 +37,7 @@ class WebhookDispatcher {
   public async dispatch(tenantId: string | null, event: string, payload: Record<string, any>): Promise<void> {
     if (!tenantId) return;
     try {
-      const hooks = await query<any>(
-        `SELECT * FROM webhooks WHERE tenant_id = ? AND is_active = TRUE`,
-        [tenantId]
-      );
+      const hooks = await auditRepository.listActiveWebhooks(tenantId);
       if (!hooks.length) return;
 
       await Promise.allSettled(
@@ -77,12 +75,21 @@ class WebhookDispatcher {
     const body = JSON.stringify(envelope);
 
     if (!this.isSafeUrl(hook.url)) {
-      await exec(
-        `INSERT INTO webhook_deliveries (
-          id, webhook_id, tenant_id, event_name, payload_json, status_code, response_body, duration_ms, attempt, success, error_message
-        ) VALUES (?, ?, ?, ?, ?, NULL, NULL, 0, 1, FALSE, ?)`,
-        [deliveryId, hook.id, tenantId, event, body, 'URL inválida']
-      ).catch(() => {});
+      await auditRepository
+        .insertWebhookDelivery({
+          id: deliveryId,
+          webhookId: hook.id,
+          tenantId,
+          eventName: event,
+          payloadJson: body,
+          statusCode: null,
+          responseBody: null,
+          durationMs: 0,
+          attempt: 1,
+          success: false,
+          errorMessage: 'URL inválida',
+        })
+        .catch(() => {});
       return { success: false, statusCode: null, durationMs: 0, deliveryId };
     }
 
@@ -120,12 +127,16 @@ class WebhookDispatcher {
       }
 
       try {
-        const res = await fetch(hook.url, {
-          method: 'POST',
-          headers,
-          body,
-          signal: AbortSignal.timeout(8000),
-        });
+        const res = await resilientFetch(
+          `webhook:${hook.id}`,
+          hook.url,
+          {
+            method: 'POST',
+            headers,
+            body,
+          },
+          { timeoutMs: 8000, retries: 0 }
+        );
         totalDuration += Date.now() - t0;
         finalStatus = res.status;
         finalResp = (await res.text().catch(() => '')).slice(0, 1000);
@@ -145,33 +156,23 @@ class WebhookDispatcher {
       }
     }
 
-    await exec(
-      `INSERT INTO webhook_deliveries (
-        id, webhook_id, tenant_id, event_name, payload_json, status_code, response_body, duration_ms, attempt, success, error_message
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        deliveryId,
-        hook.id,
+    await auditRepository
+      .insertWebhookDelivery({
+        id: deliveryId,
+        webhookId: hook.id,
         tenantId,
-        event,
-        body.slice(0, 16000),
-        finalStatus,
-        finalResp || null,
-        totalDuration,
-        usedAttempt,
-        succeeded,
-        finalErr,
-      ]
-    ).catch(() => {});
+        eventName: event,
+        payloadJson: body.slice(0, 16000),
+        statusCode: finalStatus,
+        responseBody: finalResp || null,
+        durationMs: totalDuration,
+        attempt: usedAttempt,
+        success: succeeded,
+        errorMessage: finalErr,
+      })
+      .catch(() => {});
 
-    await exec(
-      `UPDATE webhooks
-       SET last_status_code = ?,
-           last_delivery_at = NOW(),
-           failure_count = IF(?, 0, failure_count + 1)
-       WHERE id = ?`,
-      [finalStatus, succeeded, hook.id]
-    ).catch(() => {});
+    await auditRepository.updateWebhookDeliveryStats(hook.id, finalStatus, succeeded).catch(() => {});
 
     realtimeHub.emit(tenantId, 'webhook_delivery', {
       deliveryId,

@@ -11,13 +11,28 @@ import { groupScheduler } from '../BE/services/whatsapp/groupScheduler.js';
 import { sendQueue } from '../BE/services/whatsapp/sendQueue.js';
 import { sessionManager } from '../BE/services/whatsapp/sessionManager.js';
 
-vi.mock('../BD/connection.js', () => ({
-  query: vi.fn(async () => []),
-  exec: vi.fn(async () => ({ affectedRows: 1 })),
-  universalQuery: vi.fn(async () => []),
-  universalExec: vi.fn(async () => ({ affectedRows: 1 })),
-  getDbHealthMetrics: vi.fn(async () => ({ ok: true })),
-}));
+vi.mock('../BD/connection.js', () => {
+  const mockQuery = vi.fn(async () => []);
+  const mockExec = vi.fn(async () => ({ affectedRows: 1 }));
+  const mockUniQuery = vi.fn(async () => []);
+  const mockUniExec = vi.fn(async () => ({ affectedRows: 1 }));
+  return {
+    query: mockQuery,
+    exec: mockExec,
+    universalQuery: mockUniQuery,
+    universalExec: mockUniExec,
+    getDialect: vi.fn(() => 'mysql'),
+    withTransaction: vi.fn(async (fn: any) =>
+      await fn({
+        query: mockQuery,
+        exec: mockExec,
+        universalQuery: mockUniQuery,
+        universalExec: mockUniExec,
+      })
+    ),
+    getDbHealthMetrics: vi.fn(async () => ({ ok: true })),
+  };
+});
 
 vi.mock('../BE/services/security/jwtService.js', () => ({
   jwtService: {
@@ -448,15 +463,28 @@ describe('Melhoria #5: Telemetria Segmentada de IA & Sandbox de Persona no Playg
     expect(est.totalTokens).toBe(1200);
     expect(est.costUsd).toBeGreaterThan(0);
 
-    vi.mocked(query)
-      .mockResolvedValueOnce([
-        { feature: 'chat_grupo', calls: 12, tokens: 9600, cost_usd: 0.0024 },
-        { feature: 'config_advisor', calls: 3, tokens: 4500, cost_usd: 0.0012 },
-      ])
-      .mockResolvedValueOnce([
-        { model: 'gemini-2.5-flash', calls: 15, tokens: 14100, cost_usd: 0.0036 },
-      ])
-      .mockResolvedValueOnce([{ day_date: '2026-11-14', calls: 15, tokens: 14100 }]);
+    const dayIso = '2026-11-14T12:00:00.000Z';
+    const rawEvents = [
+      ...Array.from({ length: 12 }, () => ({
+        feature: 'chat_grupo',
+        model_used: 'gemini-2.5-flash',
+        estimated_tokens: 800,
+        estimated_cost_usd: 0.0002,
+        saved_by_cache: 0,
+        tokens_saved_estimate: 0,
+        created_at: dayIso,
+      })),
+      ...Array.from({ length: 3 }, () => ({
+        feature: 'config_advisor',
+        model_used: 'gemini-2.5-flash',
+        estimated_tokens: 1500,
+        estimated_cost_usd: 0.0004,
+        saved_by_cache: 0,
+        tokens_saved_estimate: 0,
+        created_at: dayIso,
+      })),
+    ];
+    vi.mocked(query).mockResolvedValueOnce(rawEvents);
 
     const app = createApp();
     const bdRes = await request(app)

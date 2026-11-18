@@ -36,6 +36,12 @@ const envSchema = z.object({
   DEBUG_SQL: z.string().optional(),
   SLOW_QUERY_MS: z.coerce.number().int().min(10).max(60000).default(250),
 
+  // Dual Database Engine (mysql | sqlite)
+  DB_CLIENT: z.enum(['mysql', 'sqlite']).default('mysql'),
+  SQLITE_DB_PATH: z.string().default('./data/nexuswa.sqlite'),
+  SQLITE_UNIVERSAL_DB_PATH: z.string().default('./data/nexuswa_universal.sqlite'),
+  SQLITE_MEMORY: z.string().optional(),
+
   JWT_SECRET: z.string().optional(),
   JWT_REFRESH_SECRET: z.string().optional(),
   JWT_EXPIRES_IN: z.string().default('15m'),
@@ -45,6 +51,10 @@ const envSchema = z.object({
 
   CORS_ORIGIN: z.string().default('*'),
   PUBLIC_APP_URL: z.string().optional(),
+
+  // Media binaries
+  FFMPEG_PATH: z.string().default('ffmpeg'),
+  YT_DLP_PATH: z.string().default('yt-dlp'),
 });
 
 const parsed = envSchema.parse(process.env);
@@ -57,12 +67,10 @@ const rawEncSecret = (
   DEFAULT_DEV_ENC_SECRET
 ).trim();
 
-// Derivação criptográfica separada para Refresh Token caso JWT_REFRESH_SECRET não seja explícito
 const derivedRefreshSecret =
   (parsed.JWT_REFRESH_SECRET || '').trim() ||
   crypto.createHmac('sha256', rawJwtSecret).update('nexuswa_refresh_domain_v2').digest('hex');
 
-// Segurança fail-fast opcional quando STRICT_PROD_SECRETS=true
 if (toBool(process.env.STRICT_PROD_SECRETS, false) && parsed.NODE_ENV === 'production') {
   if (rawJwtSecret === DEFAULT_DEV_JWT_SECRET || rawJwtSecret.length < 24) {
     throw new Error('[SECURITY FATAL] JWT_SECRET fraco ou padrão em produção com STRICT_PROD_SECRETS=true.');
@@ -91,6 +99,11 @@ export const env = {
   debugSql: toBool(parsed.DEBUG_SQL, parsed.NODE_ENV === 'development'),
   slowQueryMs: parsed.SLOW_QUERY_MS,
 
+  dbClient: parsed.DB_CLIENT,
+  sqliteDbPath: parsed.SQLITE_DB_PATH,
+  sqliteUniversalDbPath: parsed.SQLITE_UNIVERSAL_DB_PATH,
+  sqliteMemory: toBool(parsed.SQLITE_MEMORY, false),
+
   jwtSecret: rawJwtSecret,
   jwtRefreshSecret: derivedRefreshSecret,
   jwtExpiresIn: parsed.JWT_EXPIRES_IN,
@@ -111,6 +124,10 @@ export const env = {
   mysqlSsl: toBool(process.env.MYSQL_SSL, false),
   mysqlSslCa: (process.env.MYSQL_SSL_CA || '').trim(),
   mysqlSslRejectUnauthorized: toBool(process.env.MYSQL_SSL_REJECT_UNAUTHORIZED, true),
+
+  // Media binaries
+  ffmpegPath: parsed.FFMPEG_PATH,
+  ytDlpPath: parsed.YT_DLP_PATH,
 
   // OAuth 2.0 / OIDC Providers
   oauth: {

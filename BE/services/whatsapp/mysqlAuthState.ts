@@ -6,19 +6,16 @@ import {
   initAuthCreds,
   proto,
 } from '@whiskeysockets/baileys';
-import { exec, query } from '../../../BD/connection.js';
+import { whatsappIdentityRepository } from '../../repositories/whatsappIdentityRepository.js';
 
 export async function clearInstanceAuthState(instanceId: string): Promise<void> {
-  await exec(`DELETE FROM baileys_auth_state WHERE instance_id = ?`, [instanceId]);
+  await whatsappIdentityRepository.clearAuthState(instanceId);
 }
 
 export async function useMySQLAuthState(
   instanceId: string
 ): Promise<{ state: AuthenticationState; saveCreds: () => Promise<void> }> {
-  const rows = await query<{ data_key: string; data_value: string }>(
-    `SELECT data_key, data_value FROM baileys_auth_state WHERE instance_id = ?`,
-    [instanceId]
-  );
+  const rows = await whatsappIdentityRepository.loadAuthStateRows(instanceId);
 
   const cache = new Map<string, any>();
   for (const row of rows) {
@@ -30,20 +27,12 @@ export async function useMySQLAuthState(
   const writeData = async (key: string, data: any) => {
     cache.set(key, data);
     const serialized = JSON.stringify(data, BufferJSON.replacer);
-    await exec(
-      `INSERT INTO baileys_auth_state (instance_id, data_key, data_value)
-       VALUES (?, ?, ?)
-       ON DUPLICATE KEY UPDATE data_value = VALUES(data_value)`,
-      [instanceId, key, serialized]
-    );
+    await whatsappIdentityRepository.upsertAuthStateEntry(instanceId, key, serialized);
   };
 
   const removeData = async (key: string) => {
     cache.delete(key);
-    await exec(`DELETE FROM baileys_auth_state WHERE instance_id = ? AND data_key = ?`, [
-      instanceId,
-      key,
-    ]);
+    await whatsappIdentityRepository.deleteAuthStateEntry(instanceId, key);
   };
 
   let creds: AuthenticationCreds = cache.get('creds');

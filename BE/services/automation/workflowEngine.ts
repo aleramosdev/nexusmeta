@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
-import { exec, query } from '../../../BD/connection.js';
+import { automationRepository } from '../../repositories/automationRepository.js';
+import { resilientFetch } from '../../shared/resilience/httpResilience.js';
 import { fridayEngine } from '../ai/fridayEngine.js';
 import { logService } from '../audit/logService.js';
 import { realtimeHub } from '../audit/realtimeHub.js';
@@ -605,9 +606,7 @@ class WorkflowEngine {
   }
 
   private async tickScheduleTriggers(): Promise<void> {
-    const rows = await query<any>(
-      `SELECT * FROM automation_workflows WHERE is_active = TRUE AND trigger_type = 'trigger.schedule_interval'`
-    ).catch(() => []);
+    const rows = await automationRepository.listActiveScheduleWorkflows().catch(() => []);
     const now = Date.now();
     for (const wf of rows) {
       if (this.runningCronSet.has(wf.id)) continue;
@@ -629,10 +628,7 @@ class WorkflowEngine {
 
   public async triggerEvent(tenantId: string, triggerType: string, payload: Record<string, any>): Promise<void> {
     try {
-      const workflows = await query<any>(
-        `SELECT * FROM automation_workflows WHERE tenant_id = ? AND is_active = TRUE AND trigger_type = ?`,
-        [tenantId, triggerType]
-      );
+      const workflows = await automationRepository.listActiveWorkflowsByTrigger(tenantId, triggerType);
       if (!workflows.length) return;
       for (const wf of workflows) {
         this.executeWorkflow(wf, { triggerType, ...payload }).catch(() => {});
@@ -657,11 +653,15 @@ class WorkflowEngine {
       edges = JSON.parse(workflowRow.edges_json || '[]');
     } catch {}
 
-    await exec(
-      `INSERT INTO automation_executions (id, workflow_id, tenant_id, trigger_type, status, trigger_payload_json)
-       VALUES (?, ?, ?, ?, 'running', ?)`,
-      [executionId, workflowRow.id, tenantId, workflowRow.trigger_type, JSON.stringify(initialPayload).slice(0, 16000)]
-    ).catch(() => {});
+    await automationRepository
+      .insertWorkflowExecution({
+        id: executionId,
+        workflowId: workflowRow.id,
+        tenantId,
+        triggerType: workflowRow.trigger_type,
+        triggerPayloadJson: JSON.stringify(initialPayload).slice(0, 16000),
+      })
+      .catch(() => {});
 
     const ctx: Record<string, any> = {
       ...initialPayload,
@@ -836,12 +836,16 @@ class WorkflowEngine {
               if (options?.isDryRun) {
                 output = { method, url, dryRun: true };
               } else if (isSafePublicHttpUrl(url)) {
-                const res = await fetch(url, {
-                  method,
-                  headers: { 'Content-Type': 'application/json', 'User-Agent': 'NexusWA-n8n-Engine/3.0' },
-                  body: method !== 'GET' && method !== 'HEAD' ? bodyStr : undefined,
-                  signal: AbortSignal.timeout(8000),
-                });
+                const res = await resilientFetch(
+                  `workflow:${workflowRow.id}`,
+                  url,
+                  {
+                    method,
+                    headers: { 'Content-Type': 'application/json', 'User-Agent': 'NexusWA-n8n-Engine/3.0' },
+                    body: method !== 'GET' && method !== 'HEAD' ? bodyStr : undefined,
+                  },
+                  { timeoutMs: 8000, retries: method === 'GET' || method === 'HEAD' ? 1 : 0 }
+                );
                 const txt = (await res.text().catch(() => '')).slice(0, 600);
                 ctx.httpStatus = res.status;
                 ctx.httpResponse = txt;
@@ -904,17 +908,16 @@ class WorkflowEngine {
 
     const durationMs = Date.now() - t0;
 
-    await exec(
-      `UPDATE automation_executions
-       SET status = ?, node_logs_json = ?, error_message = ?, duration_ms = ?, finished_at = NOW()
-       WHERE id = ?`,
-      [finalStatus, JSON.stringify(nodeLogs).slice(0, 32000), finalError || null, durationMs, executionId]
-    ).catch(() => {});
-
-    await exec(
-      `UPDATE automation_workflows SET execution_count = execution_count + 1, last_executed_at = NOW() WHERE id = ?`,
-      [workflowRow.id]
-    ).catch(() => {});
+    await automationRepository
+      .completeWorkflowExecution({
+        executionId,
+        workflowId: workflowRow.id,
+        status: finalStatus,
+        nodeLogsJson: JSON.stringify(nodeLogs).slice(0, 32000),
+        errorMessage: finalError || null,
+        durationMs,
+      })
+      .catch(() => {});
 
     realtimeHub.emit(tenantId, 'workflow_executed', {
       executionId,

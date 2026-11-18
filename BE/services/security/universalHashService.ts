@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import sharp from 'sharp';
 import { v4 as uuidv4 } from 'uuid';
-import { universalExec, universalQuery } from '../../../BD/connection.js';
+import { toSqlUtcDate } from '../../../BD/adapters/SqlDialectHelper.js';
+import { runInUnitOfWork } from '../../repositories/baseRepository.js';
+import { securityHashRepository } from '../../repositories/securityHashRepository.js';
 import { logService } from '../audit/logService.js';
 import { realtimeHub } from '../audit/realtimeHub.js';
 
@@ -198,13 +200,7 @@ class UniversalHashService {
 
     const ramHit = this.getFromRamLru(lruKeys);
     if (ramHit) {
-      void universalExec(
-        `UPDATE universal_media_hashes
-         SET hit_count = hit_count + 1,
-             tokens_saved_estimate = tokens_saved_estimate + 650
-         WHERE id = ?`,
-        [ramHit.id]
-      ).catch(() => {});
+      void securityHashRepository.touchHashHit(ramHit.id).catch(() => {});
       return { found: true, cacheLayer: 'ram_lru', hammingDistance: 0, entry: ramHit };
     }
 
@@ -234,34 +230,16 @@ class UniversalHashService {
     let hammingDistance: number | undefined = 0;
 
     if (clauses.length) {
-      const exactRows = await universalQuery<any>(
-        `SELECT * FROM universal_media_hashes WHERE ${clauses.join(' OR ')} ORDER BY FIELD(verdict, 'BLOCKED', 'APPROVED', 'PENDING_REVIEW') LIMIT 1`,
-        values
-      ).catch(() => []);
-      if (exactRows.length) {
-        entry = exactRows[0];
-      }
+      entry = await securityHashRepository.findExactMediaHash(clauses, values).catch(() => null);
     }
 
     // Fallback perceptual por distancia de Hamming <= 5 (captura stickers/imagens reencodadas)
     if (!entry && params.dhashU64 && /^\d+$/.test(params.dhashU64)) {
-      const typeFilter = params.mediaType ? 'AND media_type = ?' : '';
-      const hammingParams: any[] = [params.dhashU64, params.dhashU64];
-      if (params.mediaType) hammingParams.push(params.mediaType);
-      const similarRows = await universalQuery<any>(
-        `SELECT *, BIT_COUNT(dhash_u64 ^ CAST(? AS UNSIGNED)) AS hamming_dist
-         FROM universal_media_hashes
-         WHERE dhash_u64 IS NOT NULL
-           AND BIT_COUNT(dhash_u64 ^ CAST(? AS UNSIGNED)) <= 5
-           ${typeFilter}
-         ORDER BY FIELD(verdict, 'BLOCKED', 'APPROVED', 'PENDING_REVIEW'), hamming_dist ASC
-         LIMIT 1`,
-        hammingParams
-      ).catch(() => []);
-      if (similarRows.length) {
-        entry = similarRows[0];
+      const similar = await securityHashRepository.findSimilarDhash(params.dhashU64, params.mediaType).catch(() => null);
+      if (similar) {
+        entry = similar;
         cacheLayer = 'db_dhash';
-        hammingDistance = Number(similarRows[0].hamming_dist ?? 0);
+        hammingDistance = Number(similar.hamming_dist ?? 0);
       }
     }
 
@@ -274,13 +252,7 @@ class UniversalHashService {
     if (entry.text_normalized_hash) storeKeys.push(`txt:${entry.text_normalized_hash}`);
     this.storeInRamLru(storeKeys, entry);
 
-    await universalExec(
-      `UPDATE universal_media_hashes
-       SET hit_count = hit_count + 1,
-           tokens_saved_estimate = tokens_saved_estimate + 650
-       WHERE id = ?`,
-      [entry.id]
-    ).catch(() => {});
+    await securityHashRepository.touchHashHit(entry.id).catch(() => {});
 
     return { found: true, cacheLayer, hammingDistance, entry };
   }
@@ -303,43 +275,25 @@ class UniversalHashService {
     tokensSavedEstimate?: number;
   }): Promise<string> {
     const id = uuidv4();
-    await universalExec(
-      `INSERT INTO universal_media_hashes (
-        id, sha256_hash, file_sha256_b64, perceptual_hash, dhash_u64, dhash_prefix, text_normalized_hash,
-        media_type, verdict, risk_category, confidence, ai_summary, sample_preview,
-        tokens_saved_estimate, source_tenant_id, reviewed_by, reviewed_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON DUPLICATE KEY UPDATE
-        file_sha256_b64 = COALESCE(VALUES(file_sha256_b64), file_sha256_b64),
-        perceptual_hash = COALESCE(VALUES(perceptual_hash), perceptual_hash),
-        dhash_u64 = COALESCE(VALUES(dhash_u64), dhash_u64),
-        dhash_prefix = COALESCE(VALUES(dhash_prefix), dhash_prefix),
-        verdict = VALUES(verdict),
-        risk_category = VALUES(risk_category),
-        confidence = GREATEST(confidence, VALUES(confidence)),
-        ai_summary = COALESCE(VALUES(ai_summary), ai_summary),
-        reviewed_by = COALESCE(VALUES(reviewed_by), reviewed_by),
-        reviewed_at = COALESCE(VALUES(reviewed_at), reviewed_at)`,
-      [
-        id,
-        params.sha256Hash,
-        params.fileSha256B64 || null,
-        params.perceptualHash || null,
-        params.dhashU64 || null,
-        typeof params.dhashPrefix === 'number' ? params.dhashPrefix : null,
-        params.textNormalizedHash || null,
-        params.mediaType,
-        params.verdict,
-        params.riskCategory || 'clean',
-        Math.min(100, Math.max(0, Number(params.confidence || 0))),
-        params.aiSummary ? params.aiSummary.slice(0, 1000) : null,
-        params.samplePreview ? params.samplePreview.slice(0, 600) : null,
-        Math.max(0, Math.round(Number(params.tokensSavedEstimate || 0))),
-        params.sourceTenantId || null,
-        params.reviewedBy || null,
-        params.reviewedBy ? new Date() : null,
-      ]
-    );
+    await securityHashRepository.upsertHashVerdict({
+      id,
+      sha256Hash: params.sha256Hash,
+      fileSha256B64: params.fileSha256B64 || null,
+      perceptualHash: params.perceptualHash || null,
+      dhashU64: params.dhashU64 || null,
+      dhashPrefix: typeof params.dhashPrefix === 'number' ? params.dhashPrefix : null,
+      textNormalizedHash: params.textNormalizedHash || null,
+      mediaType: params.mediaType,
+      verdict: params.verdict,
+      riskCategory: params.riskCategory || 'clean',
+      confidence: Math.min(100, Math.max(0, Number(params.confidence || 0))),
+      aiSummary: params.aiSummary ? params.aiSummary.slice(0, 1000) : null,
+      samplePreview: params.samplePreview ? params.samplePreview.slice(0, 600) : null,
+      tokensSavedEstimate: Math.max(0, Math.round(Number(params.tokensSavedEstimate || 0))),
+      sourceTenantId: params.sourceTenantId || null,
+      reviewedBy: params.reviewedBy || null,
+      reviewedAt: params.reviewedBy ? toSqlUtcDate() : null,
+    });
     const cachedKeys: string[] = [];
     if (params.sha256Hash) cachedKeys.push(`sha:${params.sha256Hash}`);
     if (params.fileSha256B64) cachedKeys.push(`b64:${params.fileSha256B64}`);
@@ -396,33 +350,26 @@ class UniversalHashService {
       sourceTenantId: params.tenantId,
     });
 
-    await universalExec(
-      `INSERT INTO universal_review_queue (
-        id, ticket_code, tenant_id, instance_id, group_jid, group_name, community_id,
-        sender_jid, sender_name, sender_phone, message_key_json, media_type,
-        sha256_hash, perceptual_hash, content_excerpt, media_preview_b64, bot_reason, ai_confidence, status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
-      [
-        id,
-        ticketCode,
-        params.tenantId,
-        params.instanceId,
-        params.groupJid,
-        params.groupName,
-        params.communityId,
-        params.senderJid,
-        params.senderName,
-        params.senderPhone,
-        params.messageKey ? JSON.stringify(params.messageKey) : null,
-        params.mediaType,
-        params.sha256Hash,
-        params.perceptualHash || null,
-        params.contentExcerpt ? params.contentExcerpt.slice(0, 1200) : null,
-        params.mediaPreviewB64 || null,
-        params.botReason,
-        params.aiConfidence,
-      ]
-    );
+    await securityHashRepository.insertReviewQueueTicket({
+      id,
+      ticketCode,
+      tenantId: params.tenantId,
+      instanceId: params.instanceId,
+      groupJid: params.groupJid,
+      groupName: params.groupName,
+      communityId: params.communityId,
+      senderJid: params.senderJid,
+      senderName: params.senderName,
+      senderPhone: params.senderPhone,
+      messageKeyJson: params.messageKey ? JSON.stringify(params.messageKey) : null,
+      mediaType: params.mediaType,
+      sha256Hash: params.sha256Hash,
+      perceptualHash: params.perceptualHash || null,
+      contentExcerpt: params.contentExcerpt ? params.contentExcerpt.slice(0, 1200) : null,
+      mediaPreviewB64: params.mediaPreviewB64 || null,
+      botReason: params.botReason,
+      aiConfidence: params.aiConfidence,
+    });
 
     realtimeHub.emit(params.tenantId, 'review_required', {
       id,
@@ -451,17 +398,7 @@ class UniversalHashService {
   }
 
   public async findTicketByCodeOrId(codeOrId: string, tenantId?: string): Promise<any | null> {
-    const clean = String(codeOrId || '').trim().toUpperCase();
-    const rows = tenantId
-      ? await universalQuery<any>(
-          `SELECT * FROM universal_review_queue WHERE (id = ? OR UPPER(ticket_code) = ?) AND tenant_id = ? LIMIT 1`,
-          [codeOrId, clean, tenantId]
-        )
-      : await universalQuery<any>(
-          `SELECT * FROM universal_review_queue WHERE id = ? OR UPPER(ticket_code) = ? LIMIT 1`,
-          [codeOrId, clean]
-        );
-    return rows.length ? rows[0] : null;
+    return await securityHashRepository.findTicketByCodeOrId(codeOrId, tenantId);
   }
 
   public async resolveReviewTicket(params: {
@@ -477,29 +414,23 @@ class UniversalHashService {
       throw new Error('Ticket de revisão não encontrado.');
     }
 
-    await universalExec(
-      `UPDATE universal_review_queue
-       SET status = ?, decided_by = ?, decided_via = ?, decision_notes = ?, decided_at = NOW()
-       WHERE id = ?`,
-      [params.decision, params.decidedBy, params.decidedVia, params.notes || null, ticket.id]
-    );
-
-    if (ticket.sha256_hash) {
-      const hashVerdict: HashVerdict =
-        params.decision === 'APPROVED' || params.decision === 'DISMISSED' ? 'APPROVED' : 'BLOCKED';
-      await universalExec(
-        `UPDATE universal_media_hashes
-         SET verdict = ?, confidence = 100, reviewed_by = ?, reviewed_at = NOW(),
-             risk_category = ?
-         WHERE sha256_hash = ?`,
-        [
+    const hashVerdict: HashVerdict =
+      params.decision === 'APPROVED' || params.decision === 'DISMISSED' ? 'APPROVED' : 'BLOCKED';
+    await runInUnitOfWork(async (tx) => {
+      await securityHashRepository.resolveReviewTicketAndHash(
+        {
+          ticketId: ticket.id,
+          decision: params.decision,
+          decidedBy: params.decidedBy,
+          decidedVia: params.decidedVia,
+          notes: params.notes || null,
+          sha256Hash: ticket.sha256_hash || null,
           hashVerdict,
-          params.decidedBy,
-          hashVerdict === 'BLOCKED' ? 'admin_blocked' : 'admin_approved',
-          ticket.sha256_hash,
-        ]
+          riskCategory: hashVerdict === 'BLOCKED' ? 'admin_blocked' : 'admin_approved',
+        },
+        tx
       );
-    }
+    });
 
     if (params.decision === 'BLOCKED_AND_KICKED' && ticket.sender_phone) {
       await this.addUniversalListEntry({
@@ -536,13 +467,7 @@ class UniversalHashService {
   }
 
   public async listUniversalLists(listType?: 'BLACKLIST' | 'WHITELIST'): Promise<any[]> {
-    if (listType) {
-      return universalQuery<any>(
-        `SELECT * FROM universal_list_entries WHERE list_type = ? ORDER BY created_at DESC LIMIT 500`,
-        [listType]
-      );
-    }
-    return universalQuery<any>(`SELECT * FROM universal_list_entries ORDER BY created_at DESC LIMIT 500`);
+    return await securityHashRepository.listUniversalLists(listType);
   }
 
   public async addUniversalListEntry(params: {
@@ -568,25 +493,16 @@ class UniversalHashService {
       throw new Error('Informe um DDD brasileiro válido de 2 dígitos (ex: 11, 21, 85).');
     }
     const id = uuidv4();
-    await universalExec(
-      `INSERT INTO universal_list_entries (
-        id, list_type, match_type, pattern_value, reason, severity, added_by_tenant_id, added_by_user, is_active
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, TRUE)
-      ON DUPLICATE KEY UPDATE
-        reason = COALESCE(VALUES(reason), reason),
-        severity = VALUES(severity),
-        is_active = TRUE`,
-      [
-        id,
-        params.listType,
-        params.matchType,
-        cleanPattern,
-        params.reason || null,
-        params.severity || 'medium',
-        params.addedByTenantId || null,
-        params.addedByUser || null,
-      ]
-    );
+    await securityHashRepository.upsertUniversalListEntry({
+      id,
+      listType: params.listType,
+      matchType: params.matchType,
+      patternValue: cleanPattern,
+      reason: params.reason || null,
+      severity: params.severity || 'medium',
+      addedByTenantId: params.addedByTenantId || null,
+      addedByUser: params.addedByUser || null,
+    });
     return id;
   }
 
@@ -600,11 +516,9 @@ class UniversalHashService {
   }> {
     const cleanDigits = String(digits || '').replace(/\D/g, '');
     if (!cleanDigits) return { blocked: false, whitelisted: false };
-    const entries = await universalQuery<any>(
-      `SELECT * FROM universal_list_entries
-       WHERE is_active = TRUE AND match_type IN ('PHONE', 'DDI', 'DDD')
-         AND (expires_at IS NULL OR expires_at > NOW())`
-    ).catch(() => []);
+    const entries = await securityHashRepository
+      .listActiveUniversalEntriesByTypes(['PHONE', 'DDI', 'DDD'])
+      .catch(() => []);
 
     const brDdd = this.extractBrazilianDdd(cleanDigits);
 
@@ -646,9 +560,7 @@ class UniversalHashService {
           ? Boolean(brDdd && brDdd === p.slice(0, 2))
           : cleanDigits.startsWith(p);
       if (matched) {
-        await universalExec(`UPDATE universal_list_entries SET hit_count = hit_count + 1 WHERE id = ?`, [row.id]).catch(
-          () => {}
-        );
+        await securityHashRepository.incrementListEntryHit(row.id).catch(() => {});
         return {
           blocked: true,
           whitelisted: false,
@@ -675,11 +587,9 @@ class UniversalHashService {
     const clean = (text || '').trim().toLowerCase();
     if (!clean) return { blocked: false, whitelisted: false };
 
-    const entries = await universalQuery<any>(
-      `SELECT * FROM universal_list_entries
-       WHERE is_active = TRUE AND match_type IN ('DOMAIN', 'KEYWORD', 'REGEX')
-         AND (expires_at IS NULL OR expires_at > NOW())`
-    ).catch(() => []);
+    const entries = await securityHashRepository
+      .listActiveUniversalEntriesByTypes(['DOMAIN', 'KEYWORD', 'REGEX'])
+      .catch(() => []);
 
     for (const row of entries) {
       if (row.list_type !== 'WHITELIST') continue;
@@ -702,9 +612,7 @@ class UniversalHashService {
         hit = clean.includes(p.toLowerCase());
       }
       if (hit) {
-        await universalExec(`UPDATE universal_list_entries SET hit_count = hit_count + 1 WHERE id = ?`, [row.id]).catch(
-          () => {}
-        );
+        await securityHashRepository.incrementListEntryHit(row.id).catch(() => {});
         return {
           blocked: true,
           whitelisted: false,
@@ -728,35 +636,7 @@ class UniversalHashService {
     universalDddCount: number;
     universalDdiCount: number;
   }> {
-    const [hashStats, reviewStats, listStats] = await Promise.all([
-      universalQuery<any>(
-        `SELECT COUNT(*) AS total,
-                SUM(verdict = 'APPROVED') AS approved,
-                SUM(verdict = 'BLOCKED') AS blocked,
-                COALESCE(SUM(hit_count), 0) AS hits,
-                COALESCE(SUM(tokens_saved_estimate), 0) AS tokens_saved
-         FROM universal_media_hashes`
-      ).catch(() => [{}]),
-      tenantId
-        ? universalQuery<any>(
-            `SELECT COUNT(*) AS pending FROM universal_review_queue WHERE tenant_id = ? AND status = 'PENDING'`,
-            [tenantId]
-          ).catch(() => [{}])
-        : universalQuery<any>(
-            `SELECT COUNT(*) AS pending FROM universal_review_queue WHERE status = 'PENDING'`
-          ).catch(() => [{}]),
-      universalQuery<any>(
-        `SELECT SUM(list_type = 'BLACKLIST' AND is_active = TRUE) AS bl,
-                SUM(list_type = 'WHITELIST' AND is_active = TRUE) AS wl,
-                SUM(list_type = 'BLACKLIST' AND match_type = 'DDD' AND is_active = TRUE) AS ddd_cnt,
-                SUM(list_type = 'BLACKLIST' AND match_type = 'DDI' AND is_active = TRUE) AS ddi_cnt
-         FROM universal_list_entries`
-      ).catch(() => [{}]),
-    ]);
-
-    const h = hashStats[0] || {};
-    const r = reviewStats[0] || {};
-    const l = listStats[0] || {};
+    const { hashStats: h, reviewStats: r, listStats: l } = await securityHashRepository.getStats(tenantId);
     return {
       totalHashes: Number(h.total || 0),
       approvedHashes: Number(h.approved || 0),

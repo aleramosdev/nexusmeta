@@ -1097,3 +1097,59 @@ CREATE TABLE IF NOT EXISTS post_scheduled_cleanups (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   INDEX idx_psc_due (status, delete_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- =====================================================================
+-- PILARES DE ENGENHARIA, INBOX DO PAINEL & HISTÓRICO DE ALUGUEL DE GRUPOS
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  idempotency_key VARCHAR(160) NOT NULL,
+  route_key VARCHAR(180) NOT NULL,
+  request_hash VARCHAR(128) NOT NULL,
+  status ENUM('in_progress', 'completed', 'failed') NOT NULL DEFAULT 'in_progress',
+  response_status INT NULL,
+  response_body_json LONGTEXT NULL,
+  expires_at DATETIME NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_idem_scope (tenant_id, route_key, idempotency_key),
+  INDEX idx_idem_exp (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS panel_inbox_messages (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  instance_id VARCHAR(64) NULL,
+  chat_jid VARCHAR(120) NOT NULL,
+  sender_jid VARCHAR(120) NOT NULL,
+  sender_name VARCHAR(180) NULL,
+  group_jid VARCHAR(120) NULL,
+  group_name VARCHAR(255) NULL,
+  direction ENUM('IN', 'OUT') NOT NULL DEFAULT 'IN',
+  is_dm BOOLEAN NOT NULL DEFAULT FALSE,
+  message_text LONGTEXT NOT NULL,
+  quoted_bot_text TEXT NULL,
+  wa_message_id VARCHAR(160) NULL,
+  read_by_panel BOOLEAN NOT NULL DEFAULT FALSE,
+  replied_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_inbox_tenant_time (tenant_id, created_at),
+  INDEX idx_inbox_unread (tenant_id, read_by_panel, direction)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS group_rental_history (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  group_name VARCHAR(255) NULL,
+  payment_id VARCHAR(120) NULL,
+  provider VARCHAR(40) NOT NULL DEFAULT 'mercadopago',
+  amount DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+  days_added INT NOT NULL DEFAULT 30,
+  previous_expires_at DATETIME NULL,
+  new_expires_at DATETIME NOT NULL,
+  renewed_by VARCHAR(120) NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_rental_hist_group (tenant_id, group_jid, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

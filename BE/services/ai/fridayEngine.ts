@@ -1,6 +1,7 @@
 import { aiRouterService, type AiToolDef } from './aiRouterService.js';
 import crypto from 'node:crypto';
-import { query } from '../../../BD/connection.js';
+import { aiRepository } from '../../repositories/aiRepository.js';
+import { tenantRepository } from '../../repositories/tenantRepository.js';
 import { tenantService } from '../tenantService.js';
 import { healthAlertService } from '../audit/healthAlertService.js';
 import { logService } from '../audit/logService.js';
@@ -265,12 +266,7 @@ class FridayEngine {
     }
 
     // Busca historico recente reduzido (12 mensagens) para economizar tokens mantendo contexto
-    const memRows = await query<any>(
-      `SELECT sender_jid, sender_name, role, message_text FROM ai_chat_memory
-       WHERE tenant_id = ? AND group_jid = ?
-       ORDER BY created_at DESC LIMIT 12`,
-      [tenantId, groupJid]
-    );
+    const memRows = await aiRepository.listRecentChatMemory(tenantId, groupJid, 12);
     const historyChrono = [...memRows].reverse();
 
     const effectiveGroupName = group?.name || 'Grupo';
@@ -297,10 +293,8 @@ class FridayEngine {
       coach_motivacional: 'Encorajador, positivo, energético e prático.',
     };
 
-    const gsRows = await query<any>(`SELECT global_settings_json FROM tenants WHERE id = ? LIMIT 1`, [tenantId]).catch(
-      () => []
-    );
-    const custom = parseAiCustomization(gsRows[0]?.global_settings_json);
+    const gsJson = await tenantRepository.getGlobalSettingsJson(tenantId).catch(() => null);
+    const custom = parseAiCustomization(gsJson);
 
     const speechStyleMap: Record<string, string> = {
       formal: 'Linguagem formal e polida.',

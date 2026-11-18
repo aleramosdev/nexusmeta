@@ -132,6 +132,7 @@ export function createDefaultGroupConfig(): GroupConfig {
       authorizedPromoters: [],
       stickerOnlyMode: false,
       extraPenalty: 'delete_warn',
+      punishments: {},
       muteMinutesOnPenalty: 15,
       audioSecurityMode: 'smart_free',
     },
@@ -150,6 +151,7 @@ export function createDefaultGroupConfig(): GroupConfig {
     greeting: {
       enabled: false,
       sendAudio: false,
+      voiceStyle: 'auto',
       cooldownMinutes: 30,
       morningMessage: 'Bom dia, {mencao}! Que seu dia seja excelente.',
       afternoonMessage: 'Boa tarde, {mencao}! Tudo bem por aí?',
@@ -282,6 +284,13 @@ export function createDefaultGroupConfig(): GroupConfig {
       graceDays: 2,
       autoRenewPix: true,
     },
+
+    customBotTexts: {},
+    cooldownsConfig: {
+      globalSeconds: 0,
+      byCategory: {},
+      byCommand: {},
+    },
   };
 }
 
@@ -295,6 +304,15 @@ export const DEFAULT_GLOBAL_SETTINGS: TenantGlobalSettings = {
   globalAdminGroupJid: null,
   globalBlockInternational: false,
   allowedDdis: ['55'],
+  antiPvMode: 'off',
+  antiPvFriendlyMessage: '',
+  ownerJids: [],
+  customBotTexts: {},
+  cooldownsConfig: {
+    globalSeconds: 0,
+    byCategory: {},
+    byCommand: {},
+  },
 };
 
 export const DEFAULT_AI_SYSTEM_PROMPT = `Você é o Gege, um moderador destemido, veterano culto, inteligente, empático e articulado em Português do Brasil participando de conversas reais em grupos de WhatsApp.

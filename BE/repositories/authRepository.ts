@@ -32,7 +32,7 @@ export class AuthRepository extends BaseRepository {
   }
 
   public async touchLastLogin(userId: string): Promise<void> {
-    await this.run(`UPDATE users SET last_login_at = NOW() WHERE id = ?`, [userId]).catch(() => {});
+    await this.run(`UPDATE users SET last_login_at = ? WHERE id = ?`, [this.nowUtc(), userId]).catch(() => {});
   }
 
   public async updateLoginOtp(userId: string, otpHash: string | null): Promise<void> {
@@ -40,8 +40,8 @@ export class AuthRepository extends BaseRepository {
       await this.run(`UPDATE users SET login_otp_hash = NULL, login_otp_expires_at = NULL WHERE id = ?`, [userId]);
     } else {
       await this.run(
-        `UPDATE users SET login_otp_hash = ?, login_otp_expires_at = DATE_ADD(NOW(), INTERVAL 10 MINUTE) WHERE id = ?`,
-        [otpHash, userId]
+        `UPDATE users SET login_otp_hash = ?, login_otp_expires_at = ? WHERE id = ?`,
+        [otpHash, this.addMinutesUtc(10), userId]
       );
     }
   }
@@ -99,8 +99,8 @@ export class AuthRepository extends BaseRepository {
   public async createPasswordResetToken(userId: string, tokenHash: string): Promise<void> {
     await this.run(
       `INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at)
-       VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL 30 MINUTE))`,
-      [uuidv4(), userId, tokenHash]
+       VALUES (?, ?, ?, ?)`,
+      [uuidv4(), userId, tokenHash, this.addMinutesUtc(30)]
     );
   }
 
@@ -113,7 +113,7 @@ export class AuthRepository extends BaseRepository {
   }
 
   public async markPasswordResetUsed(resetId: string): Promise<void> {
-    await this.run(`UPDATE password_reset_tokens SET used_at = NOW() WHERE id = ?`, [resetId]);
+    await this.run(`UPDATE password_reset_tokens SET used_at = CURRENT_TIMESTAMP WHERE id = ?`, [resetId]);
   }
 
   public async getSecuritySettings(userId: string, tenantId: string | null): Promise<{ user: any; tenant: any }> {
@@ -201,36 +201,38 @@ export class AuthRepository extends BaseRepository {
   }
 
   public async markRefreshTokenReplaced(id: string, replacedById: string): Promise<void> {
-    await this.run(`UPDATE jwt_refresh_tokens SET revoked_at = NOW(), replaced_by_id = ? WHERE id = ?`, [
+    await this.run(`UPDATE jwt_refresh_tokens SET revoked_at = CURRENT_TIMESTAMP, replaced_by_id = ? WHERE id = ?`, [
       replacedById,
       id,
     ]);
   }
 
   public async revokeRefreshTokenFamily(familyId: string): Promise<void> {
-    await this.run(`UPDATE jwt_refresh_tokens SET revoked_at = NOW() WHERE family_id = ? AND revoked_at IS NULL`, [
-      familyId,
-    ]);
+    await this.run(
+      `UPDATE jwt_refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE family_id = ? AND revoked_at IS NULL`,
+      [familyId]
+    );
   }
 
   public async revokeAllRefreshTokensForUser(userId: string): Promise<void> {
-    await this.run(`UPDATE jwt_refresh_tokens SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL`, [
-      userId,
-    ]);
+    await this.run(
+      `UPDATE jwt_refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = ? AND revoked_at IS NULL`,
+      [userId]
+    );
   }
 
   public async listActiveSessions(userId: string): Promise<any[]> {
     return await this.findAll<any>(
       `SELECT id, family_id, user_agent, ip_address, expires_at, created_at
        FROM jwt_refresh_tokens
-       WHERE user_id = ? AND revoked_at IS NULL AND expires_at > NOW()
+       WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?
        ORDER BY created_at DESC LIMIT 25`,
-      [userId]
+      [userId, this.nowUtc()]
     );
   }
 
   public async revokeSessionById(userId: string, sessionId: string): Promise<void> {
-    await this.run(`UPDATE jwt_refresh_tokens SET revoked_at = NOW() WHERE id = ? AND user_id = ?`, [
+    await this.run(`UPDATE jwt_refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?`, [
       sessionId,
       userId,
     ]);
@@ -238,17 +240,16 @@ export class AuthRepository extends BaseRepository {
 
   public async revokeAccessJti(jti: string, userId: string | null, reason: string, expiresAt: Date): Promise<void> {
     await this.run(
-      `INSERT INTO jwt_revoked_tokens (jti, user_id, reason, expires_at)
-       VALUES (?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE reason = VALUES(reason)`,
+      `${this.insertIgnore('jwt_revoked_tokens')} (jti, user_id, reason, expires_at)
+       VALUES (?, ?, ?, ?)`,
       [jti, userId, reason.slice(0, 120), expiresAt]
     ).catch(() => {});
   }
 
   public async isAccessJtiRevoked(jti: string): Promise<boolean> {
     const row = await this.findOne<any>(
-      `SELECT jti FROM jwt_revoked_tokens WHERE jti = ? AND expires_at > NOW() LIMIT 1`,
-      [jti]
+      `SELECT jti FROM jwt_revoked_tokens WHERE jti = ? AND expires_at > ? LIMIT 1`,
+      [jti, this.nowUtc()]
     ).catch(() => null);
     return Boolean(row);
   }

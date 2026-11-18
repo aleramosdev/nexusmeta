@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
-import { exec, query } from '../../../BD/connection.js';
+import { socialGamesRepository } from '../../repositories/socialGamesRepository.js';
 import type { GroupRecord } from './groupHelper.js';
 import { sendQueue } from './sendQueue.js';
 
@@ -52,25 +52,22 @@ class LevelingService {
       this.xpCooldownMap.set(key, now);
     }
 
-    const rows = await query<any>(
-      `SELECT id, xp, level, total_messages, daily_messages, weekly_messages
-       FROM group_user_levels
-       WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? LIMIT 1`,
-      [tenantId, group.groupJid, senderJid]
-    );
+    const row = await socialGamesRepository.findUserLevel(tenantId, group.groupJid, senderJid);
 
     const baseXp = giveXp ? Math.max(1, lvlCfg.xpPerMessage || 10) : 0;
 
-    if (!rows.length) {
-      await exec(
-        `INSERT INTO group_user_levels (id, tenant_id, group_jid, member_jid, member_name, xp, level, total_messages, daily_messages, weekly_messages, last_xp_at)
-         VALUES (?, ?, ?, ?, ?, ?, 1, 1, 1, 1, NOW())`,
-        [uuidv4(), tenantId, group.groupJid, senderJid, senderName, baseXp]
-      );
+    if (!row) {
+      await socialGamesRepository.insertUserLevel({
+        id: uuidv4(),
+        tenantId,
+        groupJid: group.groupJid,
+        memberJid: senderJid,
+        memberName: senderName,
+        xp: baseXp,
+      });
       return;
     }
 
-    const row = rows[0];
     let xp = Number(row.xp || 0) + baseXp;
     let level = Number(row.level || 1);
     let leveledUp = false;
@@ -81,27 +78,26 @@ class LevelingService {
       leveledUp = true;
     }
 
-    await exec(
-      `UPDATE group_user_levels
-       SET xp = ?, level = ?, member_name = COALESCE(?, member_name),
-           total_messages = total_messages + 1,
-           daily_messages = daily_messages + 1,
-           weekly_messages = weekly_messages + 1,
-           last_xp_at = IF(? > 0, NOW(), last_xp_at)
-       WHERE id = ?`,
-      [xp, level, senderName, baseXp, row.id]
-    );
+    await socialGamesRepository.updateUserLevelProgress({
+      id: row.id,
+      xp,
+      level,
+      memberName: senderName,
+      gaveXp: baseXp > 0,
+    });
 
     if (leveledUp) {
       // Premio em Gold se economia estiver ativa
       if (group.config.economy?.enabled && (lvlCfg.goldRewardPerLevel || 0) > 0) {
         const reward = lvlCfg.goldRewardPerLevel * level;
-        await exec(
-          `INSERT INTO group_economy_users (id, tenant_id, group_jid, member_jid, member_name, wallet)
-           VALUES (?, ?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE wallet = wallet + VALUES(wallet), member_name = COALESCE(VALUES(member_name), member_name)`,
-          [uuidv4(), tenantId, group.groupJid, senderJid, senderName, reward]
-        );
+        await socialGamesRepository.addLevelUpGoldReward({
+          id: uuidv4(),
+          tenantId,
+          groupJid: group.groupJid,
+          memberJid: senderJid,
+          memberName: senderName,
+          reward,
+        });
       }
 
       if (lvlCfg.announceLevelUp) {
@@ -127,12 +123,8 @@ class LevelingService {
     weeklyMessages: number;
     rank: { name: string; emoji: string };
   }> {
-    const rows = await query<any>(
-      `SELECT xp, level, total_messages, daily_messages, weekly_messages
-       FROM group_user_levels WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? LIMIT 1`,
-      [tenantId, groupJid, memberJid]
-    );
-    if (!rows.length) {
+    const r = await socialGamesRepository.findUserLevel(tenantId, groupJid, memberJid);
+    if (!r) {
       return {
         level: 1,
         xp: 0,
@@ -143,7 +135,6 @@ class LevelingService {
         rank: getRankForLevel(1),
       };
     }
-    const r = rows[0];
     const level = Number(r.level || 1);
     return {
       level,
@@ -162,19 +153,7 @@ class LevelingService {
     mode: 'total' | 'daily' | 'weekly' = 'total',
     limit = 10
   ): Promise<Array<{ memberJid: string; memberName: string; level: number; xp: number; messages: number }>> {
-    const orderCol =
-      mode === 'daily' ? 'daily_messages' : mode === 'weekly' ? 'weekly_messages' : 'level DESC, xp';
-    const msgCol =
-      mode === 'daily' ? 'daily_messages' : mode === 'weekly' ? 'weekly_messages' : 'total_messages';
-
-    const rows = await query<any>(
-      `SELECT member_jid, member_name, level, xp, ${msgCol} AS messages
-       FROM group_user_levels
-       WHERE tenant_id = ? AND group_jid = ?
-       ORDER BY ${orderCol} DESC
-       LIMIT ?`,
-      [tenantId, groupJid, limit]
-    );
+    const rows = await socialGamesRepository.getLevelRanking(tenantId, groupJid, mode, limit);
     return rows.map((r: any) => ({
       memberJid: r.member_jid,
       memberName: r.member_name || r.member_jid.split('@')[0],

@@ -430,10 +430,10 @@ export function WebhooksTab({
         <div>
           <h1 className="text-xl font-bold text-[var(--foreground)] flex items-center gap-2.5">
             <AnimatedIconsax name="link" size={22} variant="Bulk" className="text-[var(--accent)]" />
-            <span>Hub Completo de Webhooks & API Gateway</span>
+            <span>09 · Hub Completo de Webhooks & API Gateway</span>
           </h1>
           <p className="text-xs text-[var(--muted)] mt-1">
-            Conecte seu CRM, loja, planilhas ou n8n externo com templates prontos, assinatura HMAC-SHA256, replay e API REST.
+            09.1 · Conecte seu CRM, loja, planilhas ou n8n externo com templates prontos, assinatura HMAC-SHA256, replay e API REST.
           </p>
         </div>
 
@@ -443,21 +443,21 @@ export function WebhooksTab({
             variant={subTab === 'templates' ? 'primary' : 'secondary'}
             onPress={() => setSubTab('templates')}
           >
-            Templates Prontos ({outboundTemplates.length + inboundTemplates.length})
+            09.1 Templates Prontos ({outboundTemplates.length + inboundTemplates.length})
           </Button>
           <Button
             size="sm"
             variant={subTab === 'outbound' ? 'primary' : 'secondary'}
             onPress={() => setSubTab('outbound')}
           >
-            Saída / Outbound ({outbound.length})
+            09.2 Saída / Outbound ({outbound.length})
           </Button>
           <Button
             size="sm"
             variant={subTab === 'inbound' ? 'primary' : 'secondary'}
             onPress={() => setSubTab('inbound')}
           >
-            Entrada / Inbound ({inbound.length})
+            09.3 Entrada / Inbound ({inbound.length})
           </Button>
           <Button
             size="sm"

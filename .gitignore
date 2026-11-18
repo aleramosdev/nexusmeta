@@ -41,7 +41,11 @@ Thumbs.db
 *.swo
 
 # Dados locais e sessoes
-data/
-!data/.gitkeep
+/data/
+!/data/.gitkeep
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
 .agents/
 

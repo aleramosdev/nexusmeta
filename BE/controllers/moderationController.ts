@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { toModerationHashDto } from '../dto/groupsInstances.dto.js';
 import { ForbiddenError, NotFoundError, ValidationError } from '../middlewares/http.middleware.js';
 import { moderationRepository } from '../repositories/moderationRepository.js';
 import { logService } from '../services/audit/logService.js';
@@ -98,7 +99,7 @@ class ModerationController {
     const mediaType =
       typeof req.query.mediaType === 'string' && req.query.mediaType !== 'ALL' ? req.query.mediaType : undefined;
     const hashes = await moderationRepository.listUniversalHashes({ verdict, mediaType });
-    res.json({ success: true, hashes });
+    res.json({ success: true, hashes: hashes.map(toModerationHashDto) });
   }
 
   public async updateHashVerdict(req: Request, res: Response): Promise<void> {

@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
-import { exec, query } from '../../../BD/connection.js';
+import { aiRepository } from '../../repositories/aiRepository.js';
 
 export interface KnowledgeDoc {
   id: string;
@@ -55,10 +55,7 @@ export function scoreChunkRelevance(queryTokens: string[], chunkText: string, is
 
 class KnowledgeService {
   public async listDocs(tenantId: string): Promise<KnowledgeDoc[]> {
-    const rows = await query<any>(
-      `SELECT * FROM ai_knowledge_docs WHERE tenant_id = ? ORDER BY updated_at DESC`,
-      [tenantId]
-    );
+    const rows = await aiRepository.listKnowledgeDocs(tenantId);
     return rows.map((r) => ({
       id: r.id,
       tenantId: r.tenant_id,
@@ -82,19 +79,15 @@ class KnowledgeService {
     const id = uuidv4();
     const cleanTitle = params.title.trim().slice(0, 175) || 'Documento sem título';
     const cleanContent = params.content.trim();
-    await exec(
-      `INSERT INTO ai_knowledge_docs (id, tenant_id, group_jid, title, content, char_count, is_active)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [
-        id,
-        params.tenantId,
-        params.groupJid ? params.groupJid.trim() : null,
-        cleanTitle,
-        cleanContent,
-        cleanContent.length,
-        params.isActive !== false,
-      ]
-    );
+    await aiRepository.insertKnowledgeDoc({
+      id,
+      tenantId: params.tenantId,
+      groupJid: params.groupJid ? params.groupJid.trim() : null,
+      title: cleanTitle,
+      content: cleanContent,
+      charCount: cleanContent.length,
+      isActive: params.isActive !== false,
+    });
     const docs = await this.listDocs(params.tenantId);
     return docs.find((d) => d.id === id)!;
   }
@@ -104,32 +97,11 @@ class KnowledgeService {
     id: string,
     patch: { title?: string; content?: string; groupJid?: string | null; isActive?: boolean }
   ): Promise<void> {
-    const sets: string[] = [];
-    const vals: any[] = [];
-    if (patch.title !== undefined) {
-      sets.push('title = ?');
-      vals.push(patch.title.trim().slice(0, 175));
-    }
-    if (patch.content !== undefined) {
-      const clean = patch.content.trim();
-      sets.push('content = ?', 'char_count = ?');
-      vals.push(clean, clean.length);
-    }
-    if (patch.groupJid !== undefined) {
-      sets.push('group_jid = ?');
-      vals.push(patch.groupJid ? patch.groupJid.trim() : null);
-    }
-    if (patch.isActive !== undefined) {
-      sets.push('is_active = ?');
-      vals.push(Boolean(patch.isActive));
-    }
-    if (!sets.length) return;
-    vals.push(id, tenantId);
-    await exec(`UPDATE ai_knowledge_docs SET ${sets.join(', ')} WHERE id = ? AND tenant_id = ?`, vals);
+    await aiRepository.updateKnowledgeDocFields(tenantId, id, patch);
   }
 
   public async deleteDoc(tenantId: string, id: string): Promise<void> {
-    await exec(`DELETE FROM ai_knowledge_docs WHERE id = ? AND tenant_id = ?`, [id, tenantId]);
+    await aiRepository.deleteKnowledgeDoc(tenantId, id);
   }
 
   public async retrieveRelevantContext(
@@ -138,12 +110,7 @@ class KnowledgeService {
     queryText: string,
     maxChars = 2200
   ): Promise<string> {
-    const rows = await query<any>(
-      `SELECT id, group_jid, title, content
-       FROM ai_knowledge_docs
-       WHERE tenant_id = ? AND is_active = TRUE AND (group_jid IS NULL OR group_jid = ?)`,
-      [tenantId, groupJid || '']
-    ).catch(() => []);
+    const rows = await aiRepository.listActiveKnowledgeDocsForContext(tenantId, groupJid).catch(() => []);
 
     if (!rows.length) return '';
 

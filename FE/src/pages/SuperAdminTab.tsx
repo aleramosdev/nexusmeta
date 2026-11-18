@@ -419,10 +419,10 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
         <div>
           <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2.5">
             <AnimatedIconsax name="crown" size={26} className="text-[var(--accent)]" preset="float" />
-            <GradientText text="Painel do Usuário Geral (Administração SaaS)" />
+            <GradientText text="13 · Painel do Usuário Geral (Administração SaaS)" />
           </h1>
           <p className="text-sm text-[var(--muted)]">
-            Cadastre novos usuários com ficha completa, gerencie vencimentos e acesse o sistema de qualquer cliente com APIs privadas protegidas.
+            13.1 · Cadastre novos usuários com ficha completa, gerencie vencimentos e acesse o sistema de qualquer cliente com APIs privadas protegidas.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">

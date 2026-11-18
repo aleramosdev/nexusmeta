@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
-import { exec, query } from '../../../BD/connection.js';
+import { commandsRepository } from '../../repositories/commandsRepository.js';
 import { isSafeRegexPattern } from '../security/urlSafety.js';
 import { tenantService } from '../tenantService.js';
 
@@ -55,9 +55,10 @@ export const DEFAULT_SYSTEM_COMMANDS: DefaultCommandSeed[] = [
   { commandKey: 'ativacoes', triggerName: 'ativacoes', aliases: ['ativacao', 'modulos'], prefix: '!', permission: 'ADMINS', description: 'Lista e liga/desliga módulos diretamente pelo chat do grupo', category: 'geral', moduleKey: 'core' },
 
   // =========================================================================
-  // 2. GRUPO & EQUIPE (11)
+  // 2. GRUPO & EQUIPE (12)
   // =========================================================================
-  { commandKey: 'status', triggerName: 'painel', aliases: ['estado', 'situacao', 'status'], prefix: '!', permission: 'ADMINS', description: 'Mostra o estado de proteções, IA, módulos e horários', category: 'grupo', moduleKey: 'moderation_core' },
+  { commandKey: 'status', triggerName: 'status', aliases: ['estado', 'situacao'], prefix: '!', permission: 'ADMINS', description: 'Mostra o estado de proteções, IA, módulos e horários', category: 'grupo', moduleKey: 'moderation_core' },
+  { commandKey: 'painel', triggerName: 'painel', aliases: ['dashboard', 'configbot'], prefix: '!', permission: 'ADMINS', description: 'Exibe resumo executivo, links do painel web e atalhos de gestão', category: 'grupo', moduleKey: 'moderation_core' },
   { commandKey: 'fechar', triggerName: 'fechar', aliases: ['trancar', 'lock'], prefix: '!', permission: 'ADMINS', description: 'Fecha o grupo permitindo mensagens apenas de admins', category: 'grupo', moduleKey: 'moderation_core', requiresBotAdmin: true },
   { commandKey: 'abrir', triggerName: 'abrir', aliases: ['liberar', 'destrancar', 'unlock'], prefix: '!', permission: 'ADMINS', description: 'Reabre o grupo para mensagens de todos os membros', category: 'grupo', moduleKey: 'moderation_core', requiresBotAdmin: true },
   { commandKey: 'promover', triggerName: 'promover', aliases: ['tornaradm', 'elevar'], prefix: '!', permission: 'ADMINS', description: 'Promove o membro marcado a administrador do grupo', category: 'grupo', moduleKey: 'moderation_core', requiresBotAdmin: true },
@@ -197,6 +198,7 @@ export const DEFAULT_SYSTEM_COMMANDS: DefaultCommandSeed[] = [
   { commandKey: 'duelo', triggerName: 'duelo', aliases: ['apostar', 'x1'], prefix: '!', permission: 'ALL', description: 'Desafio 1 contra 1 apostando moedas Gold (!duelo @membro 50)', category: 'economia', moduleKey: 'economy_core' },
   { commandKey: 'vinganca', triggerName: 'vinganca', aliases: ['revanche'], prefix: '!', permission: 'ALL', description: 'Dá o troco contra o último membro que assaltou sua carteira', category: 'economia', moduleKey: 'economy_core' },
   { commandKey: 'missoes', triggerName: 'missoes', aliases: ['quests', 'tarefas'], prefix: '!', permission: 'ALL', description: 'Exibe o progresso das suas missões diárias no grupo', category: 'economia', moduleKey: 'economy_core' },
+  { commandKey: 'emojigold', triggerName: 'emojigold', aliases: ['desafioemoji'], prefix: '!', permission: 'ADMINS', description: 'Lança manualmente o desafio relâmpago de Emoji Gold no grupo', category: 'economia', moduleKey: 'economy_core' },
   { commandKey: 'blackjack', triggerName: 'blackjack', aliases: ['21', 'vinteeum'], prefix: '!', permission: 'ALL', description: 'Joga Blackjack 21 contra a banca valendo Gold (!blackjack 50)', category: 'cassino', moduleKey: 'economy_casino' },
   { commandKey: 'jackpot', triggerName: 'jackpot', aliases: ['acumulado'], prefix: '!', permission: 'ALL', description: 'Gira o Mega Jackpot acumulado do grupo (!jackpot 50)', category: 'cassino', moduleKey: 'economy_casino' },
   { commandKey: 'bicho', triggerName: 'bicho', aliases: ['jogodobicho'], prefix: '!', permission: 'ALL', description: 'Aposta nos 25 animais do Jogo do Bicho (!bicho leao 50)', category: 'cassino', moduleKey: 'economy_casino' },
@@ -302,71 +304,57 @@ class CommandService {
   }
 
   public async listDeletedSystemKeys(tenantId: string): Promise<string[]> {
-    const rows = await query<any>(
-      `SELECT command_key FROM tenant_command_tombstones WHERE tenant_id = ? ORDER BY deleted_at DESC`,
-      [tenantId]
-    ).catch(() => []);
-    return rows.map((r) => String(r.command_key));
+    return await commandsRepository.listDeletedSystemKeys(tenantId).catch(() => []);
   }
 
   public async ensureTenantCommands(tenantId: string): Promise<void> {
-    const [existing, tombRows] = await Promise.all([
-      query<any>(
-        `SELECT id, command_key, trigger_name, is_system, module_key, category FROM tenant_commands WHERE tenant_id = ?`,
-        [tenantId]
-      ),
-      query<any>(`SELECT command_key FROM tenant_command_tombstones WHERE tenant_id = ?`, [tenantId]).catch(() => []),
+    const [existing, deletedKeys] = await Promise.all([
+      commandsRepository.listCommandSyncRows(tenantId),
+      commandsRepository.listDeletedSystemKeys(tenantId).catch(() => []),
     ]);
 
     const byKey = new Map<string, any>();
     for (const r of existing) {
       byKey.set(String(r.command_key), r);
     }
-    const tombstones = new Set<string>(tombRows.map((t) => String(t.command_key)));
+    const tombstones = new Set<string>(deletedKeys);
 
     let changed = false;
     for (const c of DEFAULT_SYSTEM_COMMANDS) {
       const row = byKey.get(c.commandKey);
       if (!row) {
         if (tombstones.has(c.commandKey)) continue;
-        await exec(
-          `INSERT IGNORE INTO tenant_commands (
-            id, tenant_id, command_key, trigger_name, aliases_json, prefix, permission,
-            is_enabled, delete_trigger_msg, description, custom_reply, category, module_key,
-            cooldown_seconds, requires_bot_admin, is_system
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, TRUE, FALSE, ?, NULL, ?, ?, ?, ?, TRUE)`,
-          [
-            uuidv4(),
-            tenantId,
-            c.commandKey,
-            c.triggerName,
-            JSON.stringify(c.aliases),
-            c.prefix,
-            c.permission,
-            c.description,
-            c.category,
-            c.moduleKey || 'core',
-            c.cooldownSeconds ?? 3,
-            Boolean(c.requiresBotAdmin),
-          ]
-        );
+        await commandsRepository.insertSystemCommandIgnore({
+          id: uuidv4(),
+          tenantId,
+          commandKey: c.commandKey,
+          triggerName: c.triggerName,
+          aliasesJson: JSON.stringify(c.aliases),
+          prefix: c.prefix,
+          permission: c.permission,
+          description: c.description,
+          category: c.category,
+          moduleKey: c.moduleKey || 'core',
+          cooldownSeconds: c.cooldownSeconds ?? 3,
+          requiresBotAdmin: Boolean(c.requiresBotAdmin),
+        });
         changed = true;
       } else if (row.is_system) {
         const needsLegacyTranslation = LEGACY_ENGLISH_TRIGGERS.has(String(row.trigger_name)) || c.commandKey === 'menu';
         const needsModuleSync = !row.module_key || (row.module_key === 'core' && c.moduleKey !== 'core');
         if (needsLegacyTranslation) {
-          await exec(
-            `UPDATE tenant_commands
-             SET trigger_name = ?, aliases_json = ?, description = ?, category = ?, module_key = ?
-             WHERE id = ? AND tenant_id = ? AND is_system = TRUE`,
-            [c.triggerName, JSON.stringify(c.aliases), c.description, c.category, c.moduleKey || 'core', row.id, tenantId]
-          );
+          await commandsRepository.updateSystemCommandTranslation({
+            id: row.id,
+            tenantId,
+            triggerName: c.triggerName,
+            aliasesJson: JSON.stringify(c.aliases),
+            description: c.description,
+            category: c.category,
+            moduleKey: c.moduleKey || 'core',
+          });
           changed = true;
         } else if (needsModuleSync) {
-          await exec(
-            `UPDATE tenant_commands SET module_key = ?, category = ? WHERE id = ? AND tenant_id = ?`,
-            [c.moduleKey || 'core', c.category, row.id, tenantId]
-          );
+          await commandsRepository.updateSystemCommandModule(row.id, tenantId, c.moduleKey || 'core', c.category);
           changed = true;
         }
       }
@@ -385,37 +373,17 @@ class CommandService {
       }
     }
     await this.ensureTenantCommands(tenantId);
-    const rows = await query<any>(
-      `SELECT * FROM tenant_commands WHERE tenant_id = ? ORDER BY category ASC, is_system DESC, trigger_name ASC`,
-      [tenantId]
-    );
+    const rows = await commandsRepository.listCommands(tenantId);
     const items = rows.map((r) => this.mapRow(r));
     this.cache.set(tenantId, { expiresAt: now + 30_000, items });
     return items;
   }
 
   public async deleteCommand(tenantId: string, id: string): Promise<{ commandKey: string; triggerName: string } | null> {
-    const rows = await query<any>(
-      `SELECT id, command_key, trigger_name, is_system FROM tenant_commands WHERE id = ? AND tenant_id = ? LIMIT 1`,
-      [id, tenantId]
-    );
-    if (!rows.length) return null;
-    const row = rows[0];
+    const row = await commandsRepository.findCommandById(id, tenantId);
+    if (!row) return null;
     const isKnownSystem = Boolean(row.is_system) || DEFAULT_SYSTEM_COMMANDS.some((c) => c.commandKey === row.command_key);
-    await exec(`DELETE FROM tenant_commands WHERE id = ? AND tenant_id = ?`, [id, tenantId]);
-    if (isKnownSystem) {
-      // Só grava tombstone se não restar outra cópia com o mesmo commandKey
-      const remaining = await query<any>(
-        `SELECT id FROM tenant_commands WHERE tenant_id = ? AND command_key = ? LIMIT 1`,
-        [tenantId, row.command_key]
-      );
-      if (!remaining.length) {
-        await exec(
-          `INSERT IGNORE INTO tenant_command_tombstones (tenant_id, command_key) VALUES (?, ?)`,
-          [tenantId, String(row.command_key)]
-        ).catch(() => {});
-      }
-    }
+    await commandsRepository.deleteCommandAndRecordTombstone(id, tenantId, String(row.command_key), isKnownSystem);
     this.invalidateCache(tenantId);
     return { commandKey: String(row.command_key), triggerName: String(row.trigger_name) };
   }
@@ -423,30 +391,24 @@ class CommandService {
   public async restoreSingleDefault(tenantId: string, commandKey: string): Promise<boolean> {
     const seed = DEFAULT_SYSTEM_COMMANDS.find((c) => c.commandKey === commandKey);
     if (!seed) return false;
-    await exec(`DELETE FROM tenant_command_tombstones WHERE tenant_id = ? AND command_key = ?`, [
-      tenantId,
-      commandKey,
-    ]).catch(() => {});
+    await commandsRepository.deleteTombstone(tenantId, commandKey).catch(() => {});
     await this.ensureTenantCommands(tenantId);
     this.invalidateCache(tenantId);
     return true;
   }
 
   public async resetDefaults(tenantId: string): Promise<TenantCommand[]> {
-    await exec(`DELETE FROM tenant_command_tombstones WHERE tenant_id = ?`, [tenantId]).catch(() => {});
-    await exec(`DELETE FROM tenant_commands WHERE tenant_id = ? AND is_system = TRUE`, [tenantId]);
+    await commandsRepository.deleteTombstone(tenantId).catch(() => {});
+    await commandsRepository.deleteSystemCommands(tenantId);
     this.invalidateCache(tenantId);
     await this.ensureTenantCommands(tenantId);
     return this.listCommands(tenantId, false);
   }
 
   public async cloneCommand(tenantId: string, id: string): Promise<string | null> {
-    const rows = await query<any>(`SELECT * FROM tenant_commands WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      id,
-      tenantId,
-    ]);
-    if (!rows.length) return null;
-    const src = this.mapRow(rows[0]);
+    const row = await commandsRepository.findCommandById(id, tenantId);
+    if (!row) return null;
+    const src = this.mapRow(row);
     const existing = await this.listCommands(tenantId, false);
     const usedTriggers = new Set(existing.map((c) => `${c.prefix}:${c.triggerName}`));
     let candidate = `${src.triggerName}_copia`;
@@ -455,32 +417,25 @@ class CommandService {
       candidate = `${src.triggerName}_copia${suffix++}`;
     }
     const newId = uuidv4();
-    await exec(
-      `INSERT INTO tenant_commands (
-        id, tenant_id, command_key, trigger_name, aliases_json, prefix, permission,
-        is_enabled, delete_trigger_msg, description, custom_reply, category, module_key,
-        cooldown_seconds, auto_delete_reply_sec, requires_bot_admin, trigger_mode, is_system
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE)`,
-      [
-        newId,
-        tenantId,
-        src.commandKey,
-        candidate,
-        JSON.stringify([]),
-        src.prefix,
-        src.permission,
-        src.isEnabled,
-        src.deleteTriggerMsg,
-        `${src.description} (Cópia)`,
-        src.customReply,
-        src.category || 'personalizado',
-        src.moduleKey || 'core',
-        src.cooldownSeconds,
-        src.autoDeleteReplySec,
-        src.requiresBotAdmin,
-        src.triggerMode,
-      ]
-    );
+    await commandsRepository.createCustomCommand({
+      id: newId,
+      tenantId,
+      commandKey: src.commandKey,
+      triggerName: candidate,
+      aliasesJson: JSON.stringify([]),
+      prefix: src.prefix,
+      permission: src.permission,
+      isEnabled: src.isEnabled,
+      deleteTriggerMsg: src.deleteTriggerMsg,
+      description: `${src.description} (Cópia)`,
+      customReply: src.customReply,
+      category: src.category || 'personalizado',
+      moduleKey: src.moduleKey || 'core',
+      cooldownSeconds: src.cooldownSeconds,
+      autoDeleteReplySec: src.autoDeleteReplySec,
+      requiresBotAdmin: src.requiresBotAdmin,
+      triggerMode: src.triggerMode,
+    });
     this.invalidateCache(tenantId);
     return newId;
   }
@@ -506,36 +461,19 @@ class CommandService {
       return { affected };
     }
 
-    const placeholders = ids.map(() => '?').join(',');
     if (params.action === 'enable' || params.action === 'disable') {
-      const res = await exec(
-        `UPDATE tenant_commands SET is_enabled = ? WHERE tenant_id = ? AND id IN (${placeholders})`,
-        [params.action === 'enable', tenantId, ...ids]
-      );
-      affected = Number((res as any)?.affectedRows || ids.length);
+      affected = await commandsRepository.bulkUpdateCommands(tenantId, ids, 'is_enabled', params.action === 'enable');
     } else if (params.action === 'set_prefix' && ['!', '/', '.', '#'].includes(String(params.prefix || ''))) {
-      const res = await exec(
-        `UPDATE tenant_commands SET prefix = ? WHERE tenant_id = ? AND id IN (${placeholders})`,
-        [params.prefix, tenantId, ...ids]
-      );
-      affected = Number((res as any)?.affectedRows || ids.length);
+      affected = await commandsRepository.bulkUpdateCommands(tenantId, ids, 'prefix', params.prefix);
     } else if (params.action === 'set_permission' && ['ALL', 'ADMINS', 'OWNER'].includes(String(params.permission || ''))) {
-      const res = await exec(
-        `UPDATE tenant_commands SET permission = ? WHERE tenant_id = ? AND id IN (${placeholders})`,
-        [params.permission, tenantId, ...ids]
-      );
-      affected = Number((res as any)?.affectedRows || ids.length);
+      affected = await commandsRepository.bulkUpdateCommands(tenantId, ids, 'permission', params.permission);
     }
     this.invalidateCache(tenantId);
     return { affected };
   }
 
   public recordUsage(tenantId: string, commandId: string, kind: 'exec' | 'denied'): void {
-    const sql =
-      kind === 'exec'
-        ? `UPDATE tenant_commands SET exec_count = exec_count + 1, last_executed_at = NOW() WHERE id = ? AND tenant_id = ?`
-        : `UPDATE tenant_commands SET denied_count = denied_count + 1 WHERE id = ? AND tenant_id = ?`;
-    exec(sql, [commandId, tenantId]).catch(() => {});
+    commandsRepository.recordCommandUsage(tenantId, commandId, kind).catch(() => {});
   }
 
   public async diagnoseWorkspace(tenantId: string): Promise<{
@@ -546,7 +484,7 @@ class CommandService {
       this.listCommands(tenantId, false),
       this.listDeletedSystemKeys(tenantId),
       tenantService.getById(tenantId),
-      query<any>(`SELECT id, name, bot_is_admin, config_json FROM whatsapp_groups WHERE tenant_id = ?`, [tenantId]).catch(() => []),
+      commandsRepository.listDiagnosticGroupConfigs(tenantId).catch(() => []),
     ]);
 
     const issues: CommandDiagnosticIssue[] = [];

@@ -2,7 +2,8 @@ import Anthropic from '@anthropic-ai/sdk';
 import { GoogleGenAI } from '@google/genai';
 import OpenAI, { toFile } from 'openai';
 import { v4 as uuidv4 } from 'uuid';
-import { exec, query } from '../../../BD/connection.js';
+import { aiRepository } from '../../repositories/aiRepository.js';
+import { resilientFetch } from '../../shared/resilience/httpResilience.js';
 import type {
   AiCatalogModel,
   AiModality,
@@ -131,14 +132,7 @@ class AiRouterService {
   }
 
   public async listRoutes(tenantId: string): Promise<TenantAiRoute[]> {
-    const rows = await query<any>(
-      `SELECT r.*, c.label AS credential_label, c.key_preview AS credential_key_preview
-       FROM tenant_ai_routes r
-       LEFT JOIN tenant_api_credentials c ON c.id = r.credential_id AND c.tenant_id = r.tenant_id
-       WHERE r.tenant_id = ?
-       ORDER BY r.priority_order ASC, r.created_at ASC`,
-      [tenantId]
-    ).catch(() => []);
+    const rows = await aiRepository.listRoutesWithCredentials(tenantId).catch(() => []);
 
     return rows.map((r) => ({
       id: r.id,
@@ -209,13 +203,9 @@ class AiRouterService {
 
       let verifiedCredId: string | null = null;
       if (item.credentialId) {
-        const credRows = await query<any>(
-          `SELECT id FROM tenant_api_credentials WHERE id = ? AND tenant_id = ? LIMIT 1`,
-          [String(item.credentialId), tenantId]
-        ).catch(() => []);
-        if (credRows.length > 0) {
-          verifiedCredId = credRows[0].id;
-        }
+        verifiedCredId = await aiRepository
+          .findCredentialIdForTenant(String(item.credentialId), tenantId)
+          .catch(() => null);
       }
 
       normalized.push({
@@ -231,26 +221,8 @@ class AiRouterService {
       });
     }
 
-    await exec(`DELETE FROM tenant_ai_routes WHERE tenant_id = ?`, [tenantId]);
+    await aiRepository.replaceTenantRoutes(tenantId, normalized);
     for (const r of normalized) {
-      await exec(
-        `INSERT INTO tenant_ai_routes (
-          id, tenant_id, priority_order, provider, credential_id, model_id,
-          tier, modality_scope, custom_base_url, is_enabled
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          r.id,
-          tenantId,
-          r.priorityOrder,
-          r.provider,
-          r.credentialId,
-          r.modelId,
-          r.tier,
-          r.modalityScope,
-          r.customBaseUrl,
-          r.isEnabled ? 1 : 0,
-        ]
-      );
       this.memoryCooldown.delete(`route:${r.id}`);
     }
 
@@ -263,24 +235,16 @@ class AiRouterService {
     credentialId?: string | null
   ): Promise<{ apiKey: string | null; keySource: 'tenant_byok' | 'platform_global' }> {
     if (credentialId) {
-      const rows = await query<any>(
-        `SELECT encrypted_key FROM tenant_api_credentials WHERE id = ? AND tenant_id = ? AND is_active = TRUE LIMIT 1`,
-        [credentialId, tenantId]
-      ).catch(() => []);
-      if (rows.length && rows[0].encrypted_key) {
-        const dec = cryptoService.decrypt(rows[0].encrypted_key);
+      const enc = await aiRepository.findEncryptedKeyById(credentialId, tenantId).catch(() => null);
+      if (enc) {
+        const dec = cryptoService.decrypt(enc);
         if (dec) return { apiKey: dec, keySource: 'tenant_byok' };
       }
     }
 
-    const byProvider = await query<any>(
-      `SELECT encrypted_key FROM tenant_api_credentials
-       WHERE tenant_id = ? AND provider = ? AND is_active = TRUE
-       ORDER BY updated_at DESC LIMIT 1`,
-      [tenantId, provider]
-    ).catch(() => []);
-    if (byProvider.length && byProvider[0].encrypted_key) {
-      const dec = cryptoService.decrypt(byProvider[0].encrypted_key);
+    const byProvEnc = await aiRepository.findLatestEncryptedKeyByProvider(tenantId, provider).catch(() => null);
+    if (byProvEnc) {
+      const dec = cryptoService.decrypt(byProvEnc);
       if (dec) return { apiKey: dec, keySource: 'tenant_byok' };
     }
 
@@ -311,12 +275,7 @@ class AiRouterService {
     requiredModality: 'text' | 'vision' | 'audio' | 'json',
     preferredRouteId?: string | null
   ): Promise<ResolvedCandidate[]> {
-    const dbRoutes = await query<any>(
-      `SELECT * FROM tenant_ai_routes
-       WHERE tenant_id = ? AND is_enabled = TRUE
-       ORDER BY priority_order ASC, created_at ASC`,
-      [tenantId]
-    ).catch(() => []);
+    const dbRoutes = await aiRepository.listEnabledRoutes(tenantId).catch(() => []);
 
     const nowMs = Date.now();
     const candidates: ResolvedCandidate[] = [];
@@ -411,10 +370,7 @@ class AiRouterService {
   private async markRouteSuccess(routeId: string | null, latencyMs: number): Promise<void> {
     if (!routeId) return;
     this.memoryCooldown.delete(`route:${routeId}`);
-    await exec(
-      `UPDATE tenant_ai_routes SET cooldown_until = NULL, last_error = NULL, last_latency_ms = ? WHERE id = ?`,
-      [Math.max(1, Math.round(latencyMs)), routeId]
-    ).catch(() => {});
+    await aiRepository.markRouteSuccess(routeId, latencyMs).catch(() => {});
   }
 
   private async markRouteFailure(
@@ -432,13 +388,7 @@ class AiRouterService {
     this.memoryCooldown.set(memKey, Date.now() + cooldownSec * 1000);
 
     if (cand.id) {
-      await exec(
-        `UPDATE tenant_ai_routes
-         SET cooldown_until = DATE_ADD(NOW(), INTERVAL ? SECOND),
-             last_error = ?
-         WHERE id = ?`,
-        [cooldownSec, msg, cand.id]
-      ).catch(() => {});
+      await aiRepository.markRouteFailure(cand.id, cooldownSec, msg).catch(() => {});
     }
   }
 
@@ -797,14 +747,7 @@ class AiRouterService {
   }): Promise<{ text: string; provider: AiProviderId; modelUsed: string } | null> {
     if (!params.audioBuffer || params.audioBuffer.length < 64) return null;
 
-    const dbRoutes = await query<any>(
-      `SELECT * FROM tenant_ai_routes
-       WHERE tenant_id = ? AND is_enabled = TRUE
-         AND (tier = 'free' OR provider = 'groq')
-         AND (modality_scope = 'audio' OR LOWER(model_id) LIKE '%whisper%')
-       ORDER BY priority_order ASC`,
-      [params.tenantId]
-    ).catch(() => []);
+    const dbRoutes = await aiRepository.listEnabledAudioRoutes(params.tenantId).catch(() => []);
 
     const OpenAICtor = resolveDefaultSdkConstructor(OpenAI);
 
@@ -881,15 +824,15 @@ class AiRouterService {
       return { models: catalogOnly, liveCount: 0, source: 'catalog_fallback' };
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
     try {
       const discovered: AiCatalogModel[] = [];
 
       if (provider === 'gemini') {
-        const res = await fetch(
+        const res = await resilientFetch(
+          'ai-discover-gemini',
           `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
-          { signal: controller.signal }
+          {},
+          { timeoutMs: 8000, retries: 1 }
         );
         if (res.ok) {
           const json: any = await res.json();
@@ -908,10 +851,14 @@ class AiRouterService {
           }
         }
       } else if (provider === 'anthropic') {
-        const res = await fetch(`https://api.anthropic.com/v1/models`, {
-          headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
-          signal: controller.signal,
-        });
+        const res = await resilientFetch(
+          'ai-discover-anthropic',
+          `https://api.anthropic.com/v1/models`,
+          {
+            headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
+          },
+          { timeoutMs: 8000, retries: 1 }
+        );
         if (res.ok) {
           const json: any = await res.json();
           for (const m of json?.data || []) {
@@ -927,10 +874,14 @@ class AiRouterService {
           }
         }
       } else if (baseUrl) {
-        const res = await fetch(`${baseUrl}/models`, {
-          headers: { Authorization: `Bearer ${apiKey}` },
-          signal: controller.signal,
-        });
+        const res = await resilientFetch(
+          `ai-discover-${provider}`,
+          `${baseUrl}/models`,
+          {
+            headers: { Authorization: `Bearer ${apiKey}` },
+          },
+          { timeoutMs: 8000, retries: 1 }
+        );
         if (res.ok) {
           const json: any = await res.json();
           const list = Array.isArray(json?.data) ? json.data : Array.isArray(json) ? json : [];
@@ -957,8 +908,6 @@ class AiRouterService {
       }
     } catch {
       // Silencioso: cai no catalogo curado
-    } finally {
-      clearTimeout(timer);
     }
 
     return { models: catalogOnly, liveCount: 0, source: 'catalog_fallback' };

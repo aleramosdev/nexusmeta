@@ -6,6 +6,8 @@ import { AnimatedCard, AnimatedDialog } from '@/components/animate-ui/components
 import { GradientText } from '@/components/animate-ui/text/AnimatedText';
 import { AnimatedIconsax } from '@/components/icons/AnimatedIconsax';
 import { SectionGuideBanner } from '@/components/SectionGuideBanner';
+import { GlobalOwnerAntiPvPanel } from '@/components/GlobalOwnerAntiPvPanel';
+import { PanelInboxPanel } from '@/components/PanelInboxPanel';
 import { formatLiveClockInTimezone, NIGHT_TIMEZONE_OPTIONS } from '@/constants/timezones';
 import {
   GroupAdvancedModal,
@@ -764,6 +766,16 @@ export function GroupsTab({
             })}
           </div>
         )}
+      </section>
+
+      {/* 04.4 MULTI-DONOS & ANTI-PV GLOBAL */}
+      <section className="space-y-4">
+        <GlobalOwnerAntiPvPanel />
+      </section>
+
+      {/* 04.5 CAIXA DE ENTRADA DO BOT (DM / PV & RESPOSTAS) */}
+      <section className="space-y-4">
+        <PanelInboxPanel />
       </section>
 
       {/* MODAL AVANÇADO DO GRUPO COM SETAS E TRAVA DE SALVAMENTO */}

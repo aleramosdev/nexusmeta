@@ -1,6 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
-import { exec, query } from '../../../BD/connection.js';
 import { NotFoundError, ValidationError } from '../../middlewares/http.middleware.js';
+import { instancesRepository } from '../../repositories/instancesRepository.js';
 import { postsRepository } from '../../repositories/postsRepository.js';
 import type {
   PostAiMode,
@@ -84,21 +84,11 @@ class PostPublisherService {
     let rows: any[] = [];
 
     if (list.targetScope === 'community' && list.targetCommunityId) {
-      rows = await query<any>(
-        `SELECT g.group_jid, g.name, g.assigned_instance_id, g.bot_is_admin, g.participants_count, g.invite_url, g.config_json, c.name AS community_name
-         FROM whatsapp_groups g
-         LEFT JOIN communities c ON c.id = g.community_id
-         WHERE g.tenant_id = ? AND g.community_id = ?`,
-        [tenantId, list.targetCommunityId]
-      ).catch(() => []);
+      rows = await postsRepository
+        .listPublisherTargetGroups({ tenantId, scope: 'community', communityId: list.targetCommunityId })
+        .catch(() => []);
     } else if (list.targetScope === 'all_bot_groups') {
-      rows = await query<any>(
-        `SELECT g.group_jid, g.name, g.assigned_instance_id, g.bot_is_admin, g.participants_count, g.invite_url, g.config_json, c.name AS community_name
-         FROM whatsapp_groups g
-         LEFT JOIN communities c ON c.id = g.community_id
-         WHERE g.tenant_id = ?`,
-        [tenantId]
-      ).catch(() => []);
+      rows = await postsRepository.listPublisherTargetGroups({ tenantId, scope: 'all_bot_groups' }).catch(() => []);
       rows = rows.filter((r) => {
         try {
           const cfg = mergeGroupConfig(JSON.parse(r.config_json || '{}'));
@@ -110,14 +100,9 @@ class PostPublisherService {
     } else {
       const targetJids = Array.from(new Set(list.targetGroupJids || [])).filter((j) => j && !excludeSet.has(j));
       if (!targetJids.length) return [];
-      const placeholders = targetJids.map(() => '?').join(',');
-      rows = await query<any>(
-        `SELECT g.group_jid, g.name, g.assigned_instance_id, g.bot_is_admin, g.participants_count, g.invite_url, g.config_json, c.name AS community_name
-         FROM whatsapp_groups g
-         LEFT JOIN communities c ON c.id = g.community_id
-         WHERE g.tenant_id = ? AND g.group_jid IN (${placeholders})`,
-        [tenantId, ...targetJids]
-      ).catch(() => []);
+      rows = await postsRepository
+        .listPublisherTargetGroups({ tenantId, scope: 'selected_groups', groupJids: targetJids })
+        .catch(() => []);
 
       const byJid = new Map(rows.map((r) => [String(r.group_jid), r]));
       return targetJids.map((jid) => {
@@ -265,13 +250,12 @@ class PostPublisherService {
     // Se a postagem contém link de grupo do WhatsApp e o grupo de destino não é administrado pelo bot,
     // verifica se o grupo de destino possui bloqueio anti-link ou regra explícita proibindo divulgação.
     if (/chat\.whatsapp\.com\/[A-Za-z0-9]+/i.test(rendered.text) && !params.group.botIsAdmin) {
-      const destRows = await query<any>(
-        `SELECT description, config_json FROM whatsapp_groups WHERE tenant_id = ? AND group_jid = ? LIMIT 1`,
-        [params.tenantId, params.group.groupJid]
-      ).catch(() => []);
-      if (destRows.length > 0) {
+      const destMeta = await postsRepository
+        .findGroupComplianceForPost(params.tenantId, params.group.groupJid)
+        .catch(() => null);
+      if (destMeta) {
         const compliance = postAiService.evaluateDestinationGroupCompliance({
-          ...destRows[0],
+          ...destMeta,
           group_jid: params.group.groupJid,
           name: params.group.name,
           bot_is_admin: params.group.botIsAdmin,
@@ -584,10 +568,7 @@ class PostPublisherService {
         }
       }
 
-      await exec(
-        `UPDATE whatsapp_instances SET daily_sent_count = daily_sent_count + 1 WHERE id = ?`,
-        [conn.instanceId]
-      ).catch(() => {});
+      await instancesRepository.incrementDailySentCount(conn.instanceId).catch(() => {});
 
       const stepRes: PostExecutionStepResult = {
         itemId: params.item.id,
@@ -795,10 +776,7 @@ class PostPublisherService {
       }
 
       if (!dryRun && steps.some((s) => s.itemId === item.id && s.status === 'sent')) {
-        await exec(
-          `UPDATE post_list_items SET send_count = send_count + 1, last_sent_at = NOW() WHERE id = ?`,
-          [item.id]
-        ).catch(() => {});
+        await postsRepository.incrementPostItemSendStats(item.id).catch(() => {});
       }
     }
 
@@ -807,28 +785,18 @@ class PostPublisherService {
     const skippedCount = steps.filter((s) => s.status === 'skipped').length;
 
     if (!dryRun) {
-      await exec(
-        `UPDATE post_lists SET
-          current_item_index = ?,
-          chip_rr_cursor = ?,
-          last_sent_message_keys_json = ?,
-          status = ?,
-          total_runs = total_runs + 1,
-          total_messages_sent = total_messages_sent + ?,
-          total_failures = total_failures + ?,
-          last_run_at = NOW()
-         WHERE id = ? AND tenant_id = ?`,
-        [
+      await postsRepository
+        .updatePostListAfterRun({
+          listId: list.id,
+          tenantId,
           nextIndex,
-          rrCursor.value,
-          JSON.stringify(lastSentKeys),
-          completedList ? 'completed' : list.status,
+          chipRrCursor: rrCursor.value,
+          lastSentKeysJson: JSON.stringify(lastSentKeys),
+          status: completedList ? 'completed' : list.status,
           sentCount,
           failedCount,
-          list.id,
-          tenantId,
-        ]
-      ).catch(() => {});
+        })
+        .catch(() => {});
 
       await logService.record({
         tenantId,
@@ -875,14 +843,10 @@ class PostPublisherService {
   }
 
   public async retryDispatchLog(tenantId: string, logId: string): Promise<PostExecutionStepResult> {
-    const rows = await query<any>(
-      `SELECT * FROM post_dispatch_logs WHERE id = ? AND tenant_id = ? LIMIT 1`,
-      [logId, tenantId]
-    );
-    if (!rows.length) {
+    const logRow = await postsRepository.findDispatchLogById(logId, tenantId);
+    if (!logRow) {
       throw new NotFoundError('Registro de disparo não encontrado.');
     }
-    const logRow = rows[0];
     const list = await postsRepository.findListById(tenantId, logRow.list_id);
     const rawList = await postsRepository.getListRawRow(tenantId, logRow.list_id);
     const item = await postsRepository.findItemById(tenantId, logRow.list_id, logRow.item_id);
@@ -898,22 +862,16 @@ class PostPublisherService {
         ? await postMediaService.resolveMediaBuffer(tenantId, item.mediaAssetId, item.mediaUrl)
         : null;
 
-    const grpRows = await query<any>(
-      `SELECT g.group_jid, g.name, g.assigned_instance_id, g.bot_is_admin, g.participants_count, g.invite_url, c.name AS community_name
-       FROM whatsapp_groups g
-       LEFT JOIN communities c ON c.id = g.community_id
-       WHERE g.tenant_id = ? AND g.group_jid = ? LIMIT 1`,
-      [tenantId, logRow.group_jid]
-    ).catch(() => []);
+    const grpRow = await postsRepository.findTargetGroupForRetry(tenantId, logRow.group_jid).catch(() => null);
 
     const group: TargetGroupInfo = {
       groupJid: logRow.group_jid,
-      name: grpRows[0]?.name || logRow.group_name || logRow.group_jid,
-      communityName: grpRows[0]?.community_name || null,
-      assignedInstanceId: grpRows[0]?.assigned_instance_id || null,
-      botIsAdmin: Boolean(grpRows[0]?.bot_is_admin),
-      participantsCount: Number(grpRows[0]?.participants_count || 0),
-      inviteUrl: grpRows[0]?.invite_url || null,
+      name: grpRow?.name || logRow.group_name || logRow.group_jid,
+      communityName: grpRow?.community_name || null,
+      assignedInstanceId: grpRow?.assigned_instance_id || null,
+      botIsAdmin: Boolean(grpRow?.bot_is_admin),
+      participantsCount: Number(grpRow?.participants_count || 0),
+      inviteUrl: grpRow?.invite_url || null,
     };
 
     const lastSentKeys = parseKeysMap(rawList.last_sent_message_keys_json);
@@ -959,10 +917,7 @@ class PostPublisherService {
     });
 
     if (step.status === 'sent') {
-      await exec(
-        `UPDATE post_lists SET total_messages_sent = total_messages_sent + 1, last_sent_message_keys_json = ? WHERE id = ?`,
-        [JSON.stringify(lastSentKeys), list.id]
-      ).catch(() => {});
+      await postsRepository.updatePostListAfterSingleRetry(list.id, JSON.stringify(lastSentKeys)).catch(() => {});
     }
 
     return step;

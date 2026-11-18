@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
-import { exec, query } from '../../../BD/connection.js';
+import { aiRepository } from '../../repositories/aiRepository.js';
 import type { AiUsageBreakdown } from '../../types/index.js';
 
 export type AiUsageFeature =
@@ -84,26 +84,22 @@ class AiUsageService {
       isFreeTier: params.isFreeTier,
     });
     try {
-      await exec(
-        `INSERT INTO ai_usage_events (
-          id, tenant_id, feature, provider, route_id, model_used, key_source, group_jid,
-          prompt_chars, reply_chars, estimated_tokens, estimated_cost_usd, saved_by_cache, tokens_saved_estimate
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`,
-        [
-          uuidv4(),
-          params.tenantId,
-          params.feature,
-          params.provider ? params.provider.slice(0, 40) : null,
-          params.routeId || null,
-          params.modelUsed.slice(0, 160),
-          params.keySource,
-          params.groupJid || null,
-          Math.max(0, Math.round(params.promptChars)),
-          Math.max(0, Math.round(params.replyChars)),
-          est.totalTokens,
-          est.costUsd,
-        ]
-      );
+      await aiRepository.insertUsageEvent({
+        id: uuidv4(),
+        tenantId: params.tenantId,
+        feature: params.feature,
+        provider: params.provider ? params.provider.slice(0, 40) : null,
+        routeId: params.routeId || null,
+        modelUsed: params.modelUsed.slice(0, 160),
+        keySource: params.keySource,
+        groupJid: params.groupJid || null,
+        promptChars: Math.max(0, Math.round(params.promptChars)),
+        replyChars: Math.max(0, Math.round(params.replyChars)),
+        estimatedTokens: est.totalTokens,
+        estimatedCostUsd: est.costUsd,
+        savedByCache: 0,
+        tokensSavedEstimate: 0,
+      });
     } catch {
       // Telemetria nunca bloqueia fluxo principal ou falha em testes sem banco real
     }
@@ -119,21 +115,22 @@ class AiUsageService {
   }): Promise<void> {
     const saved = Math.max(50, Math.round(params.tokensSavedEstimate || 0));
     try {
-      await exec(
-        `INSERT INTO ai_usage_events (
-          id, tenant_id, feature, provider, model_used, key_source, group_jid,
-          prompt_chars, reply_chars, estimated_tokens, estimated_cost_usd, saved_by_cache, tokens_saved_estimate
-        ) VALUES (?, ?, ?, ?, ?, 'tenant_byok', ?, 0, 0, 0, 0, 1, ?)`,
-        [
-          uuidv4(),
-          params.tenantId,
-          params.feature,
-          (params.provider || 'zero_token_fastpath').slice(0, 40),
-          (params.modelUsed || 'local-0-token').slice(0, 160),
-          params.groupJid || null,
-          saved,
-        ]
-      );
+      await aiRepository.insertUsageEvent({
+        id: uuidv4(),
+        tenantId: params.tenantId,
+        feature: params.feature,
+        provider: (params.provider || 'zero_token_fastpath').slice(0, 40),
+        routeId: null,
+        modelUsed: (params.modelUsed || 'local-0-token').slice(0, 160),
+        keySource: 'tenant_byok',
+        groupJid: params.groupJid || null,
+        promptChars: 0,
+        replyChars: 0,
+        estimatedTokens: 0,
+        estimatedCostUsd: 0,
+        savedByCache: 1,
+        tokensSavedEstimate: saved,
+      });
     } catch {
       // Silencioso para nunca impactar o fluxo principal
     }
@@ -141,65 +138,71 @@ class AiUsageService {
 
   public async getTenantBreakdown(tenantId: string, periodDays = 30): Promise<AiUsageBreakdown> {
     const safeDays = Math.max(1, Math.min(90, Math.round(periodDays)));
+    const rows = await aiRepository.listUsageEventsSince(tenantId, safeDays).catch(() => []);
 
-    const [byFeatureRows, byModelRows, dailyRows] = await Promise.all([
-      query<any>(
-        `SELECT feature,
-                SUM(CASE WHEN saved_by_cache = 0 OR saved_by_cache IS NULL THEN 1 ELSE 0 END) AS calls,
-                COALESCE(SUM(CASE WHEN saved_by_cache = 0 OR saved_by_cache IS NULL THEN estimated_tokens ELSE 0 END), 0) AS tokens,
-                COALESCE(SUM(CASE WHEN saved_by_cache = 0 OR saved_by_cache IS NULL THEN estimated_cost_usd ELSE 0 END), 0) AS cost_usd,
-                COALESCE(SUM(CASE WHEN saved_by_cache = 1 THEN 1 ELSE 0 END), 0) AS saved_calls,
-                COALESCE(SUM(tokens_saved_estimate), 0) AS saved_tokens
-         FROM ai_usage_events
-         WHERE tenant_id = ? AND created_at >= DATE_SUB(NOW(), INTERVAL ? DAY)
-         GROUP BY feature
-         ORDER BY tokens DESC`,
-        [tenantId, safeDays]
-      ).catch(() => []),
-      query<any>(
-        `SELECT model_used AS model, COUNT(*) AS calls,
-                COALESCE(SUM(estimated_tokens), 0) AS tokens,
-                COALESCE(SUM(estimated_cost_usd), 0) AS cost_usd
-         FROM ai_usage_events
-         WHERE tenant_id = ? AND created_at >= DATE_SUB(NOW(), INTERVAL ? DAY)
-           AND (saved_by_cache = 0 OR saved_by_cache IS NULL)
-         GROUP BY model_used
-         ORDER BY calls DESC`,
-        [tenantId, safeDays]
-      ).catch(() => []),
-      query<any>(
-        `SELECT DATE_FORMAT(created_at, '%Y-%m-%d') AS day_date,
-                SUM(CASE WHEN saved_by_cache = 0 OR saved_by_cache IS NULL THEN 1 ELSE 0 END) AS calls,
-                COALESCE(SUM(estimated_tokens), 0) AS tokens
-         FROM ai_usage_events
-         WHERE tenant_id = ? AND created_at >= DATE_SUB(NOW(), INTERVAL 14 DAY)
-         GROUP BY DATE_FORMAT(created_at, '%Y-%m-%d')
-         ORDER BY day_date ASC`,
-        [tenantId]
-      ).catch(() => []),
-    ]);
+    const featureMap = new Map<string, { calls: number; tokens: number; costUsd: number; savedCalls: number; savedTokens: number }>();
+    const modelMap = new Map<string, { calls: number; tokens: number; costUsd: number }>();
+    const dailyMap = new Map<string, { calls: number; tokens: number }>();
+    const cutoffDailyMs = Date.now() - 14 * 86_400_000;
 
-    const byFeature = byFeatureRows.map((r: any) => ({
-      feature: String(r.feature || 'chat_grupo'),
-      calls: Number(r.calls || 0),
-      estimatedTokens: Number(r.tokens || 0),
-      estimatedCostUsd: Number(Number(r.cost_usd || 0).toFixed(5)),
-    }));
+    for (const r of rows) {
+      const feature = String(r.feature || 'chat_grupo');
+      const model = String(r.model_used || 'gemini-2.5-flash');
+      const isSaved = Number(r.saved_by_cache || 0) === 1;
+      const tokens = Number(r.estimated_tokens || 0);
+      const costUsd = Number(r.estimated_cost_usd || 0);
+      const savedTokens = Number(r.tokens_saved_estimate || 0);
 
-    const byModel = byModelRows.map((r: any) => ({
-      model: String(r.model || 'gemini-2.5-flash'),
-      calls: Number(r.calls || 0),
-      estimatedTokens: Number(r.tokens || 0),
-      estimatedCostUsd: Number(Number(r.cost_usd || 0).toFixed(5)),
-    }));
+      const fEntry = featureMap.get(feature) || { calls: 0, tokens: 0, costUsd: 0, savedCalls: 0, savedTokens: 0 };
+      if (isSaved) {
+        fEntry.savedCalls += 1;
+        fEntry.savedTokens += savedTokens;
+      } else {
+        fEntry.calls += 1;
+        fEntry.tokens += tokens;
+        fEntry.costUsd += costUsd;
+
+        const mEntry = modelMap.get(model) || { calls: 0, tokens: 0, costUsd: 0 };
+        mEntry.calls += 1;
+        mEntry.tokens += tokens;
+        mEntry.costUsd += costUsd;
+        modelMap.set(model, mEntry);
+
+        const ts = r.created_at ? new Date(r.created_at).getTime() : 0;
+        if (ts >= cutoffDailyMs) {
+          const dayStr = new Date(ts).toISOString().slice(0, 10);
+          const dEntry = dailyMap.get(dayStr) || { calls: 0, tokens: 0 };
+          dEntry.calls += 1;
+          dEntry.tokens += tokens;
+          dailyMap.set(dayStr, dEntry);
+        }
+      }
+      featureMap.set(feature, fEntry);
+    }
+
+    const byFeature = Array.from(featureMap.entries())
+      .map(([feature, s]) => ({
+        feature,
+        calls: s.calls,
+        estimatedTokens: s.tokens,
+        estimatedCostUsd: Number(s.costUsd.toFixed(5)),
+      }))
+      .sort((a, b) => b.estimatedTokens - a.estimatedTokens);
+
+    const byModel = Array.from(modelMap.entries())
+      .map(([model, s]) => ({
+        model,
+        calls: s.calls,
+        estimatedTokens: s.tokens,
+        estimatedCostUsd: Number(s.costUsd.toFixed(5)),
+      }))
+      .sort((a, b) => b.calls - a.calls);
 
     const totalCalls = byFeature.reduce((acc, f) => acc + f.calls, 0);
     const totalEstimatedTokens = byFeature.reduce((acc, f) => acc + f.estimatedTokens, 0);
-    const totalEstimatedCostUsd = Number(
-      byFeature.reduce((acc, f) => acc + f.estimatedCostUsd, 0).toFixed(5)
-    );
-    const callsSavedTotal = byFeatureRows.reduce((acc: number, r: any) => acc + Number(r.saved_calls || 0), 0);
-    const tokensSavedTotal = byFeatureRows.reduce((acc: number, r: any) => acc + Number(r.saved_tokens || 0), 0);
+    const totalEstimatedCostUsd = Number(byFeature.reduce((acc, f) => acc + f.estimatedCostUsd, 0).toFixed(5));
+    const callsSavedTotal = Array.from(featureMap.values()).reduce((acc, r) => acc + r.savedCalls, 0);
+    const tokensSavedTotal = Array.from(featureMap.values()).reduce((acc, r) => acc + r.savedTokens, 0);
 
     return {
       periodDays: safeDays,
@@ -210,11 +213,9 @@ class AiUsageService {
       tokensSavedTotal,
       byFeature,
       byModel,
-      dailySeries: dailyRows.map((d: any) => ({
-        date: String(d.day_date),
-        calls: Number(d.calls || 0),
-        estimatedTokens: Number(d.tokens || 0),
-      })),
+      dailySeries: Array.from(dailyMap.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([date, s]) => ({ date, calls: s.calls, estimatedTokens: s.tokens })),
     };
   }
 }

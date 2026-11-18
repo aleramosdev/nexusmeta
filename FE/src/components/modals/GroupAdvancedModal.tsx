@@ -8,6 +8,10 @@ import {
 import { AnimatedIconsax, type IconsaxName } from '@/components/icons/AnimatedIconsax';
 import { ErrorShakeBox } from '@/components/transitions/TransitionsKit';
 import { ConfigCopyPanel } from '@/components/modals/ConfigCopyPanel';
+import { WelcomeCardLivePreview } from '@/components/modals/group-advanced/WelcomeCardLivePreview';
+import { ShieldPunishmentsEditor } from '@/components/modals/group-advanced/ShieldPunishmentsEditor';
+import { GroupRentalAndHistoryPanel } from '@/components/modals/group-advanced/GroupRentalAndHistoryPanel';
+import { GroupEconomyExtendedPanel } from '@/components/modals/group-advanced/GroupEconomyExtendedPanel';
 import { GroupModulesPanel } from '@/components/GroupModulesPanel';
 import {
   GroupExtrasAutomationPanel,
@@ -1267,6 +1271,14 @@ export function GroupAdvancedModal({
             {/* SEÇÃO 2: ESTÚDIO COMPLETO DE APRESENTAÇÃO & SAUDAÇÃO */}
             {section === 'intro' && (
               <div className="space-y-4">
+                <WelcomeCardLivePreview
+                  groupName={activeGroup.name}
+                  participantsCount={activeGroup.participantsCount}
+                  draftConfig={draftConfig}
+                  onChange={(updater) =>
+                    setDraftConfig((prev) => (prev ? updater(prev) : prev))
+                  }
+                />
                 {/* Painel Ao Vivo da Fila de Apresentações deste Grupo */}
                 <div className="p-4 rounded-xl bg-[var(--surface-secondary)]/65 border border-[var(--border)] space-y-3 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2159,7 +2171,15 @@ export function GroupAdvancedModal({
 
             {/* SEÇÃO 5: BLINDAGEM TOTAL */}
             {section === 'shield' && (
-              <GroupShieldPanel draftConfig={draftConfig} setDraftConfig={setDraftConfig} />
+              <div className="space-y-4">
+                <GroupShieldPanel draftConfig={draftConfig} setDraftConfig={setDraftConfig} />
+                <ShieldPunishmentsEditor
+                  draftConfig={draftConfig}
+                  onChange={(updater) =>
+                    setDraftConfig((prev) => (prev ? updater(prev) : prev))
+                  }
+                />
+              </div>
             )}
 
             {/* SEÇÃO 6: IA & AUTOMAÇÕES */}
@@ -2555,11 +2575,27 @@ export function GroupAdvancedModal({
 
             {/* SEÇÃO 9: MÓDULOS EXTRAS */}
             {section === 'modules' && (
-              <GroupModulesPanel
-                groupJid={activeGroup.groupJid}
-                draftConfig={draftConfig}
-                setDraftConfig={setDraftConfig}
-              />
+              <div className="space-y-5">
+                <GroupRentalAndHistoryPanel
+                  groupId={activeGroup.id}
+                  groupName={activeGroup.name}
+                  draftConfig={draftConfig}
+                  onChange={(updater) =>
+                    setDraftConfig((prev) => (prev ? updater(prev) : prev))
+                  }
+                />
+                <GroupEconomyExtendedPanel
+                  draftConfig={draftConfig}
+                  onChange={(updater) =>
+                    setDraftConfig((prev) => (prev ? updater(prev) : prev))
+                  }
+                />
+                <GroupModulesPanel
+                  groupJid={activeGroup.groupJid}
+                  draftConfig={draftConfig}
+                  setDraftConfig={setDraftConfig}
+                />
+              </div>
             )}
           </div>
         </div>

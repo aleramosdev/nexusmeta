@@ -1,4 +1,4 @@
-import { query } from '../../../BD/connection.js';
+import { auditRepository } from '../../repositories/auditRepository.js';
 import { logService } from './logService.js';
 import { realtimeHub } from './realtimeHub.js';
 
@@ -44,12 +44,9 @@ class HealthAlertService {
     });
 
     try {
-      const rows = await query<any>(
-        `SELECT alert_whatsapp_phone, alerts_enabled, name FROM tenants WHERE id = ? LIMIT 1`,
-        [params.tenantId]
-      );
-      if (!rows.length || !rows[0].alerts_enabled) return;
-      const digits = String(rows[0].alert_whatsapp_phone || '').replace(/\D/g, '');
+      const cfg = await auditRepository.findTenantHealthAlertConfig(params.tenantId);
+      if (!cfg || !cfg.alerts_enabled) return;
+      const digits = String(cfg.alert_whatsapp_phone || '').replace(/\D/g, '');
       if (digits.length < 10 || !this.socketResolver) return;
 
       const resolved = this.socketResolver(params.tenantId);
@@ -57,7 +54,7 @@ class HealthAlertService {
 
       const jid = `${digits}@s.whatsapp.net`;
       await resolved.sock.sendMessage(jid, {
-        text: `[ALERTA DE SAÚDE NEXUSWA]\nWorkspace: *${rows[0].name}*\n\n*${params.title}*\n${params.message}`,
+        text: `[ALERTA DE SAÚDE NEXUSWA]\nWorkspace: *${cfg.name}*\n\n*${params.title}*\n${params.message}`,
       });
     } catch {
       // Nao interrompe fluxo principal se envio WhatsApp falhar

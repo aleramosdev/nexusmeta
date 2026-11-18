@@ -1,4 +1,4 @@
-import { query } from '../../../BD/connection.js';
+import { postsRepository } from '../../repositories/postsRepository.js';
 import type {
   PostAiAnalysis,
   PostAiMode,
@@ -247,21 +247,11 @@ class PostAiService {
         targetEngagementNote: null,
       };
     }
-    const placeholders = targetGroupJids.map(() => '?').join(',');
-    const rows = await query<any>(
-      `SELECT name, bot_is_admin, participants_count, config_json FROM whatsapp_groups WHERE tenant_id = ? AND group_jid IN (${placeholders})`,
-      [tenantId, ...targetGroupJids]
-    ).catch(() => []);
-
-    const recentMsgs = await query<any>(
-      `SELECT COUNT(*) AS msg_cnt FROM group_recent_messages
-       WHERE tenant_id = ? AND group_jid IN (${placeholders}) AND created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)`,
-      [tenantId, ...targetGroupJids]
-    ).catch(() => [{ msg_cnt: 0 }]);
+    const rows = await postsRepository.findTargetGroupsComplianceMeta(tenantId, targetGroupJids).catch(() => []);
+    const recentCnt = await postsRepository.countRecentMessagesInGroups(tenantId, targetGroupJids, 24).catch(() => 0);
 
     const estimatedReachMembers = rows.reduce((acc: number, r: any) => acc + Number(r.participants_count || 0), 0);
     const targetGroupsCount = rows.length || targetGroupJids.length;
-    const recentCnt = Number(recentMsgs[0]?.msg_cnt || 0);
     const targetEngagementNote =
       targetGroupsCount > 0
         ? `Alcance estimado: ${estimatedReachMembers} membro(s) em ${targetGroupsCount} grupo(s) (${recentCnt} msgs nas últimas 24h).`
@@ -978,17 +968,8 @@ class PostAiService {
       warnings: string[];
     }>;
   }> {
-    const [commRows, groupRows] = await Promise.all([
-      query<any>(`SELECT * FROM communities WHERE tenant_id = ? ORDER BY name ASC`, [tenantId]).catch(() => []),
-      query<any>(
-        `SELECT g.*, c.name AS community_name
-         FROM whatsapp_groups g
-         LEFT JOIN communities c ON c.id = g.community_id
-         WHERE g.tenant_id = ?
-         ORDER BY g.bot_is_admin DESC, g.name ASC`,
-        [tenantId]
-      ).catch(() => []),
-    ]);
+    const { communities: commRows, groups: groupRows } =
+      await postsRepository.listTenantCommunitiesAndGroupsForPromo(tenantId);
 
     const adminGroups = groupRows
       .filter((g) => Boolean(g.bot_is_admin || g.bot_role === 'OWNER'))
@@ -1054,16 +1035,8 @@ class PostAiService {
     newlyFetched: number;
     rateLimited: boolean;
   }> {
-    const [commRows, groupRows] = await Promise.all([
-      query<any>(`SELECT * FROM communities WHERE tenant_id = ? ORDER BY name ASC`, [tenantId]).catch(() => []),
-      query<any>(
-        `SELECT id, group_jid, name, community_id, is_community_announce, bot_is_admin, bot_role, participants_count, invite_url, instance_id
-         FROM whatsapp_groups
-         WHERE tenant_id = ?
-         ORDER BY is_community_announce DESC, bot_is_admin DESC, participants_count DESC`,
-        [tenantId]
-      ).catch(() => []),
-    ]);
+    const { communities: commRows, groups: groupRows } =
+      await postsRepository.listTenantGroupsForCommunityLinks(tenantId);
 
     const results: Array<{
       id: string;

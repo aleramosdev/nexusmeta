@@ -305,6 +305,29 @@ export function MultiChipTab({
     }
   };
 
+  const handleBotProfilePhotoChange = async (id: string, file?: File | null) => {
+    if (!file) return;
+    setBusyId(id);
+    setMessage(null);
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Falha ao ler arquivo de imagem.'));
+        reader.readAsDataURL(file);
+      });
+      await apiFetch(`/api/instances/${id}/profile-picture`, {
+        method: 'POST',
+        body: JSON.stringify({ imageBase64: base64 }),
+      });
+      setMessage({ type: 'ok', text: 'Foto de perfil do bot atualizada no WhatsApp com sucesso!' });
+    } catch (err: any) {
+      setMessage({ type: 'err', text: err?.message || 'Erro ao trocar foto de perfil do bot.' });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const openConfigDrawer = (inst: WhatsAppInstance) => {
     setEditingChip(inst);
     setChipForm({
@@ -417,10 +440,10 @@ echo curl_exec($ch);`;
         <div>
           <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2.5">
             <AnimatedIconsax name="mobileProg" size={24} className="text-[var(--accent)]" preset="wiggle" />
-            <GradientText text="Central Multi-Chip & OpenWA Gateway" />
+            <GradientText text="02 · Central Multi-Chip & OpenWA Gateway" />
           </h1>
           <p className="text-sm text-[var(--muted)] mt-0.5">
-            Conecte seus próprios números de WhatsApp (BYO), ative proteção anti-ban, failover automático e teste a API REST.
+            02.1 · Conecte seus próprios números de WhatsApp (BYO), troque a foto do bot em 1 clique e ative proteção anti-ban.
           </p>
         </div>
 
@@ -430,21 +453,21 @@ echo curl_exec($ch);`;
             variant={subTab === 'fleet' ? 'primary' : 'secondary'}
             onPress={() => setSubTab('fleet')}
           >
-            Frota de Chips ({instances.length})
+            02.1 Frota de Chips ({instances.length})
           </Button>
           <Button
             size="sm"
             variant={subTab === 'explorer' ? 'primary' : 'secondary'}
             onPress={() => setSubTab('explorer')}
           >
-            Testador Ao Vivo & Código API
+            02.2 Testador Ao Vivo & API
           </Button>
           <Button
             size="sm"
             variant={subTab === 'keys' ? 'primary' : 'secondary'}
             onPress={() => setSubTab('keys')}
           >
-            Chaves REST & Webhooks Rápidos
+            02.3 Chaves REST & Webhooks
           </Button>
           <RippleButton variant="secondary" onClick={loadAll}>
             <AnimatedIconsax name="refresh" size={16} />
@@ -889,6 +912,25 @@ echo curl_exec($ch);`;
                           >
                             <span>Testar Envio</span>
                           </RippleButton>
+
+                          <label
+                            title="Enviar nova foto de perfil para este chip no WhatsApp em 1 clique"
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-[var(--border)] bg-[var(--surface-secondary)] hover:border-[var(--accent)]/50 text-[var(--foreground)] cursor-pointer transition"
+                          >
+                            <AnimatedIconsax name="image" size={15} />
+                            <span>Trocar Foto</span>
+                            <input
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp"
+                              className="hidden"
+                              disabled={busyId === inst.id}
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                e.target.value = '';
+                                handleBotProfilePhotoChange(inst.id, f);
+                              }}
+                            />
+                          </label>
                         </>
                       )}
 

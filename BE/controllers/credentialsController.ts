@@ -1,8 +1,10 @@
 import type { Request, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
-import { exec, query } from '../../BD/connection.js';
 import { NotFoundError, ValidationError } from '../middlewares/http.middleware.js';
+import { runInUnitOfWork } from '../repositories/baseRepository.js';
+import { credentialsRepository } from '../repositories/credentialsRepository.js';
+import { tenantRepository } from '../repositories/tenantRepository.js';
 import { workspaceRepository } from '../repositories/workspaceRepository.js';
 import { logService } from '../services/audit/logService.js';
 import { cryptoService } from '../services/security/cryptoService.js';
@@ -90,41 +92,49 @@ class CredentialsController {
     const keyHash = cryptoService.sha256(rawKey);
     const keyPreview = cryptoService.maskKey(rawKey);
 
-    const existing = await query<any>(
-      `SELECT id FROM tenant_api_credentials WHERE tenant_id = ? AND provider = ? AND label = ? LIMIT 1`,
-      [tenantId, provider, label]
-    );
+    const credId = await runInUnitOfWork(async (tx) => {
+      const existing = await credentialsRepository.findByTenantProviderAndLabel(tenantId, provider, label, tx);
+      let resolvedId: string;
+      if (existing) {
+        resolvedId = existing.id;
+        await credentialsRepository.updateVerifiedCredential(
+          {
+            id: resolvedId,
+            tenantId,
+            encryptedKey: encrypted,
+            keyHash,
+            keyPreview,
+            metadataJson: JSON.stringify(metadata),
+          },
+          tx
+        );
+      } else {
+        resolvedId = uuidv4();
+        await credentialsRepository.insertCredential(
+          {
+            id: resolvedId,
+            tenantId,
+            provider,
+            label,
+            encryptedKey: encrypted,
+            keyHash,
+            keyPreview,
+            metadataJson: JSON.stringify(metadata),
+          },
+          tx
+        );
+      }
 
-    let credId: string;
-    if (existing.length > 0) {
-      credId = existing[0].id;
-      await exec(
-        `UPDATE tenant_api_credentials
-         SET encrypted_key = ?, key_hash = ?, key_preview = ?, metadata_json = ?, is_active = TRUE, last_verified_at = NOW()
-         WHERE id = ? AND tenant_id = ?`,
-        [encrypted, keyHash, keyPreview, JSON.stringify(metadata), credId, tenantId]
-      );
-    } else {
-      credId = uuidv4();
-      await exec(
-        `INSERT INTO tenant_api_credentials (
-          id, tenant_id, provider, label, encrypted_key, key_hash, key_preview, metadata_json, is_active, last_verified_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, TRUE, NOW())`,
-        [credId, tenantId, provider, label, encrypted, keyHash, keyPreview, JSON.stringify(metadata)]
-      );
-    }
+      if (provider === 'gemini') {
+        await tenantRepository.setGeminiApiKey(tenantId, encrypted, tx);
+      }
 
-    if (provider === 'gemini') {
-      await exec(`UPDATE tenants SET gemini_api_key = ? WHERE id = ?`, [encrypted, tenantId]);
-    }
-
-    const checkRows = await query<any>(
-      `SELECT id, key_preview, encrypted_key FROM tenant_api_credentials WHERE id = ? AND tenant_id = ? LIMIT 1`,
-      [credId, tenantId]
-    );
-    if (!checkRows.length || !cryptoService.decrypt(checkRows[0].encrypted_key)) {
-      throw new Error('Falha na verificação de persistência no banco de dados.');
-    }
+      const checkRow = await credentialsRepository.findVerificationRow(resolvedId, tenantId, tx);
+      if (!checkRow || !cryptoService.decrypt(checkRow.encrypted_key)) {
+        throw new Error('Falha na verificação de persistência no banco de dados.');
+      }
+      return resolvedId;
+    });
 
     await logService.record({
       tenantId,
@@ -150,64 +160,62 @@ class CredentialsController {
 
   public async update(req: Request, res: Response): Promise<void> {
     const tenantId = req.effectiveTenantId!;
-    const rows = await query<any>(
-      `SELECT * FROM tenant_api_credentials WHERE id = ? AND tenant_id = ? LIMIT 1`,
-      [req.params.id, tenantId]
-    );
-    if (!rows.length) {
+    const existing = await credentialsRepository.findByIdForTenant(req.params.id, tenantId);
+    if (!existing) {
       throw new NotFoundError('Credencial não encontrada.');
     }
 
     const b = req.body || {};
     const nextRawKey = b.apiKey !== undefined ? String(b.apiKey).trim() : null;
-    const encrypted = nextRawKey ? cryptoService.encrypt(nextRawKey) : rows[0].encrypted_key;
-    const keyHash = nextRawKey ? cryptoService.sha256(nextRawKey) : rows[0].key_hash;
-    const keyPreview = nextRawKey ? cryptoService.maskKey(nextRawKey) : rows[0].key_preview;
-    const nextActive = b.isActive !== undefined ? Boolean(b.isActive) : Boolean(rows[0].is_active);
-    const nextLabel = b.label !== undefined ? String(b.label).trim().slice(0, 110) : rows[0].label;
+    const encrypted = nextRawKey ? cryptoService.encrypt(nextRawKey) : existing.encrypted_key;
+    const keyHash = nextRawKey ? cryptoService.sha256(nextRawKey) : existing.key_hash;
+    const keyPreview = nextRawKey ? cryptoService.maskKey(nextRawKey) : existing.key_preview;
+    const nextActive = b.isActive !== undefined ? Boolean(b.isActive) : Boolean(existing.is_active);
+    const nextLabel = b.label !== undefined ? String(b.label).trim().slice(0, 110) : existing.label;
 
-    await exec(
-      `UPDATE tenant_api_credentials
-       SET label = ?, encrypted_key = ?, key_hash = ?, key_preview = ?, is_active = ?
-       WHERE id = ? AND tenant_id = ?`,
-      [nextLabel, encrypted, keyHash, keyPreview, nextActive, req.params.id, tenantId]
-    );
+    await runInUnitOfWork(async (tx) => {
+      await credentialsRepository.updateCredentialFields(
+        {
+          id: req.params.id,
+          tenantId,
+          label: nextLabel,
+          encryptedKey: encrypted,
+          keyHash,
+          keyPreview,
+          isActive: nextActive,
+        },
+        tx
+      );
 
-    if (rows[0].provider === 'gemini' && nextRawKey) {
-      await exec(`UPDATE tenants SET gemini_api_key = ? WHERE id = ?`, [encrypted, tenantId]);
-    }
+      if (existing.provider === 'gemini' && nextRawKey) {
+        await tenantRepository.setGeminiApiKey(tenantId, encrypted, tx);
+      }
+    });
 
     res.json({ success: true, keyPreview });
   }
 
   public async remove(req: Request, res: Response): Promise<void> {
     const tenantId = req.effectiveTenantId!;
-    const rows = await query<any>(
-      `SELECT provider, label FROM tenant_api_credentials WHERE id = ? AND tenant_id = ? LIMIT 1`,
-      [req.params.id, tenantId]
-    );
-    if (!rows.length) {
+    const existing = await credentialsRepository.findByIdForTenant(req.params.id, tenantId);
+    if (!existing) {
       throw new NotFoundError('Credencial não encontrada.');
     }
 
-    await exec(`DELETE FROM tenant_api_credentials WHERE id = ? AND tenant_id = ?`, [req.params.id, tenantId]);
-    if (rows[0].provider === 'gemini') {
-      const remaining = await query<any>(
-        `SELECT encrypted_key FROM tenant_api_credentials WHERE tenant_id = ? AND provider = 'gemini' AND is_active = TRUE LIMIT 1`,
-        [tenantId]
-      );
-      await exec(`UPDATE tenants SET gemini_api_key = ? WHERE id = ?`, [
-        remaining.length ? remaining[0].encrypted_key : null,
-        tenantId,
-      ]);
-    }
+    await runInUnitOfWork(async (tx) => {
+      await credentialsRepository.deleteCredential(req.params.id, tenantId, tx);
+      if (existing.provider === 'gemini') {
+        const fallbackEnc = await credentialsRepository.findFallbackGeminiKey(tenantId, tx);
+        await tenantRepository.setGeminiApiKey(tenantId, fallbackEnc, tx);
+      }
+    });
 
     await logService.record({
       tenantId,
       category: 'system',
       severity: 'warn',
       actorName: req.user!.username,
-      title: `Chave API (${rows[0].provider} - ${rows[0].label}) removida do cofre`,
+      title: `Chave API (${existing.provider} - ${existing.label}) removida do cofre`,
       actionTaken: 'api_credential_deleted',
     });
 

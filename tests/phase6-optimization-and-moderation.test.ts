@@ -151,11 +151,14 @@ vi.mock('../BD/connection.js', () => {
         route.last_error = null;
         route.last_latency_ms = latencyMs;
       }
-    } else if (upper.includes('UPDATE TENANT_AI_ROUTES SET COOLDOWN_UNTIL = DATE_ADD')) {
-      const [cooldownSec, msg, routeId] = params;
+    } else if (upper.includes('UPDATE TENANT_AI_ROUTES SET COOLDOWN_UNTIL =')) {
+      const [cooldownVal, msg, routeId] = params;
       const route = state.tenantAiRoutes.find((r) => r.id === routeId);
       if (route) {
-        route.cooldown_until = new Date(Date.now() + Number(cooldownSec) * 1000).toISOString();
+        route.cooldown_until =
+          typeof cooldownVal === 'number'
+            ? new Date(Date.now() + cooldownVal * 1000).toISOString()
+            : String(cooldownVal);
         route.last_error = msg;
       }
     } else if (upper.includes('UPDATE WHATSAPP_GROUPS SET INVITE_CODE = COALESCE')) {
@@ -192,7 +195,7 @@ vi.mock('../BD/connection.js', () => {
         m.hold_until = holdUntil;
         m.reviewed_by_user_id = reviewedBy;
       }
-    } else if (upper.includes('UPDATE COMMUNITY_MEMBERS SET FORWARDED_TO_ADMINS_AT = NOW()')) {
+    } else if (upper.includes('UPDATE COMMUNITY_MEMBERS SET FORWARDED_TO_ADMINS_AT =')) {
       const [note, id] = params;
       const m = state.communityMembers.find((row) => row.id === id);
       if (m) {
@@ -215,7 +218,15 @@ vi.mock('../BD/connection.js', () => {
     exec: vi.fn(handleExec),
     universalQuery: vi.fn(handleQuery),
     universalExec: vi.fn(handleExec),
-    withTransaction: vi.fn(async (fn: any) => await fn({ execute: vi.fn(async () => [[], []]) })),
+    getDialect: vi.fn(() => 'mysql'),
+    withTransaction: vi.fn(async (fn: any) =>
+      await fn({
+        query: handleQuery,
+        exec: handleExec,
+        universalQuery: handleQuery,
+        universalExec: handleExec,
+      })
+    ),
     getDbHealthMetrics: vi.fn(async () => ({ mainOk: true, universalOk: true, latencyMs: 1, sslEnabled: false })),
     getPool: vi.fn(),
     getUniversalPool: vi.fn(),

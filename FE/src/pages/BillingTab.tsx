@@ -665,10 +665,10 @@ h1{font-size:20px;margin:0 0 8px}table{width:100%;border-collapse:collapse;margi
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight">
-          <GradientText text="Assinatura, Planos & Pagamentos (Software BYO)" />
+          <GradientText text="11 · Assinatura, Planos & Pagamentos (Software BYO)" />
         </h1>
         <p className="text-sm text-[var(--muted)]">
-          Licença pura de software — preços acessíveis sem repasse de hardware. Você conecta seus próprios chips WhatsApp e sua própria API de IA (BYOK) diretamente no cofre criptografado.
+          11.1 · Licença pura de software — preços acessíveis sem repasse de hardware. Você conecta seus próprios chips WhatsApp e sua própria API de IA (BYOK) diretamente no cofre criptografado.
         </p>
       </div>
 

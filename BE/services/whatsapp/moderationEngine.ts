@@ -1,6 +1,6 @@
 import { downloadMediaMessage } from '@whiskeysockets/baileys';
-import { v4 as uuidv4 } from 'uuid';
-import { exec, query } from '../../../BD/connection.js';
+import { groupsRepository } from '../../repositories/groupsRepository.js';
+import { moderationRepository } from '../../repositories/moderationRepository.js';
 import { fridayEngine } from '../ai/fridayEngine.js';
 import { aiUsageService } from '../ai/aiUsageService.js';
 import { logService } from '../audit/logService.js';
@@ -12,6 +12,7 @@ import { type GroupRecord, notifyCommunityStaff, rotateGroupInviteLink } from '.
 import { blacklistService } from './blacklistService.js';
 import { cleanJidDigits, jidResolver } from './jidResolver.js';
 import { sendQueue } from './sendQueue.js';
+import type { GroupConfig, ProtectionPenalty } from '../../types/index.js';
 
 const URL_REGEX = /((?:https?:\/\/)?(?:www\.)?[a-zA-Z0-9-]+\.[a-zA-Z]{2,}(?:\/[^\s]*)?)/gi;
 const WA_LINK_REGEX = /(chat\.whatsapp\.com\/[A-Za-z0-9]+|wa\.me\/[0-9]+)/i;
@@ -221,16 +222,16 @@ class ModerationEngine {
       return { blocked: true, reason: 'Usuário mutado neste grupo.' };
     }
 
-    // 2c. Proteções Avançadas de Mensagens & Mídias (100% configuráveis)
+    // 2c. Proteções Avançadas de Mensagens & Mídias (100% configuráveis com punição individual)
     const ep = cfg.extraProtections;
     if (ep) {
-      const epPenalty = ep.extraPenalty || 'delete_warn';
+      const epFallback: ProtectionPenalty = ep.extraPenalty || 'delete_warn';
 
       if (ep.stickerOnlyMode && !messageContent.stickerMessage) {
         return await this.applyViolation({
           ...params,
           reason: 'Modo Figurinha ativo: apenas figurinhas são permitidas no grupo.',
-          penalty: epPenalty,
+          penalty: this.resolvePenalty(cfg, 'stickerOnlyMode', epFallback),
         });
       }
 
@@ -249,7 +250,7 @@ class ModerationEngine {
         return await this.applyViolation({
           ...params,
           reason: 'Pedido/envio de pagamento bloqueado neste grupo.',
-          penalty: epPenalty,
+          penalty: this.resolvePenalty(cfg, 'antiPayment', epFallback),
         });
       }
 
@@ -257,7 +258,7 @@ class ModerationEngine {
         return await this.applyViolation({
           ...params,
           reason: 'Envio de catálogo/produto bloqueado neste grupo.',
-          penalty: epPenalty,
+          penalty: this.resolvePenalty(cfg, 'antiCatalog', epFallback),
         });
       }
 
@@ -271,7 +272,7 @@ class ModerationEngine {
         return await this.applyViolation({
           ...params,
           reason: 'Mensagens interativas (botões/listas) bloqueadas neste grupo.',
-          penalty: epPenalty,
+          penalty: this.resolvePenalty(cfg, 'antiInteractive', epFallback),
         });
       }
 
@@ -284,7 +285,7 @@ class ModerationEngine {
         return await this.applyViolation({
           ...params,
           reason: 'Criação de enquetes bloqueada neste grupo.',
-          penalty: epPenalty,
+          penalty: this.resolvePenalty(cfg, 'antiPoll', epFallback),
         });
       }
 
@@ -292,7 +293,7 @@ class ModerationEngine {
         return await this.applyViolation({
           ...params,
           reason: 'Envio de eventos bloqueado neste grupo.',
-          penalty: epPenalty,
+          penalty: this.resolvePenalty(cfg, 'antiEvent', epFallback),
         });
       }
 
@@ -304,7 +305,7 @@ class ModerationEngine {
         return await this.applyViolation({
           ...params,
           reason: 'Divulgação de canal do WhatsApp bloqueada neste grupo.',
-          penalty: epPenalty,
+          penalty: this.resolvePenalty(cfg, 'antiChannel', epFallback),
         });
       }
 
@@ -316,7 +317,7 @@ class ModerationEngine {
         return await this.applyViolation({
           ...params,
           reason: 'Menção de status bloqueada neste grupo.',
-          penalty: epPenalty,
+          penalty: this.resolvePenalty(cfg, 'antiStatus', epFallback),
         });
       }
 
@@ -324,7 +325,7 @@ class ModerationEngine {
         return await this.applyViolation({
           ...params,
           reason: 'Figurinha de visualização única bloqueada neste grupo.',
-          penalty: epPenalty,
+          penalty: this.resolvePenalty(cfg, 'antiViewOnceSticker', epFallback),
         });
       }
 
@@ -333,7 +334,7 @@ class ModerationEngine {
           return await this.applyViolation({
             ...params,
             reason: 'Figurinha animada oficial (Lottie) bloqueada neste grupo.',
-            penalty: epPenalty,
+            penalty: this.resolvePenalty(cfg, 'antiLottieSticker', epFallback),
           });
         }
         const stickerLen = Number(messageContent.stickerMessage.fileLength || 0);
@@ -341,7 +342,7 @@ class ModerationEngine {
           return await this.applyViolation({
             ...params,
             reason: `Figurinha gigante bloqueada (${Math.round(stickerLen / 1024)} KB).`,
-            penalty: epPenalty,
+            penalty: this.resolvePenalty(cfg, 'antiGiantSticker', epFallback),
           });
         }
       }
@@ -352,7 +353,7 @@ class ModerationEngine {
       return await this.applyViolation({
         ...params,
         reason: 'Mensagem encaminhada com frequência não permitida.',
-        penalty: 'delete_warn',
+        penalty: this.resolvePenalty(cfg, 'blockFrequentForwards', 'delete_warn'),
       });
     }
 
@@ -361,29 +362,29 @@ class ModerationEngine {
         return await this.applyViolation({
           ...params,
           reason: 'Marcação em massa (@todos / menção fantasma) não autorizada.',
-          penalty: 'strike',
+          penalty: this.resolvePenalty(cfg, 'blockHiddenMentions', 'strike'),
         });
       }
     }
 
     // 4. Filtros de Mídia seletivos
     if (cfg.blockImage && (messageContent.imageMessage || messageContent.viewOnceMessage?.message?.imageMessage || messageContent.viewOnceMessageV2?.message?.imageMessage)) {
-      return await this.applyViolation({ ...params, reason: 'Envio de imagens bloqueado neste grupo.', penalty: cfg.extraProtections?.extraPenalty || 'delete_warn' });
+      return await this.applyViolation({ ...params, reason: 'Envio de imagens bloqueado neste grupo.', penalty: this.resolvePenalty(cfg, 'blockImage', cfg.extraProtections?.extraPenalty || 'delete_warn') });
     }
     if (cfg.blockAudio && messageContent.audioMessage) {
-      return await this.applyViolation({ ...params, reason: 'Envio de áudios bloqueado neste grupo.', penalty: 'delete_warn' });
+      return await this.applyViolation({ ...params, reason: 'Envio de áudios bloqueado neste grupo.', penalty: this.resolvePenalty(cfg, 'blockAudio', 'delete_warn') });
     }
     if (cfg.blockVideo && messageContent.videoMessage) {
-      return await this.applyViolation({ ...params, reason: 'Envio de vídeos bloqueado neste grupo.', penalty: 'delete_warn' });
+      return await this.applyViolation({ ...params, reason: 'Envio de vídeos bloqueado neste grupo.', penalty: this.resolvePenalty(cfg, 'blockVideo', 'delete_warn') });
     }
     if (cfg.blockSticker && messageContent.stickerMessage) {
-      return await this.applyViolation({ ...params, reason: 'Envio de figurinhas bloqueado neste grupo.', penalty: 'delete_warn' });
+      return await this.applyViolation({ ...params, reason: 'Envio de figurinhas bloqueado neste grupo.', penalty: this.resolvePenalty(cfg, 'blockSticker', 'delete_warn') });
     }
     if (cfg.blockVcard && (messageContent.contactMessage || messageContent.contactsArrayMessage)) {
-      return await this.applyViolation({ ...params, reason: 'Compartilhamento de contatos bloqueado neste grupo.', penalty: 'delete_warn' });
+      return await this.applyViolation({ ...params, reason: 'Compartilhamento de contatos bloqueado neste grupo.', penalty: this.resolvePenalty(cfg, 'blockVcard', 'delete_warn') });
     }
     if (cfg.blockLocation && (messageContent.locationMessage || messageContent.liveLocationMessage)) {
-      return await this.applyViolation({ ...params, reason: 'Envio de localização bloqueado neste grupo.', penalty: 'delete_warn' });
+      return await this.applyViolation({ ...params, reason: 'Envio de localização bloqueado neste grupo.', penalty: this.resolvePenalty(cfg, 'blockLocation', 'delete_warn') });
     }
     if (cfg.blockDocumentApk && messageContent.documentMessage) {
       const fileName = String(messageContent.documentMessage.fileName || '').toLowerCase();
@@ -391,7 +392,7 @@ class ModerationEngine {
         return await this.applyViolation({
           ...params,
           reason: `Arquivo potencialmente malicioso bloqueado (${fileName}).`,
-          penalty: 'strike',
+          penalty: this.resolvePenalty(cfg, 'blockDocumentApk', 'strike'),
         });
       }
     }
@@ -409,7 +410,7 @@ class ModerationEngine {
         return await this.applyViolation({
           ...params,
           reason: 'Flood de figurinhas detectado.',
-          penalty: 'strike',
+          penalty: this.resolvePenalty(cfg, 'antiStickerFloodEnabled', 'strike'),
         });
       }
     }
@@ -428,7 +429,7 @@ class ModerationEngine {
         return await this.applyViolation({
           ...params,
           reason: `Flood detectado (${recent.length} mensagens em ${cfg.antiFloodWindowSeconds}s).`,
-          penalty: 'strike',
+          penalty: this.resolvePenalty(cfg, 'antiFloodEnabled', 'strike'),
         });
       }
     }
@@ -447,10 +448,11 @@ class ModerationEngine {
         this.repeatSpamMap.set(key, prev);
         if (prev.count >= repeatLimit) {
           this.repeatSpamMap.delete(key);
+          const repFallback = ep?.extraPenalty === 'mute' || ep?.extraPenalty === 'kick' ? ep.extraPenalty : 'strike';
           return await this.applyViolation({
             ...params,
             reason: `Spam repetitivo detectado (${prev.count} mensagens idênticas em ${Math.round(repeatWinMs / 1000)}s).`,
-            penalty: ep?.extraPenalty === 'mute' || ep?.extraPenalty === 'kick' ? ep.extraPenalty : 'strike',
+            penalty: this.resolvePenalty(cfg, 'antiRepeatSpam', repFallback),
           });
         }
       } else {
@@ -463,13 +465,9 @@ class ModerationEngine {
     if (cfg.inviteAutoRevokeOnLeak && text) {
       const inviteMatch = text.match(/chat\.whatsapp\.com\/([A-Za-z0-9]{10,40})/i);
       if (inviteMatch?.[1] && group.botIsAdmin) {
-        const matchedRows = await query<any>(
-          `SELECT id, group_jid, name, assigned_instance_id, invite_code, invite_auto_rotate_hours
-           FROM whatsapp_groups
-           WHERE tenant_id = ? AND bot_is_admin = TRUE AND invite_code = ?
-           LIMIT 3`,
-          [tenantId, inviteMatch[1]]
-        ).catch(() => []);
+        const matchedRows = await groupsRepository
+          .listAdminGroupsByInviteCode(tenantId, inviteMatch[1], 3)
+          .catch(() => []);
         for (const leaked of matchedRows) {
           let leakedConn: { instanceId: string; sock: any } | null =
             leaked.group_jid === group.groupJid ? { instanceId, sock } : null;
@@ -504,7 +502,7 @@ class ModerationEngine {
       return await this.applyViolation({
         ...params,
         reason: `Link não autorizado (${cfg.antiLinkMode}).`,
-        penalty: cfg.antiLinkPenalty || 'delete_warn',
+        penalty: this.resolvePenalty(cfg, 'antiLinkMode', cfg.antiLinkPenalty || 'delete_warn'),
       });
     }
 
@@ -516,7 +514,7 @@ class ModerationEngine {
         return await this.applyViolation({
           ...params,
           reason: `Termo proibido detectado ("${hitWord}").`,
-          penalty: 'strike',
+          penalty: this.resolvePenalty(cfg, 'antiToxicEnabled', 'strike'),
         });
       }
     }
@@ -981,6 +979,25 @@ class ModerationEngine {
     return { blocked: false };
   }
 
+  private resolvePenalty(
+    cfg: GroupConfig,
+    ruleKey: string,
+    fallback: ProtectionPenalty
+  ): ProtectionPenalty {
+    const custom = cfg.extraProtections?.punishments?.[ruleKey];
+    if (
+      custom === 'delete' ||
+      custom === 'warn' ||
+      custom === 'delete_warn' ||
+      custom === 'strike' ||
+      custom === 'mute' ||
+      custom === 'kick'
+    ) {
+      return custom;
+    }
+    return fallback;
+  }
+
   private async applyViolation(params: {
     tenantId: string;
     instanceId: string;
@@ -992,15 +1009,27 @@ class ModerationEngine {
     senderName: string;
     text: string;
     reason: string;
-    penalty: 'delete_warn' | 'strike' | 'mute' | 'kick';
+    penalty: ProtectionPenalty;
   }): Promise<{ blocked: boolean; reason: string }> {
     const { tenantId, instanceId, sock, group, globalAdminGroupJid, msg, senderJid, senderName, text, reason, penalty } = params;
-    await this.deleteMessageSafely(sock, group.groupJid, msg);
+    if (penalty !== 'warn') {
+      await this.deleteMessageSafely(sock, group.groupJid, msg);
+    }
 
     const mentionTag = `@${senderJid.split('@')[0].split(':')[0]}`;
-    let actionTaken = 'message_deleted';
+    let actionTaken = penalty === 'delete' ? 'message_deleted_silent' : penalty === 'warn' ? 'warned_only' : 'message_deleted';
 
-    if (penalty === 'kick') {
+    if (penalty === 'delete') {
+      // Exclusao silenciosa solicitada pela regra individual
+    } else if (penalty === 'warn') {
+      await sendQueue.sendHumanizedText(
+        instanceId,
+        sock,
+        group.groupJid,
+        `[AVISO] ${mentionTag}, atenção às regras do grupo.\nMotivo: ${reason}`,
+        { mentions: [senderJid], simulateTyping: true, readKey: msg?.key }
+      );
+    } else if (penalty === 'kick') {
       await this.kickMemberSafely(sock, group.groupJid, senderJid);
       actionTaken = 'deleted_and_kicked';
       await sendQueue.sendHumanizedText(
@@ -1095,38 +1124,16 @@ class ModerationEngine {
 
   public async incrementStrike(tenantId: string, group: GroupRecord, memberJid: string, memberName: string): Promise<number> {
     const resolved = await jidResolver.resolve(tenantId, memberJid);
-    const existing = await query<any>(
-      `SELECT id, warns_count, last_warn_at FROM community_members WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? LIMIT 1`,
-      [tenantId, group.groupJid, memberJid]
-    );
     const expireDays = Math.max(1, Number(group.config.strikeExpirationDays || 30));
-    if (existing.length > 0) {
-      const lastAt = existing[0].last_warn_at ? new Date(existing[0].last_warn_at).getTime() : 0;
-      const isExpired = lastAt > 0 && Date.now() - lastAt > expireDays * 24 * 60 * 60 * 1000;
-      const next = isExpired ? 1 : Number(existing[0].warns_count || 0) + 1;
-      await exec(
-        `UPDATE community_members SET warns_count = ?, last_warn_at = NOW(), member_name = COALESCE(?, member_name) WHERE id = ?`,
-        [next, memberName, existing[0].id]
-      );
-      return next;
-    }
-
-    await exec(
-      `INSERT INTO community_members (
-        id, tenant_id, community_id, group_jid, member_jid, member_phone, member_name,
-        presentation_status, joined_at, warns_count, last_warn_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'APPROVED', NOW(), 1, NOW())`,
-      [
-        uuidv4(),
-        tenantId,
-        group.communityId,
-        group.groupJid,
-        memberJid,
-        resolved.phoneNumber,
-        memberName,
-      ]
-    );
-    return 1;
+    return await groupsRepository.getOrIncrementStrike({
+      tenantId,
+      communityId: group.communityId,
+      groupJid: group.groupJid,
+      memberJid,
+      memberPhone: resolved.phoneNumber,
+      memberName,
+      expireDays,
+    });
   }
 
   public async deleteMessageSafely(sock: any, groupJid: string, msg: any): Promise<void> {
@@ -1155,30 +1162,25 @@ class ModerationEngine {
     mutedBy?: string
   ): Promise<void> {
     const expiresAt = minutes && minutes > 0 ? new Date(Date.now() + minutes * 60_000) : null;
-    await exec(
-      `INSERT INTO group_mutes (id, tenant_id, group_jid, member_jid, reason, muted_by, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE reason = VALUES(reason), muted_by = VALUES(muted_by), expires_at = VALUES(expires_at)`,
-      [uuidv4(), tenantId, groupJid, memberJid, reason || null, mutedBy || null, expiresAt]
-    );
-  }
-
-  public async unmuteUser(tenantId: string, groupJid: string, memberJid: string): Promise<void> {
-    await exec(`DELETE FROM group_mutes WHERE tenant_id = ? AND group_jid = ? AND member_jid = ?`, [
+    await moderationRepository.upsertGroupMute({
       tenantId,
       groupJid,
       memberJid,
-    ]);
+      reason,
+      mutedBy,
+      expiresAt,
+    });
+  }
+
+  public async unmuteUser(tenantId: string, groupJid: string, memberJid: string): Promise<void> {
+    await moderationRepository.deleteGroupMute(tenantId, groupJid, memberJid);
   }
 
   public async isUserMuted(tenantId: string, groupJid: string, memberJid: string): Promise<boolean> {
     try {
-      const rows = await query<any>(
-        `SELECT id, expires_at FROM group_mutes WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? LIMIT 1`,
-        [tenantId, groupJid, memberJid]
-      );
-      if (!rows.length) return false;
-      const exp = rows[0].expires_at ? new Date(rows[0].expires_at).getTime() : null;
+      const row = await moderationRepository.findGroupMute(tenantId, groupJid, memberJid);
+      if (!row) return false;
+      const exp = row.expires_at ? new Date(row.expires_at).getTime() : null;
       if (exp && Date.now() > exp) {
         await this.unmuteUser(tenantId, groupJid, memberJid);
         return false;
@@ -1190,32 +1192,15 @@ class ModerationEngine {
   }
 
   public async listMutedUsers(tenantId: string, groupJid: string): Promise<any[]> {
-    return query<any>(
-      `SELECT id, member_jid, reason, muted_by, expires_at, created_at
-       FROM group_mutes
-       WHERE tenant_id = ? AND group_jid = ? AND (expires_at IS NULL OR expires_at > NOW())`,
-      [tenantId, groupJid]
-    );
+    return moderationRepository.listActiveGroupMutes(tenantId, groupJid);
   }
 
   public async listAllTenantMutes(tenantId: string): Promise<any[]> {
-    await exec(`DELETE FROM group_mutes WHERE tenant_id = ? AND expires_at IS NOT NULL AND expires_at <= NOW()`, [
-      tenantId,
-    ]).catch(() => {});
-    return query<any>(
-      `SELECT m.id, m.group_jid, m.member_jid, m.reason, m.muted_by, m.expires_at, m.created_at,
-              COALESCE(g.name, m.group_jid) AS group_name
-       FROM group_mutes m
-       LEFT JOIN whatsapp_groups g ON g.tenant_id = m.tenant_id AND g.group_jid = m.group_jid
-       WHERE m.tenant_id = ?
-       ORDER BY m.created_at DESC
-       LIMIT 200`,
-      [tenantId]
-    );
+    return moderationRepository.listAllTenantMutesClean(tenantId);
   }
 
   public async unmuteById(tenantId: string, muteId: string): Promise<void> {
-    await exec(`DELETE FROM group_mutes WHERE id = ? AND tenant_id = ?`, [muteId, tenantId]);
+    await moderationRepository.deleteGroupMuteById(muteId, tenantId);
   }
 }
 

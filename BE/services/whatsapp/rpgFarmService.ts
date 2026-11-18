@@ -1,5 +1,4 @@
-import { v4 as uuidv4 } from 'uuid';
-import { exec, query } from '../../../BD/connection.js';
+import { economyRepository } from '../../repositories/economyRepository.js';
 import type { GroupConfig } from '../../types/index.js';
 import { economyService } from './economyService.js';
 
@@ -29,7 +28,7 @@ class RpgFarmService {
     const en = await economyService.consumeEnergy(tenantId, groupJid, memberJid, 10, cfg);
     if (!en.ok) return `⚡ Energia insuficiente (${en.energy}/10).`;
 
-    await exec(`UPDATE group_economy_users SET last_mine_at = NOW() WHERE id = ?`, [user.id]);
+    await economyRepository.markLastMineAt(user.id);
     if (Math.random() < 0.2) {
       return `⛏️ *MINERAÇÃO*\nVocê cavou fundo, mas só encontrou pedras desta vez!`;
     }
@@ -48,7 +47,7 @@ class RpgFarmService {
     const en = await economyService.consumeEnergy(tenantId, groupJid, memberJid, 10, cfg);
     if (!en.ok) return `⚡ Energia insuficiente (${en.energy}/10).`;
 
-    await exec(`UPDATE group_economy_users SET last_fish_at = NOW() WHERE id = ?`, [user.id]);
+    await economyRepository.markLastFishAt(user.id);
     const roll = Math.random() * 100;
     let acc = 0;
     let caught = FISHES[0];
@@ -81,56 +80,47 @@ class RpgFarmService {
       return `🌾 *FAZENDA — SEMENTES DISPONÍVEIS:*\n${list}`;
     }
 
-    const existing = await query<any>(
-      `SELECT id FROM group_farm_plots WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? LIMIT 1`,
-      [tenantId, groupJid, memberJid]
-    );
-    if (existing.length) return '🌱 Você já tem uma plantação em andamento! Use `!colher` ou `!fazenda`.';
+    const existing = await economyRepository.findFarmPlot(tenantId, groupJid, memberJid);
+    if (existing) return '🌱 Você já tem uma plantação em andamento! Use `!colher` ou `!fazenda`.';
 
     const user = await economyService.getOrCreateUser(tenantId, groupJid, memberJid, undefined, cfg.maxEnergy);
     if (user.wallet < crop.seedPrice) return `❌ Semente de ${crop.name} custa *${crop.seedPrice} ${cfg.currencyEmoji}*.`;
 
     await economyService.addWallet(tenantId, groupJid, memberJid, -crop.seedPrice, 'farm_seed', `Semente ${crop.name}`, cfg);
-    await exec(
-      `INSERT INTO group_farm_plots (id, tenant_id, group_jid, member_jid, plot_index, crop_id, planted_at, ready_at)
-       VALUES (?, ?, ?, ?, 0, ?, NOW(), DATE_ADD(NOW(), INTERVAL ? MINUTE))`,
-      [uuidv4(), tenantId, groupJid, memberJid, key, crop.minutes]
-    );
+    await economyRepository.createFarmPlot({
+      tenantId,
+      groupJid,
+      memberJid,
+      cropId: key,
+      growMinutes: crop.minutes,
+    });
     return `${crop.emoji} Você plantou *${crop.name}*! Estará pronto para \`!colher\` em *${crop.minutes} minutos*.`;
   }
 
   public async harvestCrop(tenantId: string, groupJid: string, memberJid: string, cfg: GroupConfig['economy']): Promise<string> {
     if (!cfg.modules.farm) return '❌ Fazenda desativada neste grupo.';
-    const rows = await query<any>(
-      `SELECT id, crop_id, ready_at FROM group_farm_plots WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? LIMIT 1`,
-      [tenantId, groupJid, memberJid]
-    );
-    if (!rows.length) return '🌱 Você não tem nada plantado! Use `!plantar` para começar.';
-    const plot = rows[0];
+    const plot = await economyRepository.findFarmPlot(tenantId, groupJid, memberJid);
+    if (!plot) return '🌱 Você não tem nada plantado! Use `!plantar` para começar.';
     const crop = CROPS[plot.crop_id] || CROPS.trigo;
     const readyMs = new Date(plot.ready_at).getTime();
     if (Date.now() < readyMs) {
       const minsLeft = Math.ceil((readyMs - Date.now()) / 60_000);
       return `⏳ Sua plantação de ${crop.emoji} *${crop.name}* ainda está crescendo! Faltam *${minsLeft} min*.`;
     }
-    await exec(`DELETE FROM group_farm_plots WHERE id = ?`, [plot.id]);
+    await economyRepository.deleteFarmPlot(plot.id);
     const res = await economyService.addWallet(tenantId, groupJid, memberJid, crop.sellPrice, 'farm_harvest', `Colheita ${crop.name}`, cfg);
     return `🌾 *COLHEITA REALIZADA!*\nVocê colheu ${crop.emoji} *${crop.name}* e ganhou *+${crop.sellPrice} ${cfg.currencyEmoji}*!\n💰 Carteira: *${res.newWallet}*`;
   }
 
   public async getFarmStatus(tenantId: string, groupJid: string, memberJid: string, cfg: GroupConfig['economy']): Promise<string> {
     if (!cfg.modules.farm) return '[FAZENDA] Fazenda desativada neste grupo.';
-    const rows = await query<any>(
-      `SELECT crop_id, ready_at FROM group_farm_plots WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? LIMIT 1`,
-      [tenantId, groupJid, memberJid]
-    );
+    const plot = await economyRepository.findFarmPlot(tenantId, groupJid, memberJid);
     const catalog = Object.entries(CROPS)
       .map(([k, v]) => `• \`!plantar ${k}\` (${v.seedPrice} -> ${v.sellPrice} em ${v.minutes}m)`)
       .join('\n');
-    if (!rows.length) {
+    if (!plot) {
       return `[FAZENDA] *SUA FAZENDA*\nStatus: Terreno livre para plantio.\n\n*Sementes disponíveis:*\n${catalog}`;
     }
-    const plot = rows[0];
     const crop = CROPS[plot.crop_id] || CROPS.trigo;
     const readyMs = new Date(plot.ready_at).getTime();
     const minsLeft = Math.max(0, Math.ceil((readyMs - Date.now()) / 60_000));
@@ -140,18 +130,9 @@ class RpgFarmService {
 
   // === RPG / DUNGEON / ARENA ===
   public async getOrCreateRpg(tenantId: string, groupJid: string, memberJid: string): Promise<any> {
-    const rows = await query<any>(
-      `SELECT * FROM group_rpg_profiles WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? LIMIT 1`,
-      [tenantId, groupJid, memberJid]
-    );
-    if (rows.length) return rows[0];
-    const id = uuidv4();
-    await exec(
-      `INSERT INTO group_rpg_profiles (id, tenant_id, group_jid, member_jid, hero_class, hp, max_hp, atk, def_stat, dungeon_floor)
-       VALUES (?, ?, ?, ?, 'Guerreiro', 100, 100, 18, 10, 1)`,
-      [id, tenantId, groupJid, memberJid]
-    );
-    return { id, hero_class: 'Guerreiro', hp: 100, max_hp: 100, atk: 18, def_stat: 10, dungeon_floor: 1, pet_name: null, pet_level: 1 };
+    const existing = await economyRepository.findRpgProfile(tenantId, groupJid, memberJid);
+    if (existing) return existing;
+    return await economyRepository.createRpgProfile(tenantId, groupJid, memberJid);
   }
 
   public async enterDungeon(tenantId: string, groupJid: string, memberJid: string, cfg: GroupConfig['economy']): Promise<string> {
@@ -166,10 +147,7 @@ class RpgFarmService {
 
     if (heroPower >= monsterPower) {
       const reward = 40 + floor * 25;
-      await exec(
-        `UPDATE group_rpg_profiles SET dungeon_floor = dungeon_floor + 1, atk = atk + 2, max_hp = max_hp + 5 WHERE id = ?`,
-        [hero.id]
-      );
+      await economyRepository.advanceRpgDungeon(hero.id, 2, 5, 0);
       const res = await economyService.addWallet(tenantId, groupJid, memberJid, reward, 'dungeon', `Dungeon andar ${floor}`, cfg);
       return `🏰 *DUNGEON — ANDAR ${floor} CONCLUÍDO!*\n⚔️ Você derrotou o guardião!\n🎁 Recompensa: *+${reward} ${cfg.currencyEmoji}* (+2 ATK)\n💰 Carteira: *${res.newWallet}*`;
     }
@@ -193,15 +171,8 @@ class RpgFarmService {
     const winnerJid = p1 >= p2 ? challengerJid : opponentJid;
     const loserJid = p1 >= p2 ? opponentJid : challengerJid;
 
-    await exec(`UPDATE group_economy_users SET elo = elo + 15, wins = wins + 1 WHERE tenant_id = ? AND group_jid = ? AND member_jid = ?`, [
-      tenantId,
-      groupJid,
-      winnerJid,
-    ]);
-    await exec(
-      `UPDATE group_economy_users SET elo = GREATEST(100, elo - 10), losses = losses + 1 WHERE tenant_id = ? AND group_jid = ? AND member_jid = ?`,
-      [tenantId, groupJid, loserJid]
-    );
+    await economyRepository.recordArenaWin(tenantId, groupJid, winnerJid);
+    await economyRepository.recordArenaLoss(tenantId, groupJid, loserJid);
     await economyService.addWallet(tenantId, groupJid, winnerJid, 50, 'arena', 'Vitória na Arena', cfg);
 
     const wTag = `@${winnerJid.split('@')[0].split(':')[0]}`;
@@ -227,9 +198,12 @@ class RpgFarmService {
     const choice = classChoiceRaw.toLowerCase().trim();
     if (choice && classesMap[choice]) {
       const c = classesMap[choice];
-      await exec(
-        `UPDATE group_rpg_profiles SET hero_class = ?, atk = GREATEST(atk, ?), def_stat = GREATEST(def_stat, ?), max_hp = GREATEST(max_hp, ?) WHERE id = ?`,
-        [c.label, c.atk, c.def, c.hp, hero.id]
+      await economyRepository.updateRpgClassStats(
+        hero.id,
+        c.label,
+        Math.max(Number(hero.atk || 0), c.atk),
+        Math.max(Number(hero.def_stat || 0), c.def),
+        Math.max(Number(hero.max_hp || 0), c.hp)
       );
       return `⚔️ *CLASSE ATUALIZADA!*\nAgora você é um *${c.label}* (ATK: ${c.atk} | DEF: ${c.def} | HP: ${c.hp})!`;
     }
@@ -260,7 +234,7 @@ class RpgFarmService {
 
     if (act === 'adotar' || (!hero.pet_name && act)) {
       const name = (act === 'adotar' ? petNameRaw : `${action} ${petNameRaw}`).trim().slice(0, 40) || 'Lobo Guardião';
-      await exec(`UPDATE group_rpg_profiles SET pet_name = ?, pet_level = 1 WHERE id = ?`, [name, hero.id]);
+      await economyRepository.adoptPet(hero.id, name);
       return `🐾 *MASCOTE ADOTADO!*\nSeu pet *${name}* (Nv. 1) agora acompanha você nas batalhas!`;
     }
 
@@ -271,7 +245,7 @@ class RpgFarmService {
       if (user.wallet < cost) return `❌ Custa *${cost} ${cfg.currencyEmoji}* para ${act} seu pet.`;
       await economyService.addWallet(tenantId, groupJid, memberJid, -cost, 'pet_train', `Treino pet ${hero.pet_name}`, cfg);
       const nextLvl = Number(hero.pet_level || 1) + 1;
-      await exec(`UPDATE group_rpg_profiles SET pet_level = ?, atk = atk + 2 WHERE id = ?`, [nextLvl, hero.id]);
+      await economyRepository.levelUpPet(hero.id, nextLvl);
       return `🐾 *${hero.pet_name}* subiu para o *Nível ${nextLvl}* (+2 ATK para você)!`;
     }
 
@@ -292,9 +266,7 @@ class RpgFarmService {
     const hero = await this.getOrCreateRpg(tenantId, groupJid, memberJid);
     const floor = Number(hero.dungeon_floor || 1);
     const reward = 55 + floor * 30;
-    await exec(`UPDATE group_rpg_profiles SET dungeon_floor = dungeon_floor + 1, atk = atk + 3, def_stat = def_stat + 2 WHERE id = ?`, [
-      hero.id,
-    ]);
+    await economyRepository.advanceRpgDungeon(hero.id, 3, 0, 2);
     const res = await economyService.addWallet(tenantId, groupJid, memberJid, reward, 'tower', `Torre Infinita #${floor}`, cfg);
     return `🗼 *TORRE INFINITA — ANDAR ${floor} SUPERADO!*\nSubiu para o andar *#${floor + 1}* (+3 ATK, +2 DEF) e ganhou *+${reward} ${cfg.currencyEmoji}*!\n💰 Carteira: *${res.newWallet}*`;
   }

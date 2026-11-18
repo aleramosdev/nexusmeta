@@ -1,12 +1,16 @@
-import { exec, query } from '../../../BD/connection.js';
 import { env } from '../../config/env.js';
+import { groupsRepository } from '../../repositories/groupsRepository.js';
+import { inboxRepository } from '../../repositories/inboxRepository.js';
 import { BRAZIL_AND_GLOBAL_TIMEZONES, formatNowInTimezone, isValidTimezone } from '../../utils/timezone.js';
+import { paymentService } from '../billing/paymentService.js';
 import { automationExtrasService } from './automationExtrasService.js';
 import { casinoService } from './casinoService.js';
 import type { CommandContext } from './commandRouter.js';
 import { economyService } from './economyService.js';
+import { emojiGoldService } from './emojiGoldService.js';
 import { funSocialService } from './funSocialService.js';
 import { gamesChatService } from './gamesChatService.js';
+import { mediaDownloadService } from './mediaDownloadService.js';
 import { mediaStickerToolsService } from './mediaStickerToolsService.js';
 import { moderationEngine } from './moderationEngine.js';
 import { rpgFarmService } from './rpgFarmService.js';
@@ -180,9 +184,10 @@ function replyWithOverride(
 }
 
 async function saveGroupConfig(ctx: CommandContext): Promise<void> {
-  await exec(
-    `UPDATE whatsapp_groups SET config_json = ? WHERE tenant_id = ? AND group_jid = ?`,
-    [JSON.stringify(ctx.group.config), ctx.tenantId, ctx.group.groupJid]
+  await groupsRepository.updateGroupConfigByJid(
+    ctx.tenantId,
+    ctx.group.groupJid,
+    JSON.stringify(ctx.group.config)
   );
 }
 
@@ -841,10 +846,9 @@ class GroupModulesCommandHandler {
     if (cmd === 'top5') {
       if (!cfg.fun.enabled) return true;
       const theme = args.join(' ').trim() || 'Mais Lendários do Grupo';
-      const members = await query<any>(
-        `SELECT member_jid, member_name FROM member_engagement WHERE tenant_id = ? AND group_jid = ? ORDER BY RAND() LIMIT 5`,
-        [ctx.tenantId, ctx.group.groupJid]
-      ).catch(() => []);
+      const members = await groupsRepository
+        .listRandomEngagementMembers(ctx.tenantId, ctx.group.groupJid, 5)
+        .catch(() => []);
       if (!members.length) {
         await replyWithOverride(ctx, `🏆 *TOP 5 — ${theme.toUpperCase()}*\n1. ${senderName}`, customReplyIfSet);
         return true;
@@ -862,49 +866,42 @@ class GroupModulesCommandHandler {
 
     if (cmd === 'akinator') {
       if (!cfg.fun.enabled || !cfg.fun.chatGamesEnabled) return true;
-      const q = args.join(' ').trim();
-      const characters = [
-        'Goku (Dragon Ball)', 'Naruto Uzumaki', 'Luffy (One Piece)', 'Homem-Aranha',
-        'Batman', 'Neymar Jr.', 'Cristiano Ronaldo', 'Messi', 'Chaves', 'Homem de Ferro',
-      ];
-      if (!q) {
-        await replyWithOverride(
-          ctx,
-          `🧞 *AKINATOR NO CHAT*\nPense em um personagem famoso e digite:\n\`!akinator <dica ou característica>\`\nEx: \`!akinator herói de armadura vermelha\``,
-          customReplyIfSet
-        );
-        return true;
-      }
-      const pick = characters[Math.floor(Math.random() * characters.length)];
-      await replyWithOverride(
-        ctx,
-        `🧞 *O GÊNIO AKINATOR ANALISOU SUA DICA:*\n_"${q}"_\n\n🔮 Eu aposto que você pensou em: *${pick}*!`,
-        customReplyIfSet
+      const input = args.join(' ').trim();
+      const replyText = await gamesChatService.playAkinator(
+        ctx.tenantId,
+        ctx.group.groupJid,
+        ctx.senderJid,
+        input
       );
+      await replyWithOverride(ctx, replyText, customReplyIfSet);
       return true;
     }
 
-    if (cmd === 'velha' || cmd === 'damas') {
+    if (cmd === 'velha') {
       if (!cfg.fun.enabled || !cfg.fun.chatGamesEnabled) return true;
       const target = extractTarget(ctx, args);
-      const label = cmd === 'velha' ? 'JOGO DA VELHA (❌ vs ⭕)' : 'DAMAS NO CHAT (⚫ vs ⚪)';
-      if (!target) {
-        await reply(ctx, `🎮 *${label}*\nDesafie um membro com \`!${cmd} @amigo\`!`);
-        return true;
-      }
-      const p1 = `@${ctx.senderJid.split('@')[0].split(':')[0]}`;
-      const p2 = `@${target.split('@')[0].split(':')[0]}`;
-      const winner = Math.random() < 0.5 ? p1 : p2;
-      const board =
-        cmd === 'velha'
-          ? `❌ | ⭕ | ❌\n─────────\n⭕ | ❌ | ⭕\n─────────\n❌ | ⬜ | ⭕`
-          : `⚫ ⬜ ⚫ ⬜\n⬜ ⚪ ⬜ ⚫\n⚫ ⬜ ⚪ ⬜\n⬜ ⚪ ⬜ ⚪`;
-      await replyWithOverride(
-        ctx,
-        `🎮 *${label}*\nDisputa: ${p1} vs ${p2}\n\n${board}\n\n🏆 Vitória de ${winner}!`,
-        customReplyIfSet,
-        [ctx.senderJid, target]
+      const res = await gamesChatService.playVelha(
+        ctx.tenantId,
+        ctx.group.groupJid,
+        ctx.senderJid,
+        args[0] || '',
+        target
       );
+      await replyWithOverride(ctx, res.text, customReplyIfSet, res.mentions);
+      return true;
+    }
+
+    if (cmd === 'damas') {
+      if (!cfg.fun.enabled || !cfg.fun.chatGamesEnabled) return true;
+      const target = extractTarget(ctx, args);
+      const res = await gamesChatService.playDamas(
+        ctx.tenantId,
+        ctx.group.groupJid,
+        ctx.senderJid,
+        args,
+        target
+      );
+      await replyWithOverride(ctx, res.text, customReplyIfSet, res.mentions);
       return true;
     }
 
@@ -943,24 +940,49 @@ class GroupModulesCommandHandler {
     // =========================================================================
     // 5. MÍDIA, FIGURINHAS (!s, !ttp, !brat, !fig*), EFEITOS, ÁUDIO & PESQUISA
     // =========================================================================
+    const stickerExif = {
+      packName: cfg.autoSticker?.packName || ctx.group.name || 'NexusWA',
+      authorName: cfg.autoSticker?.authorName || 'NexusWA',
+    };
+
     if (cmd === 'sticker') {
-      const imgBuf = await mediaStickerToolsService.extractImageBufferFromMsg(ctx.msg);
-      if (imgBuf) {
-        const webp = await mediaStickerToolsService.imageBufferToWebpSticker(imgBuf);
+      const media = await mediaStickerToolsService.extractMediaForStickerFromMsg(ctx.msg);
+      if (media?.kind === 'video') {
+        const animWebp = await mediaStickerToolsService.videoBufferToAnimatedWebp(media.buffer, stickerExif);
+        if (animWebp) {
+          await sendQueue.enqueue(ctx.instanceId, () =>
+            ctx.sock.sendMessage(ctx.group.groupJid, { sticker: animWebp }, { quoted: ctx.msg })
+          );
+          if (cfg.autoSticker?.deleteOriginal && ctx.group.botIsAdmin) {
+            await moderationEngine.deleteMessageSafely(ctx.sock, ctx.group.groupJid, ctx.msg);
+          }
+          return true;
+        }
+        await reply(
+          ctx,
+          '⚠️ Vídeo/GIF detectado, mas o conversor animado `ffmpeg` não está disponível neste servidor no momento.'
+        );
+        return true;
+      }
+      if (media?.kind === 'image') {
+        const webp = await mediaStickerToolsService.imageBufferToWebpSticker(media.buffer, stickerExif);
         await sendQueue.enqueue(ctx.instanceId, () =>
           ctx.sock.sendMessage(ctx.group.groupJid, { sticker: webp }, { quoted: ctx.msg })
         );
+        if (cfg.autoSticker?.deleteOriginal && ctx.group.botIsAdmin) {
+          await moderationEngine.deleteMessageSafely(ctx.sock, ctx.group.groupJid, ctx.msg);
+        }
         return true;
       }
       const textArg = args.join(' ').trim();
       if (textArg) {
-        const webp = await mediaStickerToolsService.createTextStickerWebp(textArg, 'ttp');
+        const webp = await mediaStickerToolsService.createTextStickerWebp(textArg, 'ttp', stickerExif);
         await sendQueue.enqueue(ctx.instanceId, () =>
           ctx.sock.sendMessage(ctx.group.groupJid, { sticker: webp }, { quoted: ctx.msg })
         );
         return true;
       }
-      await reply(ctx, '🎭 Envie ou responda a uma imagem com `!s` (ou digite `!s seu texto` para criar figurinha de texto).');
+      await reply(ctx, '🎭 Envie ou responda a uma imagem/vídeo/GIF com `!s` (ou digite `!s seu texto` para criar figurinha de texto).');
       return true;
     }
 
@@ -971,7 +993,7 @@ class GroupModulesCommandHandler {
         return true;
       }
       const style = cmd === 'brat' ? 'brat' : normalized === 'attp' ? 'attp' : 'ttp';
-      const webp = await mediaStickerToolsService.createTextStickerWebp(textArg, style);
+      const webp = await mediaStickerToolsService.createTextStickerWebp(textArg, style, stickerExif);
       await sendQueue.enqueue(ctx.instanceId, () =>
         ctx.sock.sendMessage(ctx.group.groupJid, { sticker: webp }, { quoted: ctx.msg })
       );
@@ -981,8 +1003,10 @@ class GroupModulesCommandHandler {
     if (cmd === 'figpronta') {
       const catKey = ['figanime', 'figmeme', 'figemoji', 'figdesenho', 'figraiva'].includes(normalized)
         ? normalized
-        : `fig${(args[0] || 'meme').toLowerCase()}`;
-      const webp = await mediaStickerToolsService.createThemedStickerWebp(catKey);
+        : args[0]
+        ? `fig${args[0].toLowerCase()}`
+        : 'figpronta';
+      const webp = await mediaStickerToolsService.createThemedStickerWebp(catKey, stickerExif);
       await sendQueue.enqueue(ctx.instanceId, () =>
         ctx.sock.sendMessage(ctx.group.groupJid, { sticker: webp }, { quoted: ctx.msg })
       );
@@ -1018,22 +1042,79 @@ class GroupModulesCommandHandler {
         return true;
       }
       const isUrl = /^https?:\/\//i.test(q);
-      const searchUrl = isUrl ? q : `https://music.youtube.com/search?q=${encodeURIComponent(q)}`;
+      const dl = await mediaDownloadService.downloadMedia(q, isUrl ? 'auto' : 'audio');
+      if (!dl.ok) {
+        await reply(ctx, `❌ ${dl.reason || 'Não foi possível processar esta mídia.'}`);
+        return true;
+      }
+      if (dl.buffer && dl.kind === 'audio') {
+        await sendQueue.enqueue(ctx.instanceId, async () => {
+          await ctx.sock.sendPresenceUpdate?.('recording', ctx.group.groupJid).catch(() => {});
+          await ctx.sock.sendMessage(
+            ctx.group.groupJid,
+            { audio: dl.buffer!, mimetype: dl.mimetype || 'audio/mpeg', ptt: false },
+            { quoted: ctx.msg }
+          );
+        });
+        return true;
+      }
+      if (dl.buffer && dl.kind === 'video') {
+        await sendQueue.enqueue(ctx.instanceId, async () => {
+          await ctx.sock.sendPresenceUpdate?.('composing', ctx.group.groupJid).catch(() => {});
+          await ctx.sock.sendMessage(
+            ctx.group.groupJid,
+            {
+              video: dl.buffer!,
+              mimetype: dl.mimetype || 'video/mp4',
+              caption: `🎬 *${dl.title}* (${dl.platform.toUpperCase()})`,
+            },
+            { quoted: ctx.msg }
+          );
+        });
+        return true;
+      }
       await replyWithOverride(
         ctx,
-        `🎵 *CENTRAL DE MÍDIA & DOWNLOAD*\n• Busca/ Alvo: *${q}*\n• Acesso direto: ${searchUrl}`,
+        `🎵 *CENTRAL DE MÍDIA & DOWNLOAD (${dl.platform.toUpperCase()})*\n• Título: *${dl.title}*${
+          dl.author ? `\n• Canal/Artista: *${dl.author}*` : ''
+        }\n• Acesso direto: ${dl.url}`,
         customReplyIfSet
       );
       return true;
     }
 
     if (cmd === 'voz') {
-      const textToSay = args.join(' ').trim();
-      if (!textToSay) {
-        await reply(ctx, '🎚️ Uso: `!voz <texto para narrar no grupo>`');
+      const knownFilters = new Set(['esquilo', 'grave', 'robo', 'rapido', 'lento', 'normal']);
+      const firstWord = (args[0] || '').toLowerCase();
+      const filter = knownFilters.has(firstWord) ? firstWord : 'normal';
+      const textToSay = (knownFilters.has(firstWord) ? args.slice(1) : args).join(' ').trim();
+      const quotedAudio = await mediaStickerToolsService.extractAudioBufferFromMsg(ctx.msg);
+
+      if (!textToSay && !quotedAudio) {
+        await reply(
+          ctx,
+          '🎚️ Uso: `!voz <texto>` ou `!voz esquilo|grave|robo|rapido|lento <texto>` (ou responda a um áudio com `!voz grave`).'
+        );
         return true;
       }
-      await replyWithOverride(ctx, `🎙️ *[ÁUDIO/VOZ]* _"${textToSay}"_`, customReplyIfSet);
+
+      const synth = await mediaStickerToolsService.generateVoiceAudio({
+        text: textToSay || undefined,
+        inputAudioBuffer: quotedAudio,
+        filter,
+      });
+      if (synth?.buffer) {
+        await sendQueue.enqueue(ctx.instanceId, async () => {
+          await ctx.sock.sendPresenceUpdate?.('recording', ctx.group.groupJid).catch(() => {});
+          await ctx.sock.sendMessage(
+            ctx.group.groupJid,
+            { audio: synth.buffer, mimetype: synth.mimetype, ptt: true },
+            { quoted: ctx.msg }
+          );
+        });
+        return true;
+      }
+      await replyWithOverride(ctx, `🎙️ *[ÁUDIO/VOZ ${filter.toUpperCase()}]* _"${textToSay}"_`, customReplyIfSet);
       return true;
     }
 
@@ -1043,9 +1124,18 @@ class GroupModulesCommandHandler {
         await reply(ctx, '🔍 Uso: `!letra <artista - nome da música>`');
         return true;
       }
+      const lyr = await mediaDownloadService.fetchLyrics(song);
+      if (lyr.found && lyr.lyrics) {
+        await replyWithOverride(
+          ctx,
+          `🎶 *LETRA: ${lyr.title || song}*${lyr.artist ? ` — _${lyr.artist}_` : ''}\n\n${lyr.lyrics}`,
+          customReplyIfSet
+        );
+        return true;
+      }
       await replyWithOverride(
         ctx,
-        `🎶 *BUSCA DE LETRA: ${song.toUpperCase()}*\nConfira a letra completa em: https://www.letras.mus.br/?q=${encodeURIComponent(song)}`,
+        `🎶 *BUSCA DE LETRA: ${song.toUpperCase()}*\nConfira a letra completa em: ${lyr.fallbackUrl}`,
         customReplyIfSet
       );
       return true;
@@ -1057,9 +1147,18 @@ class GroupModulesCommandHandler {
         await reply(ctx, '🔍 Uso: `!pesquisar <tema ou dúvida>`');
         return true;
       }
+      const info = await mediaDownloadService.fetchSearchSummary(q);
+      if (info.found && info.extract) {
+        await replyWithOverride(
+          ctx,
+          `🔍 *${info.title || q}*\n\n${info.extract}\n\n🔗 Leia mais: ${info.url}\n🌐 Google: ${info.googleUrl}`,
+          customReplyIfSet
+        );
+        return true;
+      }
       await replyWithOverride(
         ctx,
-        `🔍 *PESQUISA RÁPIDA: ${q.toUpperCase()}*\n• Wikipedia PT: https://pt.wikipedia.org/wiki/Especial:Pesquisar?search=${encodeURIComponent(q)}\n• Google: https://www.google.com/search?q=${encodeURIComponent(q)}`,
+        `🔍 *PESQUISA RÁPIDA: ${q.toUpperCase()}*\n• Wikipedia PT: ${info.wikiSearchUrl}\n• Google: ${info.googleUrl}`,
         customReplyIfSet
       );
       return true;
@@ -1135,27 +1234,48 @@ class GroupModulesCommandHandler {
     }
 
     if (cmd === 'aluguel' || cmd === 'renovar') {
-      const rentalRows = await query<any>(
-        `SELECT * FROM group_rentals WHERE tenant_id = ? AND group_jid = ? LIMIT 1`,
-        [ctx.tenantId, ctx.group.groupJid]
-      ).catch(() => []);
-      const rental = rentalRows[0];
+      const rental = await inboxRepository.findGroupRental(ctx.tenantId, ctx.group.groupJid).catch(() => null);
       const price = Number(cfg.groupRental?.priceMonthly || 30).toFixed(2);
       const expStr = rental?.expires_at
         ? new Date(rental.expires_at).toLocaleDateString('pt-BR')
         : 'Sem vencimento restritivo';
 
       if (cmd === 'renovar') {
-        const pixPayload = `00020126580014BR.GOV.BCB.PIX0136nexuswa-renovacao-${ctx.group.id.slice(0, 8)}5204000053039865405${price}5802BR5913NEXUSWA BOT6009SAO PAULO62070503***6304ABCD`;
-        await replyWithOverride(
-          ctx,
+        const pix = await paymentService
+          .createGroupRentalPix({
+            tenantId: ctx.tenantId,
+            groupJid: ctx.group.groupJid,
+            groupName: ctx.group.name,
+            amount: Number(price),
+            days: 30,
+            payerName: senderName,
+          })
+          .catch(() => null);
+
+        const pixPayload =
+          pix?.qrCode ||
+          `00020126580014BR.GOV.BCB.PIX0136nexuswa-renovacao-${ctx.group.id.slice(0, 8)}5204000053039865405${price}5802BR5913NEXUSWA BOT6009SAO PAULO62070503***6304ABCD`;
+        const captionText =
           `💳 *RENOVAÇÃO AUTOMÁTICA POR PIX — ${ctx.group.name}*\n\n` +
-            `• Valor Mensal: *R$ ${price}*\n` +
-            `• Vencimento Atual: *${expStr}*\n\n` +
-            `📋 *PIX Copia e Cola:*\n\`${pixPayload}\`\n\n` +
-            `Assim que o pagamento for confirmado pelo webhook do Mercado Pago, o vencimento do grupo é renovado automaticamente por +30 dias!`,
-          customReplyIfSet
-        );
+          `• Valor Mensal: *R$ ${price}*\n` +
+          `• Vencimento Atual: *${expStr}*\n` +
+          `• Origem: *${pix?.isLiveMercadoPago ? 'Mercado Pago PIX Oficial' : 'Chave PIX Offline (Configure Token MP no Admin)'}*\n\n` +
+          `📋 *PIX Copia e Cola:*\n\`${pixPayload}\`\n\n` +
+          `Assim que o pagamento for confirmado pelo webhook do Mercado Pago, o vencimento do grupo é renovado automaticamente por +30 dias!`;
+
+        if (pix?.qrCodeBase64) {
+          const qrBuf = Buffer.from(pix.qrCodeBase64.replace(/^data:image\/[^;]+;base64,/i, ''), 'base64');
+          await sendQueue.enqueue(ctx.instanceId, async () => {
+            await ctx.sock.sendPresenceUpdate?.('composing', ctx.group.groupJid).catch(() => {});
+            await ctx.sock.sendMessage(
+              ctx.group.groupJid,
+              { image: qrBuf, caption: captionText },
+              { quoted: ctx.msg }
+            );
+          });
+          return true;
+        }
+        await replyWithOverride(ctx, captionText, customReplyIfSet);
         return true;
       }
 
@@ -1193,7 +1313,7 @@ class GroupModulesCommandHandler {
       'slot', 'double', 'aviator', 'caixa', 'corrida', 'blackjack', 'jackpot', 'bicho', 'bingo',
       'minerar', 'pescar', 'plantar', 'colher', 'fazenda', 'dungeon', 'arena',
       'rpg', 'pet', 'torre', 'boss',
-      'cofre', 'loteria', 'chuva', 'conquistas', 'energia', 'emprestimo', 'investir', 'craft', 'mercado', 'duelo', 'vinganca', 'missoes',
+      'cofre', 'loteria', 'chuva', 'conquistas', 'energia', 'emprestimo', 'investir', 'craft', 'mercado', 'duelo', 'vinganca', 'missoes', 'emojigold',
     ]);
     if (ecoCmds.has(cmd)) {
       if (!cfg.economy.enabled) {
@@ -1388,11 +1508,40 @@ class GroupModulesCommandHandler {
         return true;
       }
       if (cmd === 'cofre') {
+        const numericArg = args.find((a) => /^\d+$/.test(a)) || args[1] || '';
+        const target = extractTarget(ctx, args);
         await replyWithOverride(
           ctx,
-          await economyService.handleVault(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, args[0] || '', args[1] || '', ecoCfg),
-          customReplyIfSet
+          await economyService.handleVault(
+            ctx.tenantId,
+            ctx.group.groupJid,
+            ctx.senderJid,
+            args[0] || '',
+            numericArg,
+            ecoCfg,
+            ctx.isAdmin,
+            target
+          ),
+          customReplyIfSet,
+          target ? [target] : undefined
         );
+        return true;
+      }
+      if (cmd === 'emojigold') {
+        if (!ecoCfg.modules.emojiGold) {
+          await reply(ctx, '❌ O módulo Emoji Gold está desativado neste grupo.');
+          return true;
+        }
+        if (!ctx.isAdmin) {
+          await reply(ctx, '🔒 Apenas administradores podem lançar um desafio manual de `!emojigold`.');
+          return true;
+        }
+        await emojiGoldService.spawnChallengeForGroup({
+          tenantId: ctx.tenantId,
+          instanceId: ctx.instanceId,
+          sock: ctx.sock,
+          group: ctx.group,
+        });
         return true;
       }
       if (cmd === 'loteria') {

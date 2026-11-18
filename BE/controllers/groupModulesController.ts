@@ -1,8 +1,8 @@
 import type { Request, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
-import { exec, query } from '../../BD/connection.js';
 import { NotFoundError, ValidationError } from '../middlewares/http.middleware.js';
+import { groupsRepository } from '../repositories/groupsRepository.js';
 import { workspaceRepository } from '../repositories/workspaceRepository.js';
 import { automationExtrasService } from '../services/whatsapp/automationExtrasService.js';
 import { economyService } from '../services/whatsapp/economyService.js';
@@ -116,11 +116,15 @@ class GroupModulesController {
     const groupJid = decodeURIComponent(String(req.params.groupJid));
     const { triggers, matchMode, replyType, replyPayload } = req.body as z.infer<typeof createAutoResponseSchema>;
     const id = uuidv4();
-    await exec(
-      `INSERT INTO group_auto_responses (id, tenant_id, group_jid, trigger_words_json, match_mode, reply_type, reply_payload, is_active)
-       VALUES (?, ?, ?, ?, ?, ?, ?, TRUE)`,
-      [id, tenantId, groupJid, JSON.stringify(triggers), matchMode || 'contains', replyType || 'text', String(replyPayload)]
-    );
+    await groupsRepository.createGroupAutoResponse({
+      id,
+      tenantId,
+      groupJid,
+      triggersJson: JSON.stringify(triggers),
+      matchMode: matchMode || 'contains',
+      replyType: replyType || 'text',
+      replyPayload: String(replyPayload),
+    });
     res.json({ success: true, id });
   }
 
@@ -132,7 +136,7 @@ class GroupModulesController {
 
     if (b.isActive !== undefined) {
       sets.push('is_active = ?');
-      params.push(Boolean(b.isActive));
+      params.push(b.isActive ? 1 : 0);
     }
     if (b.triggers !== undefined) {
       sets.push('trigger_words_json = ?');
@@ -154,14 +158,13 @@ class GroupModulesController {
     if (!sets.length) {
       throw new ValidationError('Informe ao menos um campo para atualizar na auto-resposta.');
     }
-    params.push(req.params.id, tenantId);
-    await exec(`UPDATE group_auto_responses SET ${sets.join(', ')} WHERE id = ? AND tenant_id = ?`, params);
+    await groupsRepository.updateGroupAutoResponse(req.params.id, tenantId, sets, params);
     res.json({ success: true });
   }
 
   public async deleteAutoResponse(req: Request, res: Response): Promise<void> {
     const tenantId = resolveTenantId(req);
-    await exec(`DELETE FROM group_auto_responses WHERE id = ? AND tenant_id = ?`, [req.params.id, tenantId]);
+    await groupsRepository.deleteGroupAutoResponse(req.params.id, tenantId);
     res.json({ success: true });
   }
 
@@ -251,52 +254,36 @@ class GroupModulesController {
   public async listStickerCommands(req: Request, res: Response): Promise<void> {
     const tenantId = resolveTenantId(req);
     const groupJid = decodeURIComponent(String(req.params.groupJid));
-    const items = await query<any>(
-      `SELECT id, sha256, command_text, created_by, created_at
-       FROM group_sticker_commands
-       WHERE tenant_id = ? AND (group_jid = ? OR group_jid = '*')
-       ORDER BY created_at DESC LIMIT 100`,
-      [tenantId, groupJid]
-    );
+    const items = await groupsRepository.listStickerCommands(tenantId, groupJid);
     res.json({ success: true, items });
   }
 
   public async updateStickerCommand(req: Request, res: Response): Promise<void> {
     const tenantId = resolveTenantId(req);
     const { commandText } = req.body as z.infer<typeof updateStickerCmdSchema>;
-    const rows = await query<any>(`SELECT id FROM group_sticker_commands WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      req.params.id,
-      tenantId,
-    ]);
-    if (!rows.length) {
+    const found = await groupsRepository.findStickerCommandById(req.params.id, tenantId);
+    if (!found) {
       throw new NotFoundError('Sticker-comando não encontrado.');
     }
-    await exec(`UPDATE group_sticker_commands SET command_text = ? WHERE id = ? AND tenant_id = ?`, [
-      commandText,
-      req.params.id,
-      tenantId,
-    ]);
+    await groupsRepository.updateStickerCommandText(req.params.id, tenantId, commandText);
     res.json({ success: true });
   }
 
   public async deleteStickerCommand(req: Request, res: Response): Promise<void> {
     const tenantId = resolveTenantId(req);
-    await exec(`DELETE FROM group_sticker_commands WHERE id = ? AND tenant_id = ?`, [req.params.id, tenantId]);
+    await groupsRepository.deleteStickerCommandById(req.params.id, tenantId);
     res.json({ success: true });
   }
 
   public async getRankings(req: Request, res: Response): Promise<void> {
     const tenantId = resolveTenantId(req);
     const groupJid = decodeURIComponent(String(req.params.groupJid));
-    const [levels, economy, rentalRows] = await Promise.all([
+    const [levels, economy, rental] = await Promise.all([
       levelingService.getRanking(tenantId, groupJid, 'total', 15),
       economyService.getRichRanking(tenantId, groupJid, 15),
-      query<any>(`SELECT status, expires_at, last_paid_at FROM group_rentals WHERE tenant_id = ? AND group_jid = ? LIMIT 1`, [
-        tenantId,
-        groupJid,
-      ]),
+      groupsRepository.findGroupRentalSummary(tenantId, groupJid),
     ]);
-    res.json({ success: true, levels, economy, rental: rentalRows[0] || null });
+    res.json({ success: true, levels, economy, rental: rental || null });
   }
 }
 

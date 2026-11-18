@@ -5,6 +5,7 @@ import { LiquidButton, RippleButton } from '@/components/animate-ui/buttons/Anim
 import { AnimatedCard, AnimatedSwitch } from '@/components/animate-ui/components/AnimatedPrimitives';
 import { GradientText, TypingText } from '@/components/animate-ui/text/AnimatedText';
 import { AnimatedIconsax } from '@/components/icons/AnimatedIconsax';
+import { SectionGuideBanner } from '@/components/SectionGuideBanner';
 import { AiRouterPanel } from '@/components/AiRouterPanel';
 import type { AiUsageBreakdown, AppTab, DeepNavigationTarget, WhatsAppGroup } from '@/types';
 
@@ -24,7 +25,7 @@ const FEATURE_LABELS: Record<string, string> = {
 };
 
 export function AiTab({
-  onNavigate: _onNavigate,
+  onNavigate,
 }: {
   onNavigate?: (tab: AppTab, target?: DeepNavigationTarget) => void;
 } = {}) {
@@ -506,11 +507,11 @@ export function AiTab({
   };
 
   const SUB_TABS: Array<{ id: AiSectionTab; label: string; hint: string }> = [
-    { id: 'identidade', label: '1. Identidade & Visual', hint: 'Nome, foto, aparência e figurinhas' },
-    { id: 'personalidade', label: '2. Personalidade & Estilo', hint: 'Tom de voz, humor, emojis e regras' },
-    { id: 'conhecimento', label: '3. Conhecimento & FAQ', hint: 'O que sua IA sabe sobre seu negócio' },
-    { id: 'playground', label: '4. Testar IA', hint: 'Converse e teste antes de usar nos grupos' },
-    { id: 'chaves', label: '5. Chaves API & Consumo', hint: 'Gemini, outros provedores e uso' },
+    { id: 'identidade', label: '03.1 · Identidade & Visual', hint: 'Nome, foto, aparência e figurinhas' },
+    { id: 'personalidade', label: '03.2 · Personalidade & Estilo', hint: 'Tom de voz, humor, emojis e regras' },
+    { id: 'conhecimento', label: '03.3 · Conhecimento & FAQ', hint: 'O que sua IA sabe sobre seu negócio' },
+    { id: 'playground', label: '03.4 · Testar IA', hint: 'Converse e teste antes de usar nos grupos' },
+    { id: 'chaves', label: '03.5 · Chaves API & Consumo', hint: 'Gemini, outros provedores e uso' },
   ];
 
   return (
@@ -531,7 +532,7 @@ export function AiTab({
           </div>
           <div className="min-w-0">
             <h1 className="text-xl md:text-2xl font-bold tracking-tight truncate">
-              <GradientText text={`Inteligência Artificial — ${aiName || 'Sua IA'}`} />
+              <GradientText text={`03 · Inteligência Artificial — ${aiName || 'Sua IA'}`} />
             </h1>
             <p className="text-xs text-[var(--muted)] truncate">
               {aiRoleTitle || 'Assistente Inteligente'} • Configure em passos simples o visual, jeito de falar e conhecimento.
@@ -578,6 +579,20 @@ export function AiTab({
           {feedback.text}
         </div>
       )}
+
+      {/* Guia para Iniciantes / Modo Fácil */}
+      <SectionGuideBanner
+        title="03 · Como configurar sua Inteligência Artificial sem gastar à toa"
+        summary="Aqui você escolhe a foto/avatar da IA, gera figurinhas personalizadas, define a personalidade dela nos grupos e conecta sua chave gratuita ou paga."
+        faqCategory="Inteligência Artificial"
+        icon="magic"
+        steps={[
+          { title: '03.1 Avatar & Figurinhas', detail: 'Anexe ou gere um avatar com IA e transforme-o em figurinhas WebP.' },
+          { title: '03.2 Personalidade', detail: 'Defina o tom humano, temperatura e regras do moderador.' },
+          { title: '03.5 Chaves & Failover', detail: 'Adicione Gemini, Groq ou OpenAI para failover automático.' },
+        ]}
+        onNavigate={onNavigate}
+      />
 
       {/* Navegação por passos simples */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">

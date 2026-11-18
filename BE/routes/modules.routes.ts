@@ -1,20 +1,37 @@
 import { Router } from 'express';
+import { modulesController } from '../controllers/modulesController.js';
 import {
   applyPresetSchema,
   bulkTemplatesSchema,
-  modulesController,
+  emptyBodyDto,
+  emptyQueryDto,
+  moduleIdParamDto,
+  presetIdParamDto,
+  resetModuleBodyDto,
   toggleModuleSchema,
   updatePresetAutoRespSchema,
-} from '../controllers/modulesController.js';
+} from '../dto/index.js';
 import { requireActiveSubscription, requireAuth } from '../middlewares/auth.middleware.js';
 import { asyncHandler, validateRequest } from '../middlewares/http.middleware.js';
 
 const router = Router();
 router.use(requireAuth);
 
-router.get('/', asyncHandler(modulesController.listModules.bind(modulesController)));
-router.get('/arcade-catalog', asyncHandler(modulesController.listArcadeCatalog.bind(modulesController)));
-router.get('/auto-response-presets', asyncHandler(modulesController.listAutoResponsePresets.bind(modulesController)));
+router.get(
+  '/',
+  validateRequest({ query: emptyQueryDto }),
+  asyncHandler(modulesController.listModules.bind(modulesController))
+);
+router.get(
+  '/arcade-catalog',
+  validateRequest({ query: emptyQueryDto }),
+  asyncHandler(modulesController.listArcadeCatalog.bind(modulesController))
+);
+router.get(
+  '/auto-response-presets',
+  validateRequest({ query: emptyQueryDto }),
+  asyncHandler(modulesController.listAutoResponsePresets.bind(modulesController))
+);
 
 router.post(
   '/apply-preset',
@@ -25,17 +42,19 @@ router.post(
 router.post(
   '/auto-response-presets/reset',
   requireActiveSubscription,
+  validateRequest({ body: emptyBodyDto }),
   asyncHandler(modulesController.resetAutoResponsePresets.bind(modulesController))
 );
 router.patch(
   '/auto-response-presets/:presetId',
   requireActiveSubscription,
-  validateRequest({ body: updatePresetAutoRespSchema }),
+  validateRequest({ params: presetIdParamDto, body: updatePresetAutoRespSchema }),
   asyncHandler(modulesController.updateAutoResponsePreset.bind(modulesController))
 );
 router.delete(
   '/auto-response-presets/:presetId',
   requireActiveSubscription,
+  validateRequest({ params: presetIdParamDto }),
   asyncHandler(modulesController.deleteAutoResponsePreset.bind(modulesController))
 );
 router.post(
@@ -48,10 +67,20 @@ router.post(
 router.patch(
   '/:moduleId/toggle',
   requireActiveSubscription,
-  validateRequest({ body: toggleModuleSchema }),
+  validateRequest({ params: moduleIdParamDto, body: toggleModuleSchema }),
   asyncHandler(modulesController.toggleModule.bind(modulesController))
 );
-router.post('/:moduleId/reset', requireActiveSubscription, asyncHandler(modulesController.resetModule.bind(modulesController)));
-router.delete('/:moduleId', requireActiveSubscription, asyncHandler(modulesController.deleteModule.bind(modulesController)));
+router.post(
+  '/:moduleId/reset',
+  requireActiveSubscription,
+  validateRequest({ params: moduleIdParamDto, body: resetModuleBodyDto }),
+  asyncHandler(modulesController.resetModule.bind(modulesController))
+);
+router.delete(
+  '/:moduleId',
+  requireActiveSubscription,
+  validateRequest({ params: moduleIdParamDto }),
+  asyncHandler(modulesController.deleteModule.bind(modulesController))
+);
 
 export default router;

@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
-import { exec, query } from '../../../BD/connection.js';
+import { whatsappIdentityRepository } from '../../repositories/whatsappIdentityRepository.js';
 import type { InstanceQueueTelemetry } from '../../types/index.js';
 import { formatNowInTimezone } from '../../utils/timezone.js';
 
@@ -36,18 +36,11 @@ async function resolveGroupQuickMeta(groupJid: string, sock?: any): Promise<Grou
   let participantsCount = 0;
 
   try {
-    const rows = await query<any>(
-      `SELECT g.name, g.participants_count, c.name AS community_name
-       FROM whatsapp_groups g
-       LEFT JOIN communities c ON g.community_id = c.id
-       WHERE g.group_jid = ?
-       ORDER BY g.synced_at DESC LIMIT 1`,
-      [groupJid]
-    );
-    if (rows.length > 0) {
-      name = String(rows[0].name || '').trim();
-      communityName = rows[0].community_name ? String(rows[0].community_name).trim() : null;
-      participantsCount = Number(rows[0].participants_count || 0);
+    const row = await whatsappIdentityRepository.findGroupQuickMeta(groupJid);
+    if (row) {
+      name = String(row.name || '').trim();
+      communityName = row.community_name ? String(row.community_name).trim() : null;
+      participantsCount = Number(row.participants_count || 0);
     }
   } catch {}
 
@@ -155,19 +148,17 @@ class SendQueueManager {
     if (options?.persistMeta) {
       persistId = uuidv4();
       const meta = options.persistMeta;
-      void exec(
-        `INSERT INTO outbound_queue_jobs (id, tenant_id, instance_id, target_jid, job_type, payload_json, status, max_attempts)
-         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
-        [
-          persistId,
-          meta.tenantId,
+      void whatsappIdentityRepository
+        .insertOutboundQueueJob({
+          id: persistId,
+          tenantId: meta.tenantId,
           instanceId,
-          meta.targetJid,
-          meta.jobType || 'text',
-          JSON.stringify(meta.payload || {}),
-          maxRetries + 1,
-        ]
-      ).catch(() => {});
+          targetJid: meta.targetJid,
+          jobType: meta.jobType || 'text',
+          payloadJson: JSON.stringify(meta.payload || {}),
+          maxAttempts: maxRetries + 1,
+        })
+        .catch(() => {});
     }
 
     const prev = this.queues.get(instanceId) || Promise.resolve();
@@ -176,7 +167,9 @@ class SendQueueManager {
       .then(async () => {
         try {
           if (persistId) {
-            void exec(`UPDATE outbound_queue_jobs SET status = 'processing' WHERE id = ?`, [persistId]).catch(() => {});
+            void whatsappIdentityRepository
+              .updateOutboundQueueJobStatus({ id: persistId, status: 'processing' })
+              .catch(() => {});
           }
 
           let attempt = 0;
@@ -200,10 +193,14 @@ class SendQueueManager {
             stats.failedCount += 1;
             stats.lastError = String((lastErr as any)?.message || lastErr || 'Erro na fila de envio').slice(0, 240);
             if (persistId) {
-              void exec(
-                `UPDATE outbound_queue_jobs SET status = 'failed', attempts = ?, last_error = ? WHERE id = ?`,
-                [attempt, stats.lastError, persistId]
-              ).catch(() => {});
+              void whatsappIdentityRepository
+                .updateOutboundQueueJobStatus({
+                  id: persistId,
+                  status: 'failed',
+                  attempts: attempt,
+                  lastError: stats.lastError,
+                })
+                .catch(() => {});
             }
             throw lastErr;
           }
@@ -211,10 +208,9 @@ class SendQueueManager {
           stats.processedCount += 1;
           stats.lastSentAt = new Date().toISOString();
           if (persistId) {
-            void exec(
-              `UPDATE outbound_queue_jobs SET status = 'completed', attempts = ? WHERE id = ?`,
-              [attempt, persistId]
-            ).catch(() => {});
+            void whatsappIdentityRepository
+              .updateOutboundQueueJobStatus({ id: persistId, status: 'completed', attempts: attempt })
+              .catch(() => {});
           }
 
           // Pacing humano anti-ban configurável por chip (com fallback seguro)

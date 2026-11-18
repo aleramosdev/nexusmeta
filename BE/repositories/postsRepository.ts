@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
-import { exec, query } from '../../BD/connection.js';
+import { BaseRepository } from './baseRepository.js';
 import type {
   PostAiAnalysis,
   PostAiMode,
@@ -150,25 +150,25 @@ export function mapPostLogRow(r: any): PostDispatchLogRecord {
   };
 }
 
-class PostsRepository {
+class PostsRepository extends BaseRepository {
   public async listLists(tenantId: string): Promise<PostListRecord[]> {
-    const rows = await query<any>(
+    const rows = await this.findAll<any>(
       `SELECT l.*,
               (SELECT COUNT(*) FROM post_list_items i WHERE i.list_id = l.id AND i.tenant_id = l.tenant_id) AS items_count,
-              (SELECT COUNT(*) FROM post_list_items i WHERE i.list_id = l.id AND i.tenant_id = l.tenant_id AND i.is_enabled = TRUE) AS enabled_items_count
+              (SELECT COUNT(*) FROM post_list_items i WHERE i.list_id = l.id AND i.tenant_id = l.tenant_id AND i.is_enabled = 1) AS enabled_items_count
        FROM post_lists l
        WHERE l.tenant_id = ?
-       ORDER BY FIELD(l.status, 'active', 'paused', 'draft', 'completed', 'archived'), l.updated_at DESC`,
+       ORDER BY CASE l.status WHEN 'active' THEN 1 WHEN 'paused' THEN 2 WHEN 'draft' THEN 3 WHEN 'completed' THEN 4 WHEN 'archived' THEN 5 ELSE 6 END, l.updated_at DESC`,
       [tenantId]
     ).catch(() => []);
     return rows.map(mapPostListRow);
   }
 
   public async findListById(tenantId: string, listId: string): Promise<PostListRecord | null> {
-    const rows = await query<any>(
+    const rows = await this.findAll<any>(
       `SELECT l.*,
               (SELECT COUNT(*) FROM post_list_items i WHERE i.list_id = l.id AND i.tenant_id = l.tenant_id) AS items_count,
-              (SELECT COUNT(*) FROM post_list_items i WHERE i.list_id = l.id AND i.tenant_id = l.tenant_id AND i.is_enabled = TRUE) AS enabled_items_count
+              (SELECT COUNT(*) FROM post_list_items i WHERE i.list_id = l.id AND i.tenant_id = l.tenant_id AND i.is_enabled = 1) AS enabled_items_count
        FROM post_lists l
        WHERE l.id = ? AND l.tenant_id = ?
        LIMIT 1`,
@@ -178,12 +178,14 @@ class PostsRepository {
   }
 
   public async getListRawRow(tenantId: string, listId: string): Promise<any | null> {
-    const rows = await query<any>(`SELECT * FROM post_lists WHERE id = ? AND tenant_id = ? LIMIT 1`, [listId, tenantId]);
-    return rows[0] || null;
+    return await this.findOne<any>(`SELECT * FROM post_lists WHERE id = ? AND tenant_id = ? LIMIT 1`, [
+      listId,
+      tenantId,
+    ]);
   }
 
   public async listItems(tenantId: string, listId: string): Promise<PostListItemRecord[]> {
-    const rows = await query<any>(
+    const rows = await this.findAll<any>(
       `SELECT * FROM post_list_items WHERE tenant_id = ? AND list_id = ? ORDER BY sort_order ASC, created_at ASC`,
       [tenantId, listId]
     ).catch(() => []);
@@ -191,7 +193,7 @@ class PostsRepository {
   }
 
   public async findItemById(tenantId: string, listId: string, itemId: string): Promise<PostListItemRecord | null> {
-    const rows = await query<any>(
+    const rows = await this.findAll<any>(
       `SELECT * FROM post_list_items WHERE id = ? AND list_id = ? AND tenant_id = ? LIMIT 1`,
       [itemId, listId, tenantId]
     ).catch(() => []);
@@ -204,10 +206,9 @@ class PostsRepository {
     const maxDelay = Math.max(minDelay, Math.min(600, Number(data.interGroupDelayMaxSec ?? 24)));
     const scheduleMode = data.scheduleMode || 'fixed_times';
     const intervalMin = Math.max(5, Math.min(10080, Number(data.intervalMinutes ?? 180)));
-    const nextRunAt =
-      scheduleMode === 'interval' ? new Date(Date.now() + 60_000) : null;
+    const nextRunAt = scheduleMode === 'interval' ? new Date(Date.now() + 60_000) : null;
 
-    await exec(
+    await this.run(
       `INSERT INTO post_lists (
         id, tenant_id, name, description, category, status,
         target_scope, target_community_id, target_group_jids_json, exclude_group_jids_json,
@@ -281,7 +282,7 @@ class PostsRepository {
       nextRunAtSql = new Date(Date.now() + 60_000);
     }
 
-    await exec(
+    await this.run(
       `UPDATE post_lists SET
         name = ?, description = ?, category = ?, status = ?,
         target_scope = ?, target_community_id = ?, target_group_jids_json = ?, exclude_group_jids_json = ?,
@@ -339,12 +340,16 @@ class PostsRepository {
   }
 
   public async deleteList(tenantId: string, listId: string): Promise<boolean> {
-    await exec(`DELETE FROM post_scheduled_cleanups WHERE list_id = ? AND tenant_id = ?`, [listId, tenantId]).catch(
-      () => {}
-    );
-    await exec(`DELETE FROM post_list_items WHERE list_id = ? AND tenant_id = ?`, [listId, tenantId]);
-    const res = await exec(`DELETE FROM post_lists WHERE id = ? AND tenant_id = ?`, [listId, tenantId]);
-    return res.affectedRows > 0;
+    return await this.transaction(async (tx) => {
+      await this.run(
+        `DELETE FROM post_scheduled_cleanups WHERE list_id = ? AND tenant_id = ?`,
+        [listId, tenantId],
+        tx
+      ).catch(() => {});
+      await this.run(`DELETE FROM post_list_items WHERE list_id = ? AND tenant_id = ?`, [listId, tenantId], tx);
+      const res = await this.run(`DELETE FROM post_lists WHERE id = ? AND tenant_id = ?`, [listId, tenantId], tx);
+      return Number(res.affectedRows || 0) > 0;
+    });
   }
 
   public async createItem(
@@ -352,14 +357,14 @@ class PostsRepository {
     listId: string,
     data: Partial<PostListItemRecord>
   ): Promise<PostListItemRecord> {
-    const maxRows = await query<any>(
+    const maxRows = await this.findAll<any>(
       `SELECT COALESCE(MAX(sort_order), -1) AS max_ord FROM post_list_items WHERE list_id = ? AND tenant_id = ?`,
       [listId, tenantId]
     ).catch(() => [{ max_ord: -1 }]);
     const sortOrder = data.sortOrder !== undefined ? Number(data.sortOrder) : Number(maxRows[0]?.max_ord ?? -1) + 1;
     const id = uuidv4();
 
-    await exec(
+    await this.run(
       `INSERT INTO post_list_items (
         id, tenant_id, list_id, sort_order, is_enabled, title, content_type,
         text_body, links_json, media_asset_id, media_url, media_mime_type, media_filename, extra_media_json,
@@ -416,7 +421,7 @@ class PostsRepository {
         ? data.aiScore
         : analysisToSave?.overallScore ?? existing.aiScore;
 
-    await exec(
+    await this.run(
       `UPDATE post_list_items SET
         sort_order = ?, is_enabled = ?, title = ?, content_type = ?,
         text_body = ?, links_json = ?, media_asset_id = ?, media_url = ?,
@@ -461,20 +466,23 @@ class PostsRepository {
   }
 
   public async deleteItem(tenantId: string, listId: string, itemId: string): Promise<boolean> {
-    const res = await exec(
+    const res = await this.run(
       `DELETE FROM post_list_items WHERE id = ? AND list_id = ? AND tenant_id = ?`,
       [itemId, listId, tenantId]
     );
-    return res.affectedRows > 0;
+    return Number(res.affectedRows || 0) > 0;
   }
 
   public async reorderItems(tenantId: string, listId: string, orderedItemIds: string[]): Promise<void> {
-    for (let idx = 0; idx < orderedItemIds.length; idx++) {
-      await exec(
-        `UPDATE post_list_items SET sort_order = ? WHERE id = ? AND list_id = ? AND tenant_id = ?`,
-        [idx, orderedItemIds[idx], listId, tenantId]
-      );
-    }
+    await this.transaction(async (tx) => {
+      for (let idx = 0; idx < orderedItemIds.length; idx++) {
+        await this.run(
+          `UPDATE post_list_items SET sort_order = ? WHERE id = ? AND list_id = ? AND tenant_id = ?`,
+          [idx, orderedItemIds[idx], listId, tenantId],
+          tx
+        );
+      }
+    });
   }
 
   public async recordDispatchLog(entry: {
@@ -503,7 +511,7 @@ class PostsRepository {
     errorMessage: string | null;
     durationMs: number;
   }): Promise<void> {
-    await exec(
+    await this.run(
       `INSERT INTO post_dispatch_logs (
         id, tenant_id, run_id, list_id, list_name, item_id, item_title,
         group_jid, group_name, instance_id, instance_name, content_type,
@@ -562,76 +570,88 @@ class PostsRepository {
       params.push(filters.groupJid);
     }
     const limit = Math.min(200, Math.max(10, Number(filters.limit || 80)));
-    const rows = await query<any>(
-      `SELECT * FROM post_dispatch_logs WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT ${limit}`,
-      params
+    const rows = await this.findAll<any>(
+      `SELECT * FROM post_dispatch_logs WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT ?`,
+      [...params, limit]
     ).catch(() => []);
     return rows.map(mapPostLogRow);
   }
 
   public async getAnalyticsSummary(tenantId: string, days = 14): Promise<PostAnalyticsSummary> {
     const safeDays = Math.max(1, Math.min(90, Math.round(days)));
-    const [listsAgg, itemsAgg, logsAgg, byChip, byGroup, byContentType, dailySeries] = await Promise.all([
-      query<any>(
+    const cutoffIso = this.addDaysUtc(-safeDays);
+    const todayStr = new Date().toISOString().slice(0, 10);
+
+    const [listsAgg, itemsAgg, recentLogs] = await Promise.all([
+      this.findAll<any>(
         `SELECT COUNT(*) AS total_lists, SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active_lists
          FROM post_lists WHERE tenant_id = ?`,
         [tenantId]
       ).catch(() => [{}]),
-      query<any>(
+      this.findAll<any>(
         `SELECT COUNT(*) AS total_items, AVG(ai_score) AS avg_ai_score FROM post_list_items WHERE tenant_id = ?`,
         [tenantId]
       ).catch(() => [{}]),
-      query<any>(
-        `SELECT
-           SUM(CASE WHEN status = 'sent' THEN 1 ELSE 0 END) AS total_sent,
-           SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS total_failed,
-           SUM(CASE WHEN status = 'sent' AND DATE(created_at) = CURDATE() THEN 1 ELSE 0 END) AS sent_today
-         FROM post_dispatch_logs WHERE tenant_id = ? AND created_at >= DATE_SUB(NOW(), INTERVAL ? DAY)`,
-        [tenantId, safeDays]
-      ).catch(() => [{}]),
-      query<any>(
-        `SELECT COALESCE(instance_id, 'unknown') AS instance_id,
-                COALESCE(MAX(instance_name), 'Desconhecido') AS instance_name,
-                SUM(CASE WHEN status = 'sent' THEN 1 ELSE 0 END) AS sent,
-                SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
+      this.findAll<any>(
+        `SELECT instance_id, instance_name, group_jid, group_name, content_type, status, created_at
          FROM post_dispatch_logs
-         WHERE tenant_id = ? AND status IN ('sent', 'failed') AND created_at >= DATE_SUB(NOW(), INTERVAL ? DAY)
-         GROUP BY COALESCE(instance_id, 'unknown')
-         ORDER BY sent DESC LIMIT 15`,
-        [tenantId, safeDays]
-      ).catch(() => []),
-      query<any>(
-        `SELECT group_jid,
-                COALESCE(MAX(group_name), group_jid) AS group_name,
-                SUM(CASE WHEN status = 'sent' THEN 1 ELSE 0 END) AS sent,
-                SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
-         FROM post_dispatch_logs
-         WHERE tenant_id = ? AND status IN ('sent', 'failed') AND created_at >= DATE_SUB(NOW(), INTERVAL ? DAY)
-         GROUP BY group_jid
-         ORDER BY sent DESC LIMIT 15`,
-        [tenantId, safeDays]
-      ).catch(() => []),
-      query<any>(
-        `SELECT content_type, COUNT(*) AS sent
-         FROM post_dispatch_logs
-         WHERE tenant_id = ? AND status = 'sent' AND created_at >= DATE_SUB(NOW(), INTERVAL ? DAY)
-         GROUP BY content_type ORDER BY sent DESC`,
-        [tenantId, safeDays]
-      ).catch(() => []),
-      query<any>(
-        `SELECT DATE_FORMAT(created_at, '%Y-%m-%d') AS day_date,
-                SUM(CASE WHEN status = 'sent' THEN 1 ELSE 0 END) AS sent,
-                SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
-         FROM post_dispatch_logs
-         WHERE tenant_id = ? AND status IN ('sent', 'failed') AND created_at >= DATE_SUB(NOW(), INTERVAL ? DAY)
-         GROUP BY DATE_FORMAT(created_at, '%Y-%m-%d')
-         ORDER BY day_date ASC`,
-        [tenantId, safeDays]
+         WHERE tenant_id = ? AND created_at >= ?
+         ORDER BY created_at ASC`,
+        [tenantId, cutoffIso]
       ).catch(() => []),
     ]);
 
-    const totalSent = Number(logsAgg[0]?.total_sent || 0);
-    const totalFailed = Number(logsAgg[0]?.total_failed || 0);
+    let totalSent = 0;
+    let totalFailed = 0;
+    let sentToday = 0;
+    const chipMap = new Map<string, { instanceId: string; instanceName: string; sent: number; failed: number }>();
+    const groupMap = new Map<string, { groupJid: string; groupName: string; sent: number; failed: number }>();
+    const typeMap = new Map<string, number>();
+    const dayMap = new Map<string, { sent: number; failed: number }>();
+
+    for (const r of recentLogs) {
+      const status = String(r.status || '');
+      const dayStr = r.created_at ? new Date(r.created_at).toISOString().slice(0, 10) : todayStr;
+      if (status === 'sent') {
+        totalSent++;
+        if (dayStr === todayStr) sentToday++;
+        const ct = String(r.content_type || 'text');
+        typeMap.set(ct, (typeMap.get(ct) || 0) + 1);
+      } else if (status === 'failed') {
+        totalFailed++;
+      }
+
+      if (status === 'sent' || status === 'failed') {
+        const iid = String(r.instance_id || 'unknown');
+        const cEntry = chipMap.get(iid) || {
+          instanceId: iid,
+          instanceName: String(r.instance_name || 'Desconhecido'),
+          sent: 0,
+          failed: 0,
+        };
+        if (r.instance_name && cEntry.instanceName === 'Desconhecido') cEntry.instanceName = String(r.instance_name);
+        if (status === 'sent') cEntry.sent++;
+        else cEntry.failed++;
+        chipMap.set(iid, cEntry);
+
+        const gjid = String(r.group_jid || '');
+        const gEntry = groupMap.get(gjid) || {
+          groupJid: gjid,
+          groupName: String(r.group_name || gjid),
+          sent: 0,
+          failed: 0,
+        };
+        if (status === 'sent') gEntry.sent++;
+        else gEntry.failed++;
+        groupMap.set(gjid, gEntry);
+
+        const dEntry = dayMap.get(dayStr) || { sent: 0, failed: 0 };
+        if (status === 'sent') dEntry.sent++;
+        else dEntry.failed++;
+        dayMap.set(dayStr, dEntry);
+      }
+    }
+
     const totalAttempts = totalSent + totalFailed;
     const avgScoreRaw = itemsAgg[0]?.avg_ai_score;
 
@@ -643,28 +663,19 @@ class PostsRepository {
       totalFailed,
       successRate: totalAttempts > 0 ? Math.round((totalSent / totalAttempts) * 100) : 100,
       avgAiScore: avgScoreRaw !== null && avgScoreRaw !== undefined ? Math.round(Number(avgScoreRaw)) : null,
-      sentToday: Number(logsAgg[0]?.sent_today || 0),
-      byChip: byChip.map((r: any) => ({
-        instanceId: r.instance_id,
-        instanceName: r.instance_name,
-        sent: Number(r.sent || 0),
-        failed: Number(r.failed || 0),
-      })),
-      byGroup: byGroup.map((r: any) => ({
-        groupJid: r.group_jid,
-        groupName: r.group_name,
-        sent: Number(r.sent || 0),
-        failed: Number(r.failed || 0),
-      })),
-      byContentType: byContentType.map((r: any) => ({
-        contentType: r.content_type,
-        sent: Number(r.sent || 0),
-      })),
-      dailySeries: dailySeries.map((r: any) => ({
-        date: String(r.day_date),
-        sent: Number(r.sent || 0),
-        failed: Number(r.failed || 0),
-      })),
+      sentToday,
+      byChip: Array.from(chipMap.values())
+        .sort((a, b) => b.sent - a.sent)
+        .slice(0, 15),
+      byGroup: Array.from(groupMap.values())
+        .sort((a, b) => b.sent - a.sent)
+        .slice(0, 15),
+      byContentType: Array.from(typeMap.entries())
+        .map(([contentType, sent]) => ({ contentType, sent }))
+        .sort((a, b) => b.sent - a.sent),
+      dailySeries: Array.from(dayMap.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([date, s]) => ({ date, sent: s.sent, failed: s.failed })),
     };
   }
 
@@ -679,8 +690,8 @@ class PostsRepository {
     deleteAfterMinutes: number;
   }): Promise<void> {
     const mins = Math.max(1, Math.min(10080, Math.round(params.deleteAfterMinutes)));
-    const deleteAt = new Date(Date.now() + mins * 60_000);
-    await exec(
+    const deleteAt = this.addMinutesUtc(mins);
+    await this.run(
       `INSERT INTO post_scheduled_cleanups (
         id, tenant_id, list_id, item_id, log_id, group_jid, instance_id, message_key_json, delete_at, status
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
@@ -699,18 +710,274 @@ class PostsRepository {
   }
 
   public async listDueCleanups(limit = 20): Promise<any[]> {
-    return query<any>(
+    return await this.findAll<any>(
       `SELECT * FROM post_scheduled_cleanups
-       WHERE status = 'pending' AND delete_at <= NOW()
-       ORDER BY delete_at ASC LIMIT ${Math.max(1, Math.min(50, limit))}`
+       WHERE status = 'pending' AND delete_at <= ?
+       ORDER BY delete_at ASC LIMIT ?`,
+      [this.nowUtc(), Math.max(1, Math.min(50, limit))]
     ).catch(() => []);
   }
 
   public async markCleanupStatus(id: string, status: 'deleted' | 'failed', errorMessage?: string | null): Promise<void> {
-    await exec(
+    await this.run(
       `UPDATE post_scheduled_cleanups SET status = ?, error_message = ? WHERE id = ?`,
       [status, errorMessage ? errorMessage.slice(0, 400) : null, id]
     ).catch(() => {});
+  }
+
+  // === Additional Posts Services Methods (Media, Scheduler, AI Compliance, Publisher) ===
+  public async findTargetGroupsComplianceMeta(tenantId: string, targetGroupJids: string[]): Promise<any[]> {
+    if (!targetGroupJids.length) return [];
+    const ph = targetGroupJids.map(() => '?').join(',');
+    return await this.findAll<any>(
+      `SELECT name, bot_is_admin, participants_count, config_json FROM whatsapp_groups WHERE tenant_id = ? AND group_jid IN (${ph})`,
+      [tenantId, ...targetGroupJids]
+    );
+  }
+
+  public async countRecentMessagesInGroups(tenantId: string, targetGroupJids: string[], withinHours = 24): Promise<number> {
+    if (!targetGroupJids.length) return 0;
+    const ph = targetGroupJids.map(() => '?').join(',');
+    const cutoff = this.addHoursUtc(-withinHours);
+    return await this.countRows(
+      `SELECT COUNT(*) AS cnt FROM group_recent_messages
+       WHERE tenant_id = ? AND group_jid IN (${ph}) AND created_at >= ?`,
+      [tenantId, ...targetGroupJids, cutoff]
+    );
+  }
+
+  public async listTenantCommunitiesAndGroupsForPromo(tenantId: string): Promise<{
+    communities: any[];
+    groups: any[];
+  }> {
+    const [communities, groups] = await Promise.all([
+      this.findAll<any>(`SELECT * FROM communities WHERE tenant_id = ? ORDER BY name ASC`, [tenantId]).catch(() => []),
+      this.findAll<any>(
+        `SELECT g.*, c.name AS community_name
+         FROM whatsapp_groups g
+         LEFT JOIN communities c ON c.id = g.community_id
+         WHERE g.tenant_id = ?
+         ORDER BY g.bot_is_admin DESC, g.name ASC`,
+        [tenantId]
+      ).catch(() => []),
+    ]);
+    return { communities, groups };
+  }
+
+  public async listTenantGroupsForCommunityLinks(tenantId: string): Promise<{
+    communities: any[];
+    groups: any[];
+  }> {
+    const [communities, groups] = await Promise.all([
+      this.findAll<any>(`SELECT * FROM communities WHERE tenant_id = ? ORDER BY name ASC`, [tenantId]).catch(() => []),
+      this.findAll<any>(
+        `SELECT id, group_jid, name, community_id, is_community_announce, bot_is_admin, bot_role, participants_count, invite_url, instance_id
+         FROM whatsapp_groups
+         WHERE tenant_id = ?
+         ORDER BY is_community_announce DESC, bot_is_admin DESC, participants_count DESC`,
+        [tenantId]
+      ).catch(() => []),
+    ]);
+    return { communities, groups };
+  }
+
+  public async findMediaAssetBySha256(tenantId: string, sha256: string, mediaType: string): Promise<any | null> {
+    return await this.findOne<any>(
+      `SELECT id, tenant_id, file_name, media_type, mime_type, size_bytes, original_size_bytes, width, height, sha256, created_at
+       FROM post_media_assets
+       WHERE tenant_id = ? AND sha256 = ? AND media_type = ?
+       LIMIT 1`,
+      [tenantId, sha256, mediaType]
+    );
+  }
+
+  public async insertMediaAsset(params: {
+    id: string;
+    tenantId: string;
+    fileName: string;
+    mediaType: string;
+    mimeType: string;
+    sizeBytes: number;
+    originalSizeBytes: number;
+    width: number | null;
+    height: number | null;
+    sha256: string;
+    binaryData: Buffer;
+  }): Promise<any | null> {
+    await this.run(
+      `INSERT INTO post_media_assets (
+        id, tenant_id, file_name, media_type, mime_type, size_bytes, original_size_bytes, width, height, sha256, binary_data
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        params.id,
+        params.tenantId,
+        params.fileName,
+        params.mediaType,
+        params.mimeType,
+        params.sizeBytes,
+        params.originalSizeBytes,
+        params.width,
+        params.height,
+        params.sha256,
+        params.binaryData,
+      ]
+    );
+    return await this.findOne<any>(
+      `SELECT id, tenant_id, file_name, media_type, mime_type, size_bytes, original_size_bytes, width, height, sha256, created_at
+       FROM post_media_assets WHERE id = ? LIMIT 1`,
+      [params.id]
+    );
+  }
+
+  public async listMediaAssets(tenantId: string): Promise<any[]> {
+    return await this.findAll<any>(
+      `SELECT id, tenant_id, file_name, media_type, mime_type, size_bytes, original_size_bytes, width, height, sha256, created_at
+       FROM post_media_assets
+       WHERE tenant_id = ?
+       ORDER BY created_at DESC
+       LIMIT 80`,
+      [tenantId]
+    );
+  }
+
+  public async getMediaAssetBinaryRow(tenantId: string, mediaId: string): Promise<any | null> {
+    return await this.findOne<any>(
+      `SELECT id, file_name, media_type, mime_type, binary_data
+       FROM post_media_assets
+       WHERE id = ? AND tenant_id = ?
+       LIMIT 1`,
+      [mediaId, tenantId]
+    );
+  }
+
+  public async deleteMediaAsset(tenantId: string, mediaId: string): Promise<boolean> {
+    const res = await this.run(`DELETE FROM post_media_assets WHERE id = ? AND tenant_id = ?`, [mediaId, tenantId]);
+    return Number(res.affectedRows || 0) > 0;
+  }
+
+  public async listActiveScheduledPostLists(): Promise<any[]> {
+    return await this.findAll<any>(
+      `SELECT * FROM post_lists WHERE status = 'active' AND schedule_mode != 'manual_only'`
+    );
+  }
+
+  public async markPostListCompleted(listId: string): Promise<void> {
+    await this.run(`UPDATE post_lists SET status = 'completed' WHERE id = ?`, [listId]);
+  }
+
+  public async updatePostListSlot(listId: string, slotKey: string, nextRunAt: Date | null): Promise<void> {
+    await this.run(
+      `UPDATE post_lists SET last_run_slot_key = ?, next_run_at = COALESCE(?, next_run_at) WHERE id = ?`,
+      [slotKey, nextRunAt, listId]
+    );
+  }
+
+  public async listPublisherTargetGroups(params: {
+    tenantId: string;
+    scope: 'community' | 'all_bot_groups' | 'selected_groups';
+    communityId?: string | null;
+    groupJids?: string[];
+  }): Promise<any[]> {
+    if (params.scope === 'community' && params.communityId) {
+      return await this.findAll<any>(
+        `SELECT g.group_jid, g.name, g.assigned_instance_id, g.bot_is_admin, g.participants_count, g.invite_url, g.config_json, c.name AS community_name
+         FROM whatsapp_groups g
+         LEFT JOIN communities c ON c.id = g.community_id
+         WHERE g.tenant_id = ? AND g.community_id = ?`,
+        [params.tenantId, params.communityId]
+      );
+    }
+    if (params.scope === 'all_bot_groups') {
+      return await this.findAll<any>(
+        `SELECT g.group_jid, g.name, g.assigned_instance_id, g.bot_is_admin, g.participants_count, g.invite_url, g.config_json, c.name AS community_name
+         FROM whatsapp_groups g
+         LEFT JOIN communities c ON c.id = g.community_id
+         WHERE g.tenant_id = ?`,
+        [params.tenantId]
+      );
+    }
+    const targetJids = params.groupJids || [];
+    if (!targetJids.length) return [];
+    const ph = targetJids.map(() => '?').join(',');
+    return await this.findAll<any>(
+      `SELECT g.group_jid, g.name, g.assigned_instance_id, g.bot_is_admin, g.participants_count, g.invite_url, g.config_json, c.name AS community_name
+       FROM whatsapp_groups g
+       LEFT JOIN communities c ON c.id = g.community_id
+       WHERE g.tenant_id = ? AND g.group_jid IN (${ph})`,
+      [params.tenantId, ...targetJids]
+    );
+  }
+
+  public async findGroupComplianceForPost(tenantId: string, groupJid: string): Promise<any | null> {
+    return await this.findOne<any>(
+      `SELECT description, config_json FROM whatsapp_groups WHERE tenant_id = ? AND group_jid = ? LIMIT 1`,
+      [tenantId, groupJid]
+    );
+  }
+
+  public async incrementPostItemSendStats(itemId: string): Promise<void> {
+    await this.run(`UPDATE post_list_items SET send_count = send_count + 1, last_sent_at = ? WHERE id = ?`, [
+      this.nowUtc(),
+      itemId,
+    ]);
+  }
+
+  public async updatePostListAfterRun(params: {
+    listId: string;
+    tenantId: string;
+    nextIndex: number;
+    chipRrCursor: number;
+    lastSentKeysJson: string;
+    status: string;
+    sentCount: number;
+    failedCount: number;
+  }): Promise<void> {
+    await this.run(
+      `UPDATE post_lists SET
+        current_item_index = ?,
+        chip_rr_cursor = ?,
+        last_sent_message_keys_json = ?,
+        status = ?,
+        total_runs = total_runs + 1,
+        total_messages_sent = total_messages_sent + ?,
+        total_failures = total_failures + ?,
+        last_run_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND tenant_id = ?`,
+      [
+        params.nextIndex,
+        params.chipRrCursor,
+        params.lastSentKeysJson,
+        params.status,
+        params.sentCount,
+        params.failedCount,
+        params.listId,
+        params.tenantId,
+      ]
+    );
+  }
+
+  public async findDispatchLogById(logId: string, tenantId: string): Promise<any | null> {
+    return await this.findOne<any>(
+      `SELECT * FROM post_dispatch_logs WHERE id = ? AND tenant_id = ? LIMIT 1`,
+      [logId, tenantId]
+    );
+  }
+
+  public async findTargetGroupForRetry(tenantId: string, groupJid: string): Promise<any | null> {
+    return await this.findOne<any>(
+      `SELECT g.group_jid, g.name, g.assigned_instance_id, g.bot_is_admin, g.participants_count, g.invite_url, c.name AS community_name
+       FROM whatsapp_groups g
+       LEFT JOIN communities c ON c.id = g.community_id
+       WHERE g.tenant_id = ? AND g.group_jid = ? LIMIT 1`,
+      [tenantId, groupJid]
+    );
+  }
+
+  public async updatePostListAfterSingleRetry(listId: string, lastSentKeysJson: string): Promise<void> {
+    await this.run(
+      `UPDATE post_lists SET total_messages_sent = total_messages_sent + 1, last_sent_message_keys_json = ? WHERE id = ?`,
+      [lastSentKeysJson, listId]
+    );
   }
 }
 

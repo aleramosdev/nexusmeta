@@ -1,3 +1,5 @@
+import { v4 as uuidv4 } from 'uuid';
+import { toSqlUtcDate } from '../../BD/adapters/SqlDialectHelper.js';
 import { BaseRepository } from './baseRepository.js';
 
 export class ModerationRepository extends BaseRepository {
@@ -5,7 +7,7 @@ export class ModerationRepository extends BaseRepository {
     const isAll = status === 'ALL';
     return isAll
       ? await this.findUniversalAll<any>(
-          `SELECT * FROM universal_review_queue WHERE tenant_id = ? ORDER BY FIELD(status, 'PENDING', 'BLOCKED_AND_KICKED', 'BLOCKED_MEDIA', 'APPROVED', 'DISMISSED'), created_at DESC LIMIT 150`,
+          `SELECT * FROM universal_review_queue WHERE tenant_id = ? ORDER BY CASE status WHEN 'PENDING' THEN 1 WHEN 'BLOCKED_AND_KICKED' THEN 2 WHEN 'BLOCKED_MEDIA' THEN 3 WHEN 'APPROVED' THEN 4 WHEN 'DISMISSED' THEN 5 ELSE 6 END, created_at DESC LIMIT 150`,
           [tenantId]
         )
       : await this.findUniversalAll<any>(
@@ -51,9 +53,9 @@ export class ModerationRepository extends BaseRepository {
   }): Promise<void> {
     await this.runUniversal(
       `UPDATE universal_media_hashes
-       SET verdict = ?, risk_category = COALESCE(?, risk_category), reviewed_by = ?, reviewed_at = NOW()
+       SET verdict = ?, risk_category = COALESCE(?, risk_category), reviewed_by = ?, reviewed_at = ?
        WHERE id = ?`,
-      [params.verdict, params.riskCategory || null, params.reviewedBy, params.id]
+      [params.verdict, params.riskCategory || null, params.reviewedBy, this.nowUtc(), params.id]
     );
   }
 
@@ -107,14 +109,110 @@ export class ModerationRepository extends BaseRepository {
         [tenantId]
       ),
       this.countRows(
-        `SELECT COUNT(*) AS cnt FROM group_mutes WHERE tenant_id = ? AND (expires_at IS NULL OR expires_at > NOW())`,
-        [tenantId]
+        `SELECT COUNT(*) AS cnt FROM group_mutes WHERE tenant_id = ? AND (expires_at IS NULL OR expires_at > ?)`,
+        [tenantId, this.nowUtc()]
       ),
       this.countRows(`SELECT COUNT(*) AS cnt FROM community_members WHERE tenant_id = ? AND warns_count > 0`, [
         tenantId,
       ]),
     ]);
     return { events, activeMutes: muteCount, activeStrikes: strikeCount };
+  }
+
+  // === Mutes & Blacklist Helpers ===
+  public async upsertGroupMute(params: {
+    tenantId: string;
+    groupJid: string;
+    memberJid: string;
+    reason?: string | null;
+    mutedBy?: string | null;
+    expiresAt: Date | null;
+  }): Promise<void> {
+    const expStr = params.expiresAt ? toSqlUtcDate(params.expiresAt) : null;
+    const res = await this.run(
+      `UPDATE group_mutes
+       SET reason = ?, muted_by = ?, expires_at = ?
+       WHERE tenant_id = ? AND group_jid = ? AND member_jid = ?`,
+      [
+        params.reason || null,
+        params.mutedBy || null,
+        expStr,
+        params.tenantId,
+        params.groupJid,
+        params.memberJid,
+      ]
+    );
+    if (!res.affectedRows) {
+      await this.run(
+        `INSERT INTO group_mutes (id, tenant_id, group_jid, member_jid, reason, muted_by, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          uuidv4(),
+          params.tenantId,
+          params.groupJid,
+          params.memberJid,
+          params.reason || null,
+          params.mutedBy || null,
+          expStr,
+        ]
+      );
+    }
+  }
+
+  public async deleteGroupMute(tenantId: string, groupJid: string, memberJid: string): Promise<void> {
+    await this.run(
+      `DELETE FROM group_mutes WHERE tenant_id = ? AND group_jid = ? AND member_jid = ?`,
+      [tenantId, groupJid, memberJid]
+    );
+  }
+
+  public async findGroupMute(
+    tenantId: string,
+    groupJid: string,
+    memberJid: string
+  ): Promise<{ id: string; expires_at: string | null } | null> {
+    return await this.findOne<{ id: string; expires_at: string | null }>(
+      `SELECT id, expires_at FROM group_mutes
+       WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? LIMIT 1`,
+      [tenantId, groupJid, memberJid]
+    );
+  }
+
+  public async listActiveGroupMutes(tenantId: string, groupJid: string): Promise<any[]> {
+    return await this.findAll<any>(
+      `SELECT id, member_jid, reason, muted_by, expires_at, created_at
+       FROM group_mutes
+       WHERE tenant_id = ? AND group_jid = ? AND (expires_at IS NULL OR expires_at > ?)`,
+      [tenantId, groupJid, this.nowUtc()]
+    );
+  }
+
+  public async listAllTenantMutesClean(tenantId: string): Promise<any[]> {
+    await this.run(
+      `DELETE FROM group_mutes WHERE tenant_id = ? AND expires_at IS NOT NULL AND expires_at <= ?`,
+      [tenantId, this.nowUtc()]
+    ).catch(() => {});
+    return await this.findAll<any>(
+      `SELECT m.id, m.group_jid, m.member_jid, m.reason, m.muted_by, m.expires_at, m.created_at,
+              COALESCE(g.name, m.group_jid) AS group_name
+       FROM group_mutes m
+       LEFT JOIN whatsapp_groups g ON g.tenant_id = m.tenant_id AND g.group_jid = m.group_jid
+       WHERE m.tenant_id = ?
+       ORDER BY m.created_at DESC
+       LIMIT 200`,
+      [tenantId]
+    );
+  }
+
+  public async deleteGroupMuteById(id: string, tenantId: string): Promise<void> {
+    await this.run(`DELETE FROM group_mutes WHERE id = ? AND tenant_id = ?`, [id, tenantId]);
+  }
+
+  public async deletePhoneBlacklistEntry(tenantId: string, phoneDigits: string): Promise<void> {
+    await this.run(
+      `DELETE FROM blacklist_entries WHERE tenant_id = ? AND entry_type = 'PHONE' AND phone_or_ddi = ?`,
+      [tenantId, phoneDigits]
+    );
   }
 }
 

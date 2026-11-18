@@ -37,6 +37,9 @@ interface AuthContextValue {
   toggleDarkMode: (origin?: ThemeToggleOrigin) => void;
   accentColor: AccentColorId;
   setAccentColor: (color: AccentColorId) => void;
+  uiExperienceMode: 'simple' | 'advanced';
+  isSimpleMode: boolean;
+  setUiExperienceMode: (mode: 'simple' | 'advanced') => void;
   login: (
     identifier: string,
     password: string
@@ -72,6 +75,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const saved = localStorage.getItem('nexuswa_accent');
     return saved && VALID_ACCENT_IDS.has(saved) ? (saved as AccentColorId) : 'emerald';
   });
+  const [uiExperienceMode, setUiExperienceModeState] = useState<'simple' | 'advanced'>(() => {
+    try {
+      return localStorage.getItem('nexuswa_ui_mode') === 'advanced' ? 'advanced' : 'simple';
+    } catch {
+      return 'simple';
+    }
+  });
+  const setUiExperienceMode = useCallback((mode: 'simple' | 'advanced') => {
+    setUiExperienceModeState(mode);
+    try {
+      localStorage.setItem('nexuswa_ui_mode', mode);
+    } catch {}
+  }, []);
 
   const [realtimeLogs, setRealtimeLogs] = useState<AuditLogEntry[]>([]);
   const [lastInstanceEvent, setLastInstanceEvent] = useState<WhatsAppInstance | null>(null);
@@ -360,6 +376,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         toggleDarkMode,
         accentColor,
         setAccentColor,
+        uiExperienceMode,
+        isSimpleMode: uiExperienceMode === 'simple',
+        setUiExperienceMode,
         login,
         verify2FALogin,
         logout,

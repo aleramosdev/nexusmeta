@@ -1,6 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import sharp from 'sharp';
-import { query } from '../../../BD/connection.js';
+import { aiRepository } from '../../repositories/aiRepository.js';
+import { resilientFetch } from '../../shared/resilience/httpResilience.js';
 import { cryptoService } from '../security/cryptoService.js';
 import { tenantService } from '../tenantService.js';
 
@@ -230,14 +231,9 @@ async function buildStylizedPortraitPng(aiName: string, appearanceDescription: s
 
 async function resolveTenantOpenAiKey(tenantId: string): Promise<string | null> {
   try {
-    const rows = await query<any>(
-      `SELECT encrypted_key FROM tenant_api_credentials
-       WHERE tenant_id = ? AND provider = 'openai' AND is_active = TRUE
-       ORDER BY updated_at DESC LIMIT 1`,
-      [tenantId]
-    );
-    if (rows.length > 0 && rows[0].encrypted_key) {
-      return cryptoService.decrypt(rows[0].encrypted_key);
+    const enc = await aiRepository.findLatestEncryptedKeyByProvider(tenantId, 'openai');
+    if (enc) {
+      return cryptoService.decrypt(enc);
     }
   } catch {}
   return process.env.OPENAI_API_KEY?.trim() || null;
@@ -266,7 +262,8 @@ async function tryGenerateWithGoogleGeminiImage(
         });
       }
 
-      const res = await fetch(
+      const res = await resilientFetch(
+        'gemini-image',
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
           apiKey
         )}`,
@@ -279,8 +276,8 @@ async function tryGenerateWithGoogleGeminiImage(
               responseModalities: ['TEXT', 'IMAGE'],
             },
           }),
-          signal: AbortSignal.timeout(22000),
-        }
+        },
+        { timeoutMs: 22000, retries: 0 }
       );
 
       if (!res.ok) continue;
@@ -308,7 +305,8 @@ async function tryGenerateWithGoogleImagen(
   const models = ['imagen-3.0-generate-002', 'imagen-3.0-generate-001'];
   for (const model of models) {
     try {
-      const res = await fetch(
+      const res = await resilientFetch(
+        'google-imagen',
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:predict?key=${encodeURIComponent(
           apiKey
         )}`,
@@ -319,8 +317,8 @@ async function tryGenerateWithGoogleImagen(
             instances: [{ prompt }],
             parameters: { sampleCount: 1, aspectRatio: '1:1' },
           }),
-          signal: AbortSignal.timeout(22000),
-        }
+        },
+        { timeoutMs: 22000, retries: 0 }
       );
       if (!res.ok) continue;
       const data: any = await res.json();
@@ -346,21 +344,25 @@ async function tryGenerateWithOpenAiDalle(
   prompt: string
 ): Promise<{ png: Buffer; modelUsed: string } | null> {
   try {
-    const res = await fetch('https://api.openai.com/v1/images/generations', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${openAiKey}`,
+    const res = await resilientFetch(
+      'openai-image',
+      'https://api.openai.com/v1/images/generations',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${openAiKey}`,
+        },
+        body: JSON.stringify({
+          model: 'dall-e-3',
+          prompt,
+          n: 1,
+          size: '1024x1024',
+          response_format: 'b64_json',
+        }),
       },
-      body: JSON.stringify({
-        model: 'dall-e-3',
-        prompt,
-        n: 1,
-        size: '1024x1024',
-        response_format: 'b64_json',
-      }),
-      signal: AbortSignal.timeout(28000),
-    });
+      { timeoutMs: 28000, retries: 0 }
+    );
     if (!res.ok) return null;
     const data: any = await res.json();
     const b64 = data?.data?.[0]?.b64_json;
@@ -393,11 +395,15 @@ async function tryGenerateWithFluxAi(
       prompt
     )}?width=512&height=512&model=${fluxModel}&nologo=true&seed=${seed}`;
 
-    const res = await fetch(url, {
-      method: 'GET',
-      headers: { Accept: 'image/*' },
-      signal: AbortSignal.timeout(18000),
-    });
+    const res = await resilientFetch(
+      'pollinations-image',
+      url,
+      {
+        method: 'GET',
+        headers: { Accept: 'image/*' },
+      },
+      { timeoutMs: 18000, retries: 1 }
+    );
     if (!res.ok) return null;
     const contentType = String(res.headers.get('content-type') || '');
     if (!contentType.startsWith('image/')) return null;
@@ -583,7 +589,8 @@ export async function analyzeProfileImageForStickers(params: {
           .filter(Boolean)
           .join('\n');
 
-        const res = await fetch(
+        const res = await resilientFetch(
+          'gemini-vision-stickers',
           `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
             keyInfo.apiKey
           )}`,
@@ -605,8 +612,8 @@ export async function analyzeProfileImageForStickers(params: {
                 responseMimeType: 'application/json',
               },
             }),
-            signal: AbortSignal.timeout(15000),
-          }
+          },
+          { timeoutMs: 15000, retries: 0 }
         );
 
         if (res.ok) {

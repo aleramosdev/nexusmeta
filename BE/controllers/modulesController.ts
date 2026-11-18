@@ -1,10 +1,11 @@
 import type { Request, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
-import { exec, query } from '../../BD/connection.js';
 import { createDefaultGroupConfig, DEFAULT_GLOBAL_SETTINGS, DEFAULT_TEMPLATES } from '../config/defaults.js';
 import { NotFoundError } from '../middlewares/http.middleware.js';
+import { commandsRepository } from '../repositories/commandsRepository.js';
 import { groupsRepository } from '../repositories/groupsRepository.js';
+import { tenantRepository } from '../repositories/tenantRepository.js';
 import { logService } from '../services/audit/logService.js';
 import {
   findSystemModule,
@@ -51,13 +52,13 @@ async function mutateTenantGlobalSettings(
   tenantId: string,
   mutator: (gs: TenantGlobalSettings) => TenantGlobalSettings
 ): Promise<TenantGlobalSettings> {
-  const rows = await query<any>(`SELECT global_settings_json FROM tenants WHERE id = ? LIMIT 1`, [tenantId]);
-  if (!rows.length) {
+  const gsJson = await tenantRepository.getGlobalSettingsJson(tenantId);
+  if (gsJson === null) {
     throw new NotFoundError('Workspace/Tenant não encontrado.');
   }
   let current: TenantGlobalSettings = { ...DEFAULT_GLOBAL_SETTINGS };
   try {
-    const parsed = JSON.parse(rows[0].global_settings_json || '{}');
+    const parsed = JSON.parse(gsJson || '{}');
     current = {
       ...DEFAULT_GLOBAL_SETTINGS,
       ...parsed,
@@ -68,7 +69,7 @@ async function mutateTenantGlobalSettings(
     };
   } catch {}
   const updated = mutator(current);
-  await exec(`UPDATE tenants SET global_settings_json = ? WHERE id = ?`, [JSON.stringify(updated), tenantId]);
+  await tenantRepository.updateGlobalSettingsJson(tenantId, JSON.stringify(updated));
   return updated;
 }
 
@@ -77,7 +78,7 @@ class ModulesController {
     const tenantId = req.effectiveTenantId!;
     const [tenantBundle, groupRows, commands] = await Promise.all([
       tenantService.getById(tenantId),
-      query<any>(`SELECT id, config_json FROM whatsapp_groups WHERE tenant_id = ?`, [tenantId]),
+      tenantRepository.listGroupConfigsForTenant(tenantId),
       commandService.listCommands(tenantId, false),
     ]);
 
@@ -139,17 +140,13 @@ class ModulesController {
     });
 
     if (toggleCommands) {
-      const placeholders = mod.commandModuleKeys.map(() => '?').join(',');
-      await exec(
-        `UPDATE tenant_commands SET is_enabled = ? WHERE tenant_id = ? AND module_key IN (${placeholders})`,
-        [enabled, tenantId, ...mod.commandModuleKeys]
-      );
+      await commandsRepository.setCommandsEnabledByModuleKeys(tenantId, mod.commandModuleKeys, enabled);
       commandService.invalidateCache(tenantId);
     }
 
     let updatedGroups = 0;
     if (applyToGroups) {
-      const groups = await query<any>(`SELECT id, config_json FROM whatsapp_groups WHERE tenant_id = ?`, [tenantId]);
+      const groups = await tenantRepository.listGroupConfigsForTenant(tenantId);
       const filterSet = groupIds?.length ? new Set(groupIds) : null;
       for (const g of groups) {
         if (filterSet && !filterSet.has(g.id)) continue;
@@ -162,11 +159,7 @@ class ModulesController {
         if (enabled) disMods.delete(mod.id);
         else disMods.add(mod.id);
         cfg.disabledModules = Array.from(disMods);
-        await exec(`UPDATE whatsapp_groups SET config_json = ? WHERE id = ? AND tenant_id = ?`, [
-          JSON.stringify(cfg),
-          g.id,
-          tenantId,
-        ]);
+        await groupsRepository.updateGroupConfigJson(tenantId, g.id, JSON.stringify(cfg));
         updatedGroups++;
       }
     }
@@ -200,16 +193,9 @@ class ModulesController {
       (c) => c.commandKey
     );
     if (seedKeys.length) {
-      const ph = seedKeys.map(() => '?').join(',');
-      await exec(`DELETE FROM tenant_command_tombstones WHERE tenant_id = ? AND command_key IN (${ph})`, [
-        tenantId,
-        ...seedKeys,
-      ]).catch(() => {});
+      await commandsRepository.deleteTombstonesByKeys(tenantId, seedKeys).catch(() => {});
       await commandService.ensureTenantCommands(tenantId);
-      await exec(`UPDATE tenant_commands SET is_enabled = TRUE WHERE tenant_id = ? AND command_key IN (${ph})`, [
-        tenantId,
-        ...seedKeys,
-      ]);
+      await commandsRepository.setCommandsEnabledByKeys(tenantId, seedKeys, true);
       commandService.invalidateCache(tenantId);
     }
 
@@ -217,7 +203,7 @@ class ModulesController {
     let updatedGroups = 0;
     if (applyToGroups) {
       const defaults = createDefaultGroupConfig();
-      const groups = await query<any>(`SELECT id, config_json FROM whatsapp_groups WHERE tenant_id = ?`, [tenantId]);
+      const groups = await tenantRepository.listGroupConfigsForTenant(tenantId);
       for (const g of groups) {
         let cfg = createDefaultGroupConfig();
         try {
@@ -225,11 +211,7 @@ class ModulesController {
         } catch {}
         cfg = mod.resetGroupConfig(cfg, defaults);
         cfg.disabledModules = (cfg.disabledModules || []).filter((id) => id !== mod.id);
-        await exec(`UPDATE whatsapp_groups SET config_json = ? WHERE id = ? AND tenant_id = ?`, [
-          JSON.stringify(cfg),
-          g.id,
-          tenantId,
-        ]);
+        await groupsRepository.updateGroupConfigJson(tenantId, g.id, JSON.stringify(cfg));
         updatedGroups++;
       }
     }
@@ -255,7 +237,7 @@ class ModulesController {
       await commandService.deleteCommand(tenantId, c.id);
     }
 
-    const groups = await query<any>(`SELECT id, config_json FROM whatsapp_groups WHERE tenant_id = ?`, [tenantId]);
+    const groups = await tenantRepository.listGroupConfigsForTenant(tenantId);
     for (const g of groups) {
       let cfg = createDefaultGroupConfig();
       try {
@@ -263,11 +245,7 @@ class ModulesController {
       } catch {}
       cfg = mod.applyToGroupConfig(cfg, false);
       cfg.disabledModules = Array.from(new Set([...(cfg.disabledModules || []), mod.id]));
-      await exec(`UPDATE whatsapp_groups SET config_json = ? WHERE id = ? AND tenant_id = ?`, [
-        JSON.stringify(cfg),
-        g.id,
-        tenantId,
-      ]);
+      await groupsRepository.updateGroupConfigJson(tenantId, g.id, JSON.stringify(cfg));
     }
 
     await logService.record({
@@ -299,19 +277,17 @@ class ModulesController {
     const cmds = await commandService.listCommands(tenantId, false);
     const enabledSet = new Set(preset.enabledModuleIds);
     const disabledSet = new Set(preset.disabledModuleIds);
+    const enableIds: string[] = [];
+    const disableIds: string[] = [];
     for (const c of cmds) {
-      if (enabledSet.has(c.moduleKey)) {
-        await exec(`UPDATE tenant_commands SET is_enabled = TRUE WHERE id = ? AND tenant_id = ?`, [c.id, tenantId]);
-      } else if (disabledSet.has(c.moduleKey)) {
-        await exec(`UPDATE tenant_commands SET is_enabled = FALSE WHERE id = ? AND tenant_id = ?`, [c.id, tenantId]);
-      }
+      if (enabledSet.has(c.moduleKey)) enableIds.push(c.id);
+      else if (disabledSet.has(c.moduleKey)) disableIds.push(c.id);
     }
+    if (enableIds.length) await commandsRepository.bulkUpdateCommands(tenantId, enableIds, 'is_enabled', true);
+    if (disableIds.length) await commandsRepository.bulkUpdateCommands(tenantId, disableIds, 'is_enabled', false);
     commandService.invalidateCache(tenantId);
 
-    const allGroups = await query<any>(
-      `SELECT id, name, community_id, config_json FROM whatsapp_groups WHERE tenant_id = ?`,
-      [tenantId]
-    );
+    const allGroups = await groupsRepository.listGroupConfigsMeta(tenantId);
     const selectedSet = new Set(groupIds || []);
     const targetGroups = allGroups.filter((g) => {
       if (scope === 'community') return g.community_id === communityId;
@@ -338,11 +314,7 @@ class ModulesController {
       }
       nextCfg.disabledModules = [...preset.disabledModuleIds];
 
-      await exec(`UPDATE whatsapp_groups SET config_json = ? WHERE id = ? AND tenant_id = ?`, [
-        JSON.stringify(nextCfg),
-        g.id,
-        tenantId,
-      ]);
+      await groupsRepository.updateGroupConfigJson(tenantId, g.id, JSON.stringify(nextCfg));
     }
 
     if (snapshotItems.length > 0) {
@@ -469,9 +441,7 @@ class ModulesController {
       return;
     }
 
-    const allGroups = await query<any>(`SELECT id, community_id, config_json FROM whatsapp_groups WHERE tenant_id = ?`, [
-      tenantId,
-    ]);
+    const allGroups = await groupsRepository.listGroupConfigsMeta(tenantId);
     const selectedSet = new Set(groupIds || []);
     const targets = allGroups.filter((g) => {
       if (scope === 'community') return g.community_id === communityId;
@@ -485,11 +455,7 @@ class ModulesController {
         cfg = mergeGroupConfig(JSON.parse(g.config_json || '{}'));
       } catch {}
       cfg.templates = buildMergedTemplates(cfg.templates || DEFAULT_TEMPLATES);
-      await exec(`UPDATE whatsapp_groups SET config_json = ? WHERE id = ? AND tenant_id = ?`, [
-        JSON.stringify(cfg),
-        g.id,
-        tenantId,
-      ]);
+      await groupsRepository.updateGroupConfigJson(tenantId, g.id, JSON.stringify(cfg));
     }
 
     res.json({ success: true, updatedGroups: targets.length });

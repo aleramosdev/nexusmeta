@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
 import sharp from 'sharp';
 import { v4 as uuidv4 } from 'uuid';
-import { exec, query } from '../../../BD/connection.js';
 import { NotFoundError, ValidationError } from '../../middlewares/http.middleware.js';
+import { postsRepository } from '../../repositories/postsRepository.js';
+import { resilientFetch } from '../../shared/resilience/httpResilience.js';
 import type { PostMediaAssetMeta } from '../../types/index.js';
 import { isSafePublicHttpUrl } from '../security/urlSafety.js';
 
@@ -147,56 +148,34 @@ class PostMediaService {
     }
 
     const sha256 = crypto.createHash('sha256').update(finalBuffer).digest('hex');
-    const existing = await query<any>(
-      `SELECT id, tenant_id, file_name, media_type, mime_type, size_bytes, original_size_bytes, width, height, sha256, created_at
-       FROM post_media_assets
-       WHERE tenant_id = ? AND sha256 = ? AND media_type = ?
-       LIMIT 1`,
-      [params.tenantId, sha256, effectiveMediaType]
-    ).catch(() => []);
+    const existing = await postsRepository
+      .findMediaAssetBySha256(params.tenantId, sha256, effectiveMediaType)
+      .catch(() => null);
 
-    if (existing.length > 0) {
-      return this.mapMetaRow(existing[0]);
+    if (existing) {
+      return this.mapMetaRow(existing);
     }
 
     const id = uuidv4();
     const safeName = sanitizeFileName(params.fileName || 'midia', inferExtFromMime(finalMime));
-    await exec(
-      `INSERT INTO post_media_assets (
-        id, tenant_id, file_name, media_type, mime_type, size_bytes, original_size_bytes, width, height, sha256, binary_data
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        id,
-        params.tenantId,
-        safeName,
-        effectiveMediaType,
-        finalMime,
-        finalBuffer.length,
-        parsed.buffer.length,
-        width,
-        height,
-        sha256,
-        finalBuffer,
-      ]
-    );
-
-    const saved = await query<any>(
-      `SELECT id, tenant_id, file_name, media_type, mime_type, size_bytes, original_size_bytes, width, height, sha256, created_at
-       FROM post_media_assets WHERE id = ? LIMIT 1`,
-      [id]
-    );
-    return this.mapMetaRow(saved[0]);
+    const saved = await postsRepository.insertMediaAsset({
+      id,
+      tenantId: params.tenantId,
+      fileName: safeName,
+      mediaType: effectiveMediaType,
+      mimeType: finalMime,
+      sizeBytes: finalBuffer.length,
+      originalSizeBytes: parsed.buffer.length,
+      width,
+      height,
+      sha256,
+      binaryData: finalBuffer,
+    });
+    return this.mapMetaRow(saved);
   }
 
   public async listAssets(tenantId: string): Promise<PostMediaAssetMeta[]> {
-    const rows = await query<any>(
-      `SELECT id, tenant_id, file_name, media_type, mime_type, size_bytes, original_size_bytes, width, height, sha256, created_at
-       FROM post_media_assets
-       WHERE tenant_id = ?
-       ORDER BY created_at DESC
-       LIMIT 80`,
-      [tenantId]
-    ).catch(() => []);
+    const rows = await postsRepository.listMediaAssets(tenantId).catch(() => []);
     return rows.map((r) => this.mapMetaRow(r));
   }
 
@@ -204,15 +183,8 @@ class PostMediaService {
     tenantId: string,
     mediaId: string
   ): Promise<{ id: string; fileName: string; mediaType: PostMediaType; mimeType: string; buffer: Buffer } | null> {
-    const rows = await query<any>(
-      `SELECT id, file_name, media_type, mime_type, binary_data
-       FROM post_media_assets
-       WHERE id = ? AND tenant_id = ?
-       LIMIT 1`,
-      [mediaId, tenantId]
-    );
-    if (!rows.length) return null;
-    const r = rows[0];
+    const r = await postsRepository.getMediaAssetBinaryRow(tenantId, mediaId);
+    if (!r) return null;
     const buffer = Buffer.isBuffer(r.binary_data) ? r.binary_data : Buffer.from(r.binary_data);
     return {
       id: r.id,
@@ -224,8 +196,8 @@ class PostMediaService {
   }
 
   public async deleteAsset(tenantId: string, mediaId: string): Promise<void> {
-    const res = await exec(`DELETE FROM post_media_assets WHERE id = ? AND tenant_id = ?`, [mediaId, tenantId]);
-    if (!res.affectedRows) {
+    const deleted = await postsRepository.deleteMediaAsset(tenantId, mediaId);
+    if (!deleted) {
       throw new NotFoundError('Arquivo de mídia não encontrado.');
     }
   }
@@ -258,8 +230,6 @@ class PostMediaService {
       throw new ValidationError('URL da mídia inválida ou bloqueada pela política anti-SSRF.');
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 14000);
     try {
       let currentUrl = cleanUrl;
       let resp: Response | null = null;
@@ -267,7 +237,12 @@ class PostMediaService {
         if (!isSafePublicHttpUrl(currentUrl)) {
           throw new ValidationError('Redirecionamento da mídia bloqueado pela política anti-SSRF.');
         }
-        resp = await fetch(currentUrl, { signal: controller.signal, redirect: 'manual' });
+        resp = await resilientFetch(
+          'post-media-fetch',
+          currentUrl,
+          { redirect: 'manual' },
+          { timeoutMs: 14000, retries: 1 }
+        );
         if (resp.status >= 300 && resp.status < 400) {
           const location = resp.headers.get('location');
           if (!location || hop === 3) {
@@ -336,8 +311,9 @@ class PostMediaService {
         }
       })();
       return { buffer, mimeType, fileName: urlPathName, source: 'public_url' };
-    } finally {
-      clearTimeout(timer);
+    } catch (err: any) {
+      if (err instanceof ValidationError || err instanceof NotFoundError) throw err;
+      throw new ValidationError(err?.message || 'Erro ao baixar mídia pela URL.');
     }
   }
 

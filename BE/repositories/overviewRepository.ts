@@ -93,8 +93,8 @@ export class OverviewRepository extends BaseRepository {
       this.countRows(
         `SELECT COUNT(*) AS cnt
          FROM automation_executions
-         WHERE tenant_id = ? AND status = 'error' AND started_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)`,
-        [tenantId]
+         WHERE tenant_id = ? AND status = 'error' AND started_at >= ?`,
+        [tenantId, this.addDaysUtc(-7)]
       ),
       this.findOne<any>(
         `SELECT COUNT(*) AS total,
@@ -115,8 +115,8 @@ export class OverviewRepository extends BaseRepository {
       this.countRows(`SELECT COUNT(*) AS cnt FROM api_keys WHERE tenant_id = ? AND is_active = TRUE`, [tenantId]),
       this.countRows(`SELECT COUNT(*) AS cnt FROM oauth_clients WHERE tenant_id = ? AND is_active = TRUE`, [tenantId]),
       this.countRows(
-        `SELECT COUNT(*) AS cnt FROM jwt_refresh_tokens WHERE user_id = ? AND revoked_at IS NULL AND expires_at > NOW()`,
-        [userId]
+        `SELECT COUNT(*) AS cnt FROM jwt_refresh_tokens WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?`,
+        [userId, this.nowUtc()]
       ),
       this.findOne<any>(
         `SELECT COUNT(*) AS total_count,

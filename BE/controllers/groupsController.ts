@@ -2,10 +2,13 @@ import type { Request, Response } from 'express';
 import sharp from 'sharp';
 import { v4 as uuidv4 } from 'uuid';
 import { ForbiddenError, NotFoundError, ValidationError } from '../middlewares/http.middleware.js';
+import { toGroupRentalHistoryDto, toPanelInboxMessageDto } from '../dto/index.js';
 import { deepMergePlain, groupsRepository } from '../repositories/groupsRepository.js';
+import { inboxRepository } from '../repositories/inboxRepository.js';
 import { fridayEngine } from '../services/ai/fridayEngine.js';
 import { buildCsvDocument } from '../services/audit/csvHelper.js';
 import { logService } from '../services/audit/logService.js';
+import { paymentService } from '../services/billing/paymentService.js';
 import { tenantService } from '../services/tenantService.js';
 import { type BulkRevokeTarget, mergeGroupConfig, revokeInviteLinksBatch } from '../services/whatsapp/groupHelper.js';
 import {
@@ -1028,6 +1031,176 @@ class GroupsController {
     });
 
     res.json({ success: true });
+  }
+
+  public async listInboxMessages(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const unreadRaw = req.query.unreadOnly;
+    const unreadOnly = unreadRaw === 'true' || unreadRaw === '1';
+    const direction =
+      req.query.direction === 'IN' || req.query.direction === 'OUT'
+        ? req.query.direction
+        : undefined;
+    const limit = Math.max(1, Math.min(200, Number(req.query.limit || 80)));
+
+    const [rows, unreadCount] = await Promise.all([
+      inboxRepository.listInboxMessages(tenantId, { unreadOnly, direction, limit }),
+      inboxRepository.countUnreadInboxMessages(tenantId),
+    ]);
+
+    res.json({
+      success: true,
+      unreadCount,
+      messages: rows.map(toPanelInboxMessageDto),
+    });
+  }
+
+  public async markInboxMessagesRead(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : undefined;
+    await inboxRepository.markInboxRead(tenantId, ids);
+    const unreadCount = await inboxRepository.countUnreadInboxMessages(tenantId);
+    res.json({ success: true, unreadCount });
+  }
+
+  public async replyInboxMessage(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const msgId = String(req.params.msgId || '');
+    const text = String(req.body?.text || '').trim();
+    if (!text) throw new ValidationError('Informe o texto da resposta.');
+
+    const msgRow = await inboxRepository.findInboxMessageById(msgId, tenantId);
+    if (!msgRow) throw new NotFoundError('Mensagem não encontrada na Caixa de Entrada.');
+
+    const destinationJid = msgRow.group_jid || msgRow.chat_jid;
+    const conn = sessionManager.resolveSocketForGroup(
+      tenantId,
+      destinationJid,
+      msgRow.instance_id || null
+    );
+    if (!conn) {
+      throw new ValidationError('Nenhum chip WhatsApp conectado disponível para responder agora.');
+    }
+
+    const mentions = msgRow.group_jid && msgRow.sender_jid ? [msgRow.sender_jid] : undefined;
+    const prefixMention =
+      msgRow.group_jid && msgRow.sender_jid
+        ? `@${String(msgRow.sender_jid).split('@')[0].split(':')[0]} `
+        : '';
+
+    await sendQueue.sendHumanizedText(conn.instanceId, conn.sock, destinationJid, `${prefixMention}${text}`, {
+      simulateTyping: true,
+      mentions,
+    });
+
+    await inboxRepository.markInboxReplied(msgRow.id, tenantId);
+    await inboxRepository.insertInboxMessage({
+      tenantId,
+      instanceId: conn.instanceId,
+      chatJid: msgRow.chat_jid,
+      senderJid: 'bot',
+      senderName: req.user?.username || 'Painel',
+      groupJid: msgRow.group_jid || null,
+      groupName: msgRow.group_name || null,
+      direction: 'OUT',
+      isDm: Boolean(msgRow.is_dm),
+      messageText: text,
+      readByPanel: true,
+    });
+
+    res.json({ success: true });
+  }
+
+  public async getGroupRental(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const group = await groupsRepository.findGroupById(tenantId, String(req.params.id));
+    if (!group) throw new NotFoundError('Grupo não encontrado.');
+
+    let cfg: any = {};
+    try {
+      cfg = mergeGroupConfig(JSON.parse(group.config_json || '{}'));
+    } catch {
+      cfg = mergeGroupConfig({});
+    }
+
+    const [rental, history] = await Promise.all([
+      inboxRepository.findGroupRental(tenantId, group.group_jid),
+      inboxRepository.listGroupRentalHistory(tenantId, group.group_jid, 30),
+    ]);
+
+    res.json({
+      success: true,
+      rental: rental
+        ? {
+            id: String(rental.id),
+            groupJid: String(rental.group_jid),
+            status: String(rental.status || 'active'),
+            expiresAt: rental.expires_at,
+            lastPaymentId: rental.last_payment_id || null,
+            updatedAt: rental.updated_at || null,
+          }
+        : null,
+      history: history.map(toGroupRentalHistoryDto),
+      groupRentalConfig: cfg.groupRental,
+    });
+  }
+
+  public async renewGroupRental(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const group = await groupsRepository.findGroupById(tenantId, String(req.params.id));
+    if (!group) throw new NotFoundError('Grupo não encontrado.');
+
+    let cfg: any = {};
+    try {
+      cfg = mergeGroupConfig(JSON.parse(group.config_json || '{}'));
+    } catch {
+      cfg = mergeGroupConfig({});
+    }
+
+    const mode = req.body?.mode === 'pix' ? 'pix' : 'manual';
+    const days = Math.max(1, Math.min(365, Number(req.body?.days || 30)));
+    const amount = Number(req.body?.amount || cfg.groupRental?.priceMonthly || 30);
+
+    if (mode === 'pix') {
+      const pix = await paymentService.createGroupRentalPix({
+        tenantId,
+        groupJid: group.group_jid,
+        groupName: group.name,
+        amount,
+        days,
+        payerName: req.user?.username || 'Administrador',
+      });
+      res.json({ success: true, mode: 'pix', pix });
+      return;
+    }
+
+    const result = await inboxRepository.renewGroupRentalTx({
+      tenantId,
+      groupJid: group.group_jid,
+      groupName: group.name,
+      provider: 'manual',
+      amount,
+      daysAdded: days,
+      renewedBy: req.user!.username,
+    });
+
+    await logService.record({
+      tenantId,
+      category: 'billing',
+      severity: 'action',
+      groupJid: group.group_jid,
+      groupName: group.name,
+      actorName: req.user!.username,
+      title: `Aluguel de "${group.name}" renovado manualmente por +${days} dias`,
+      actionTaken: 'group_rental_renewed_manual',
+      details: { daysAdded: days, amount, newExpiresAt: result.newExpiresAt },
+    });
+
+    res.json({
+      success: true,
+      mode: 'manual',
+      ...result,
+    });
   }
 }
 

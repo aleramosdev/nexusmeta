@@ -1,4 +1,5 @@
-import { exec, query } from '../../../BD/connection.js';
+import { groupsRepository } from '../../repositories/groupsRepository.js';
+import { moderationRepository } from '../../repositories/moderationRepository.js';
 import { fridayEngine } from '../ai/fridayEngine.js';
 import { logService } from '../audit/logService.js';
 import { webhookDispatcher } from '../audit/webhookDispatcher.js';
@@ -21,6 +22,7 @@ import {
   renderGroupTemplate,
   revokeInviteLinksBatch,
 } from './groupHelper.js';
+import { env } from '../../config/env.js';
 import { cleanJidDigits, jidResolver } from './jidResolver.js';
 import { moderationEngine } from './moderationEngine.js';
 import { sendQueue } from './sendQueue.js';
@@ -36,6 +38,7 @@ export interface CommandContext {
   senderName: string;
   text: string;
   isAdmin: boolean;
+  isOwner?: boolean;
   resolveSocket?: (
     groupJid: string,
     preferredInstanceId?: string | null
@@ -202,13 +205,63 @@ class CommandRouter {
         }
       : matched;
 
-    if (effectiveCmd.permission !== 'ALL' && !ctx.isAdmin) {
+    const senderDigits = cleanJidDigits(ctx.senderJid);
+    const configuredOwners = Array.isArray(tenantBundle?.tenant?.globalSettings?.ownerJids)
+      ? tenantBundle!.tenant.globalSettings.ownerJids
+      : [];
+    const ownerPool = [
+      ...configuredOwners,
+      ...(tenantBundle?.tenant?.alertWhatsappPhone ? [tenantBundle.tenant.alertWhatsappPhone] : []),
+    ]
+      .map((o) => cleanJidDigits(String(o || '')))
+      .filter(Boolean);
+    const isMultiOwner = Boolean(
+      ctx.isOwner ||
+        (senderDigits && ownerPool.includes(senderDigits)) ||
+        (ctx.sock?.user?.id && cleanJidDigits(String(ctx.sock.user.id)) === senderDigits)
+    );
+    const effectiveIsAdmin = Boolean(ctx.isAdmin || isMultiOwner);
+
+    const resolveCustomBotText = (key: string, fallback: string, vars: Record<string, string | number> = {}) => {
+      const tpl =
+        ctx.group.config.customBotTexts?.[key] ||
+        tenantBundle?.tenant?.globalSettings?.customBotTexts?.[key] ||
+        fallback;
+      let out = tpl;
+      for (const [k, v] of Object.entries(vars)) {
+        out = out.replace(new RegExp(`\\{${k}\\}`, 'gi'), String(v));
+      }
+      return out;
+    };
+
+    if (effectiveCmd.permission === 'OWNER') {
+      const allowedOwner = isMultiOwner || (ownerPool.length === 0 && ctx.isAdmin);
+      if (!allowedOwner) {
+        commandService.recordUsage(ctx.tenantId, effectiveCmd.id, 'denied');
+        await sendQueue.sendHumanizedText(
+          ctx.instanceId,
+          ctx.sock,
+          ctx.group.groupJid,
+          resolveCustomBotText(
+            'ownerOnly',
+            `👑 Comando *${effectiveCmd.prefix}${typedCmd}* exclusivo para o Dono do Bot.`,
+            { comando: `${effectiveCmd.prefix}${typedCmd}`, grupo: ctx.group.name }
+          ),
+          { quoted: ctx.msg, simulateTyping: true, readKey: ctx.msg.key }
+        );
+        return true;
+      }
+    } else if (effectiveCmd.permission !== 'ALL' && !effectiveIsAdmin) {
       commandService.recordUsage(ctx.tenantId, effectiveCmd.id, 'denied');
       await sendQueue.sendHumanizedText(
         ctx.instanceId,
         ctx.sock,
         ctx.group.groupJid,
-        `[FECHADO] Comando *${effectiveCmd.prefix}${typedCmd}* exclusivo para administradores do grupo.`,
+        resolveCustomBotText(
+          'adminOnly',
+          `[FECHADO] Comando *${effectiveCmd.prefix}${typedCmd}* exclusivo para administradores do grupo.`,
+          { comando: `${effectiveCmd.prefix}${typedCmd}`, grupo: ctx.group.name }
+        ),
         { quoted: ctx.msg, simulateTyping: true, readKey: ctx.msg.key }
       );
       return true;
@@ -219,23 +272,44 @@ class CommandRouter {
         ctx.instanceId,
         ctx.sock,
         ctx.group.groupJid,
-        `[AVISO] O comando *${effectiveCmd.prefix}${typedCmd}* exige que o bot seja administrador deste grupo.`,
+        resolveCustomBotText(
+          'botNotAdmin',
+          `[AVISO] O comando *${effectiveCmd.prefix}${typedCmd}* exige que o bot seja administrador deste grupo.`,
+          { comando: `${effectiveCmd.prefix}${typedCmd}`, grupo: ctx.group.name }
+        ),
         { quoted: ctx.msg, simulateTyping: true, readKey: ctx.msg.key }
       );
       return true;
     }
 
-    if (effectiveCmd.cooldownSeconds > 0 && !ctx.isAdmin) {
+    const groupCd = ctx.group.config.cooldownsConfig;
+    const globalCd = tenantBundle?.tenant?.globalSettings?.cooldownsConfig;
+    const resolvedCooldownSec =
+      override?.cooldownSeconds ??
+      groupCd?.byCommand?.[effectiveCmd.commandKey] ??
+      groupCd?.byCategory?.[effectiveCmd.category] ??
+      groupCd?.globalSeconds ??
+      globalCd?.byCommand?.[effectiveCmd.commandKey] ??
+      globalCd?.byCategory?.[effectiveCmd.category] ??
+      globalCd?.globalSeconds ??
+      effectiveCmd.cooldownSeconds ??
+      0;
+
+    if (resolvedCooldownSec > 0 && !effectiveIsAdmin) {
       const cdKey = `${ctx.tenantId}:${ctx.group.groupJid}:${effectiveCmd.id}:${ctx.senderJid}`;
       const prevAt = this.cooldownMap.get(cdKey) || 0;
       const elapsedSec = Math.floor((Date.now() - prevAt) / 1000);
-      if (elapsedSec < effectiveCmd.cooldownSeconds) {
-        const waitSec = effectiveCmd.cooldownSeconds - elapsedSec;
+      if (elapsedSec < resolvedCooldownSec) {
+        const waitSec = resolvedCooldownSec - elapsedSec;
         await sendQueue.sendHumanizedText(
           ctx.instanceId,
           ctx.sock,
           ctx.group.groupJid,
-          `[PRAZO] Aguarde mais ${waitSec}s para usar *${effectiveCmd.prefix}${typedCmd}* novamente.`,
+          resolveCustomBotText(
+            'cooldownWait',
+            `[PRAZO] Aguarde mais ${waitSec}s para usar *${effectiveCmd.prefix}${typedCmd}* novamente.`,
+            { comando: `${effectiveCmd.prefix}${typedCmd}`, segundos: waitSec, grupo: ctx.group.name }
+          ),
           { quoted: ctx.msg, simulateTyping: true, readKey: ctx.msg.key }
         );
         return true;
@@ -328,9 +402,10 @@ class CommandRouter {
   }
 
   private async saveConfig(ctx: CommandContext): Promise<void> {
-    await exec(
-      `UPDATE whatsapp_groups SET config_json = ? WHERE tenant_id = ? AND group_jid = ?`,
-      [JSON.stringify(ctx.group.config), ctx.tenantId, ctx.group.groupJid]
+    await groupsRepository.updateGroupConfigByJid(
+      ctx.tenantId,
+      ctx.group.groupJid,
+      JSON.stringify(ctx.group.config)
     );
   }
 
@@ -499,6 +574,34 @@ class CommandRouter {
         return;
       }
 
+      case 'painel': {
+        const c = ctx.group.config;
+        const panelUrl = env.publicAppUrl ? env.publicAppUrl.replace(/\/$/, '') : 'Painel Web NexusWA';
+        const enabledModules: string[] = [];
+        if (c.aiEnabled) enabledModules.push('IA');
+        if (c.nightModeEnabled) enabledModules.push('Noturno');
+        if (c.economy?.enabled) enabledModules.push('Gold');
+        if (c.leveling?.enabled) enabledModules.push('XP');
+        if (c.fun?.enabled) enabledModules.push('Jogos');
+        if (c.x9?.enabled) enabledModules.push('X9');
+        if (c.autoSticker?.enabled) enabledModules.push('Auto-Fig');
+        if (c.autoDownload?.enabled) enabledModules.push('Auto-Download');
+        await reply(
+          withCustomReply(
+            `🖥️ *PAINEL DE CONTROLE NEXUSWA — ${ctx.group.name}*\n\n` +
+              `🌐 *Acesso Web:* ${panelUrl}\n` +
+              `⚡ *Bot Admin:* ${ctx.group.botIsAdmin ? 'SIM' : 'NÃO'} | *Ativos:* ${enabledModules.join(', ') || 'Básico'}\n\n` +
+              `*Atalhos Rápidos no Grupo:*\n` +
+              `• \`!ativacoes\` — Ligar/desligar 40 módulos numerados\n` +
+              `• \`!status\` — Saúde detalhada da blindagem\n` +
+              `• \`!diagnostico\` — Verificar chip, fuso e proteções\n` +
+              `• \`!aluguel\` / \`!renovar\` — Mensalidade e PIX automático\n` +
+              `• \`!comandos\` — Lista completa de comandos`
+          )
+        );
+        return;
+      }
+
       case 'fechar': {
         await ctx.sock.groupSettingUpdate(ctx.group.groupJid, 'announcement');
         await reply(customReplyIfSet || '[FECHADO] Grupo fechado apenas para administradores.');
@@ -569,10 +672,7 @@ class CommandRouter {
           await reply('Informe o número para remover da lista negra: `!removerlista 5511999998888`');
           return;
         }
-        await exec(`DELETE FROM blacklist_entries WHERE tenant_id = ? AND entry_type = 'PHONE' AND phone_or_ddi = ?`, [
-          ctx.tenantId,
-          digits,
-        ]);
+        await moderationRepository.deletePhoneBlacklistEntry(ctx.tenantId, digits);
         await reply(`[OK] Número *${digits}* removido da Lista Negra.`);
         return;
       }
@@ -622,21 +722,14 @@ class CommandRouter {
           await reply('Marque ou responda o membro.');
           return;
         }
-        await exec(
-          `UPDATE community_members SET warns_count = GREATEST(0, warns_count - 1) WHERE tenant_id = ? AND group_jid = ? AND member_jid = ?`,
-          [ctx.tenantId, ctx.group.groupJid, target]
-        );
+        await groupsRepository.decrementMemberWarns(ctx.tenantId, ctx.group.groupJid, target);
         await reply('[OK] 1 advertência removida do membro.');
         return;
       }
 
       case 'warns': {
         const target = this.extractTargetJid(ctx, args) || ctx.senderJid;
-        const rows = await query<any>(
-          `SELECT warns_count FROM community_members WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? LIMIT 1`,
-          [ctx.tenantId, ctx.group.groupJid, target]
-        );
-        const count = Number(rows[0]?.warns_count || 0);
+        const count = await groupsRepository.getMemberWarnsCount(ctx.tenantId, ctx.group.groupJid, target);
         await reply(`[INFO] Advertências registradas: *${count}/${ctx.group.config.maxStrikesBeforeKick || 3}*`);
         return;
       }
@@ -665,11 +758,12 @@ class CommandRouter {
           return;
         }
         const status = cmd === 'isentar' ? 'EXEMPT' : 'APPROVED';
-        await exec(
-          `UPDATE community_members
-           SET presentation_status = ?, approved_at = NOW(), approved_by = ?
-           WHERE tenant_id = ? AND group_jid = ? AND member_jid = ?`,
-          [status, ctx.senderName, ctx.tenantId, ctx.group.groupJid, target]
+        await groupsRepository.setMemberPresentationStatus(
+          ctx.tenantId,
+          ctx.group.groupJid,
+          target,
+          status,
+          ctx.senderName
         );
         await reply(`[OK] Apresentação marcada como *${status === 'EXEMPT' ? 'ISENTA' : 'APROVADA'}* com sucesso!`);
         return;
@@ -708,12 +802,7 @@ class CommandRouter {
       }
 
       case 'pendentes': {
-        const rows = await query<any>(
-          `SELECT member_name, member_phone, member_jid, deadline_at FROM community_members
-           WHERE tenant_id = ? AND group_jid = ? AND presentation_status = 'PENDING'
-           ORDER BY deadline_at ASC LIMIT 25`,
-          [ctx.tenantId, ctx.group.groupJid]
-        );
+        const rows = await groupsRepository.listPendingMemberDeadlines(ctx.tenantId, ctx.group.groupJid, 25);
         if (!rows.length) {
           await reply('[OK] Nenhuma apresentação pendente neste grupo no momento!');
           return;
@@ -878,12 +967,7 @@ class CommandRouter {
       }
 
       case 'resumir': {
-        const rows = await query<any>(
-          `SELECT sender_name, message_text FROM group_recent_messages
-           WHERE tenant_id = ? AND group_jid = ?
-           ORDER BY created_at DESC LIMIT 30`,
-          [ctx.tenantId, ctx.group.groupJid]
-        );
+        const rows = await groupsRepository.listRecentMessages(ctx.tenantId, ctx.group.groupJid, 30);
         if (!rows.length) {
           await reply('[INFO] Ainda não há mensagens suficientes registradas neste grupo para resumir.');
           return;
@@ -948,19 +1032,10 @@ class CommandRouter {
       case 'meuperfil': {
         const targetJid = this.extractTargetJid(ctx, args) || ctx.senderJid;
         const targetLabel = targetJid === ctx.senderJid ? ctx.senderName : `@${cleanJidDigits(targetJid)}`;
-        const memRows = await query<any>(
-          `SELECT presentation_status, warns_count FROM community_members
-           WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? LIMIT 1`,
-          [ctx.tenantId, ctx.group.groupJid, targetJid]
-        );
-        const engRows = await query<any>(
-          `SELECT message_count FROM member_engagement
-           WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? LIMIT 1`,
-          [ctx.tenantId, ctx.group.groupJid, targetJid]
-        );
-        const pres = memRows[0]?.presentation_status || 'APROVADO / LIVRE';
-        const warns = Number(memRows[0]?.warns_count || 0);
-        const msgs = Number(engRows[0]?.message_count || 0);
+        const stats = await groupsRepository.getMemberProfileStats(ctx.tenantId, ctx.group.groupJid, targetJid);
+        const pres = stats.presentationStatus;
+        const warns = stats.warnsCount;
+        const msgs = stats.messageCount;
 
         let extraSections = '';
         if (ctx.group.config.leveling?.enabled) {
@@ -1036,12 +1111,7 @@ class CommandRouter {
           return;
         }
 
-        const rows = await query<any>(
-          `SELECT member_name, member_jid, message_count FROM member_engagement
-           WHERE tenant_id = ? AND group_jid = ?
-           ORDER BY message_count DESC LIMIT 10`,
-          [ctx.tenantId, ctx.group.groupJid]
-        );
+        const rows = await groupsRepository.listTopEngagementMembers(ctx.tenantId, ctx.group.groupJid, 10);
         if (!rows.length) {
           await reply('[INFO] Ainda não há histórico suficiente para montar o ranking deste grupo.');
           return;
@@ -1062,10 +1132,7 @@ class CommandRouter {
           await reply('Marque ou responda a mensagem do membro para zerar as advertências.');
           return;
         }
-        await exec(
-          `UPDATE community_members SET warns_count = 0 WHERE tenant_id = ? AND group_jid = ? AND member_jid = ?`,
-          [ctx.tenantId, ctx.group.groupJid, target]
-        );
+        await groupsRepository.zeroMemberWarns(ctx.tenantId, ctx.group.groupJid, target);
         await reply('[OK] Todas as advertências do membro foram zeradas.');
         return;
       }
@@ -1126,13 +1193,7 @@ class CommandRouter {
       case 'resettodos': {
         const resolveSock =
           ctx.resolveSocket || (() => ({ instanceId: ctx.instanceId, sock: ctx.sock }));
-        const rows = await query<any>(
-          `SELECT id, group_jid, name, assigned_instance_id, bot_is_admin
-           FROM whatsapp_groups
-           WHERE tenant_id = ? AND bot_is_admin = TRUE
-           ORDER BY name ASC`,
-          [ctx.tenantId]
-        );
+        const rows = await groupsRepository.listBotAdminGroups(ctx.tenantId);
 
         const candidatesMap = new Map<string, BulkRevokeTarget>();
         for (const r of rows) {

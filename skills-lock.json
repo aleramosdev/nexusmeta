@@ -26,11 +26,22 @@
       "skillPath": "skills/heroui-react/SKILL.md",
       "computedHash": "30701672e3efefe0e1fbeaadd118010d18b697db674d87ac24103e0a470064a9"
     },
+    "nexuswa-backend-architecture": {
+      "source": "local",
+      "sourceType": "workspace",
+      "skillPath": ".agents/skills/nexuswa-backend-architecture/SKILL.md"
+    },
     "transitions-dev": {
       "source": "Jakubantalik/transitions-dev",
       "sourceType": "github",
       "skillPath": "skills/transitions-dev/SKILL.md",
       "computedHash": "e56fb9e9c5d4d11ebfa7d4e952ac3fed6204fc306390d98badc65a3131004bb8",
+      "installMode": "copy"
+    },
+    "ui-ux-pro-max": {
+      "source": "nextlevelbuilder/ui-ux-pro-max-skill",
+      "sourceType": "github",
+      "skillPath": ".claude/skills/ui-ux-pro-max/SKILL.md",
       "installMode": "copy"
     }
   }

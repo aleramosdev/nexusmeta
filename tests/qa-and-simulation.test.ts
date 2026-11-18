@@ -252,7 +252,15 @@ vi.mock('../BD/connection.js', () => {
     exec: vi.fn(handleExec),
     universalQuery: vi.fn(handleQuery),
     universalExec: vi.fn(handleExec),
-    withTransaction: vi.fn(async (fn: any) => await fn({ execute: vi.fn(async () => [[], []]) })),
+    getDialect: vi.fn(() => 'mysql'),
+    withTransaction: vi.fn(async (fn: any) =>
+      await fn({
+        query: handleQuery,
+        exec: handleExec,
+        universalQuery: handleQuery,
+        universalExec: handleExec,
+      })
+    ),
     getDbHealthMetrics: vi.fn(async () => ({ mainOk: true, universalOk: true, latencyMs: 1, sslEnabled: false })),
     getPool: vi.fn(),
     getUniversalPool: vi.fn(),

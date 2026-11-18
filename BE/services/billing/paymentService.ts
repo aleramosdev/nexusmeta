@@ -1,6 +1,8 @@
 import { v4 as uuidv4 } from 'uuid';
 import { env } from '../../config/env.js';
-import { exec, query } from '../../../BD/connection.js';
+import { billingRepository } from '../../repositories/billingRepository.js';
+import { inboxRepository } from '../../repositories/inboxRepository.js';
+import { resilientFetch } from '../../shared/resilience/httpResilience.js';
 import { logService } from '../audit/logService.js';
 import { emailService } from '../emailService.js';
 import { cryptoService } from '../security/cryptoService.js';
@@ -9,17 +11,9 @@ import { tenantService } from '../tenantService.js';
 
 class PaymentService {
   private async resolveSuperAdminProviderSecret(provider: 'mercadopago' | 'paypal' | 'paypal_secret'): Promise<string> {
-    const rows = await query<any>(
-      `SELECT c.encrypted_key
-       FROM tenant_api_credentials c
-       INNER JOIN tenants t ON t.id = c.tenant_id
-       INNER JOIN users u ON u.id = t.owner_user_id
-       WHERE u.role = 'SUPER_ADMIN' AND c.provider = ? AND c.is_active = TRUE
-       ORDER BY c.updated_at DESC LIMIT 1`,
-      [provider]
-    ).catch(() => []);
-    if (rows.length > 0 && rows[0].encrypted_key) {
-      return cryptoService.decrypt(rows[0].encrypted_key);
+    const enc = await billingRepository.findSuperAdminProviderEncryptedKey(provider).catch(() => null);
+    if (enc) {
+      return cryptoService.decrypt(enc);
     }
     return '';
   }
@@ -70,15 +64,9 @@ class PaymentService {
       return this.extractBareEmail(preferredEmail);
     }
 
-    const ownerRows = await query<any>(
-      `SELECT u.email
-       FROM tenants t
-       INNER JOIN users u ON u.id = t.owner_user_id
-       WHERE t.id = ? LIMIT 1`,
-      [tenantId]
-    ).catch(() => []);
-    if (ownerRows.length > 0 && this.isPublicDeliverableEmail(ownerRows[0].email)) {
-      return this.extractBareEmail(ownerRows[0].email);
+    const owner = await billingRepository.findTenantOwnerEmail(tenantId).catch(() => null);
+    if (owner?.email && this.isPublicDeliverableEmail(owner.email)) {
+      return this.extractBareEmail(owner.email);
     }
 
     const envCandidates = [env.adminInitialSecondaryEmail, env.smtpFrom, env.smtpUser];
@@ -102,14 +90,19 @@ class PaymentService {
       throw new Error('Credenciais PayPal não configuradas no sistema ou ambiente.');
     }
     const auth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
-    const res = await fetch(`${this.getPayPalBaseUrl()}/v1/oauth2/token`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Basic ${auth}`,
-        'Content-Type': 'application/x-www-form-urlencoded',
+    const res = await resilientFetch(
+      'paypal-oauth',
+      `${this.getPayPalBaseUrl()}/v1/oauth2/token`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${auth}`,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: 'grant_type=client_credentials',
       },
-      body: 'grant_type=client_credentials',
-    });
+      { timeoutMs: 12000, retries: 1 }
+    );
     const data: any = await res.json();
     if (!res.ok ||!data.access_token) {
       throw new Error(data.error_description || 'Falha ao autenticar no PayPal');
@@ -127,9 +120,8 @@ class PaymentService {
     if (!mpToken) {
       throw new Error('Token do Mercado Pago não configurado.');
     }
-    const planRows = await query<any>(`SELECT * FROM plans WHERE id = ? LIMIT 1`, [params.planId]);
-    if (!planRows.length) throw new Error('Plano não encontrado.');
-    const plan = planRows[0];
+    const plan = await billingRepository.findPlanById(params.planId);
+    if (!plan) throw new Error('Plano não encontrado.');
     const prorata = await this.calculateProrata(params.tenantId, params.planId);
     if (prorata.isPlanSwitch && prorata.proratedAmount === 0) {
       throw new Error('Seu crédito proporcional atual já cobre o novo plano. Use a troca imediata gratuita.');
@@ -165,15 +157,20 @@ class PaymentService {
         body.notification_url = notificationUrl;
       }
 
-      const res = await fetch('https://api.mercadopago.com/v1/payments', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${mpToken}`,
-          'Content-Type': 'application/json',
-          'X-Idempotency-Key': idempotencyKey,
+      const res = await resilientFetch(
+        'mercadopago-payments',
+        'https://api.mercadopago.com/v1/payments',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${mpToken}`,
+            'Content-Type': 'application/json',
+            'X-Idempotency-Key': idempotencyKey,
+          },
+          body: JSON.stringify(body),
         },
-        body: JSON.stringify(body),
-      });
+        { timeoutMs: 15000, retries: 0 }
+      );
       const mpData: any = await res.json();
       return { res, mpData };
     };
@@ -202,28 +199,26 @@ class PaymentService {
       throw new Error('Mercado Pago não retornou o código PIX. Verifique se há uma chave PIX cadastrada na conta recebedora.');
     }
 
-    await exec(
-      `INSERT INTO payments (
-        id, tenant_id, plan_id, gateway, method, external_id, status, amount, currency,
-        qr_code, qr_code_base64, checkout_url, metadata_json
-      ) VALUES (?, ?, ?, 'mercadopago', 'pix', ?, 'pending', ?, 'BRL', ?, ?, ?, ?)`,
-      [
-        paymentId,
-        params.tenantId,
-        params.planId,
-        String(mpData.id),
-        amount,
-        qrCode,
-        qrBase64,
-        ticketUrl,
-        JSON.stringify({
-          mpStatus: mpData.status,
-          expiresAt: expiresAtDate.toISOString(),
-          prorataDiscount: prorata.unusedCredit,
-          originalAmount: Number(plan.price_monthly),
-        }),
-      ]
-    );
+    await billingRepository.insertPayment({
+      id: paymentId,
+      tenantId: params.tenantId,
+      planId: params.planId,
+      gateway: 'mercadopago',
+      method: 'pix',
+      externalId: String(mpData.id),
+      status: 'pending',
+      amount,
+      currency: 'BRL',
+      qrCode,
+      qrCodeBase64: qrBase64,
+      checkoutUrl: ticketUrl,
+      metadataJson: JSON.stringify({
+        mpStatus: mpData.status,
+        expiresAt: expiresAtDate.toISOString(),
+        prorataDiscount: prorata.unusedCredit,
+        originalAmount: Number(plan.price_monthly),
+      }),
+    });
 
     return {
       paymentId,
@@ -237,10 +232,124 @@ class PaymentService {
     };
   }
 
+  public async createGroupRentalPix(params: {
+    tenantId: string;
+    groupJid: string;
+    groupName: string;
+    amount: number;
+    days?: number;
+    payerEmail?: string | null;
+    payerName?: string | null;
+  }): Promise<{
+    paymentId: string;
+    externalId: string | null;
+    amount: number;
+    qrCode: string;
+    qrCodeBase64: string | null;
+    checkoutUrl: string | null;
+    expiresAt: string;
+    isLiveMercadoPago: boolean;
+  }> {
+    const cleanAmount = Math.max(1, Number(Number(params.amount || 30).toFixed(2)));
+    const days = Math.max(1, Math.min(365, Number(params.days || 30)));
+    const paymentId = uuidv4();
+    const expiresAtDate = new Date(Date.now() + 30 * 60 * 1000);
+    const tenantData = await tenantService.getById(params.tenantId).catch(() => null);
+    const planId = tenantData?.tenant?.planId || tenantData?.plan?.id || 'starter';
+    const mpToken = await this.getMercadoPagoToken();
+
+    if (!mpToken) {
+      const staticCode = `00020126580014BR.GOV.BCB.PIX0136nexuswa-aluguel-${paymentId.slice(0, 8)}5204000053039865405${cleanAmount.toFixed(2)}5802BR5913NEXUSWA BOT6009SAO PAULO62070503***6304ABCD`;
+      return {
+        paymentId,
+        externalId: null,
+        amount: cleanAmount,
+        qrCode: staticCode,
+        qrCodeBase64: null,
+        checkoutUrl: null,
+        expiresAt: expiresAtDate.toISOString(),
+        isLiveMercadoPago: false,
+      };
+    }
+
+    const payerEmail = await this.resolveMercadoPagoPayerEmail(params.tenantId, params.payerEmail);
+    const notificationUrl = this.getMercadoPagoNotificationUrl();
+    const body: Record<string, any> = {
+      transaction_amount: cleanAmount,
+      description: `Renovação Aluguel Grupo (${params.groupName.slice(0, 45)}) - ${days} dias`,
+      payment_method_id: 'pix',
+      external_reference: `rental:${paymentId}`,
+      date_of_expiration: expiresAtDate.toISOString().replace('Z', '+00:00'),
+      payer: {
+        email: payerEmail,
+        first_name: (params.payerName || 'Grupo').split(/\s+/)[0] || 'Grupo',
+        last_name: 'NexusWA',
+      },
+    };
+    if (notificationUrl) body.notification_url = notificationUrl;
+
+    const res = await resilientFetch(
+      'mercadopago-rental-pix',
+      'https://api.mercadopago.com/v1/payments',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${mpToken}`,
+          'Content-Type': 'application/json',
+          'X-Idempotency-Key': `rental-${paymentId}`,
+        },
+        body: JSON.stringify(body),
+      },
+      { timeoutMs: 15000, retries: 0 }
+    );
+    const mpData: any = await res.json();
+    if (!res.ok) {
+      throw new Error(mpData?.message || 'Erro ao gerar PIX de renovação do grupo no Mercado Pago.');
+    }
+
+    const qrCode = String(mpData?.point_of_interaction?.transaction_data?.qr_code || '');
+    const qrBase64 = mpData?.point_of_interaction?.transaction_data?.qr_code_base64
+      ? String(mpData.point_of_interaction.transaction_data.qr_code_base64)
+      : null;
+    const ticketUrl = mpData?.point_of_interaction?.transaction_data?.ticket_url || null;
+
+    await billingRepository.insertPayment({
+      id: paymentId,
+      tenantId: params.tenantId,
+      planId,
+      gateway: 'mercadopago',
+      method: 'group_rental_pix',
+      externalId: String(mpData.id),
+      status: 'pending',
+      amount: cleanAmount,
+      currency: 'BRL',
+      qrCode: qrCode || null,
+      qrCodeBase64: qrBase64,
+      checkoutUrl: ticketUrl,
+      metadataJson: JSON.stringify({
+        type: 'group_rental',
+        groupJid: params.groupJid,
+        groupName: params.groupName,
+        days,
+        expiresAt: expiresAtDate.toISOString(),
+      }),
+    });
+
+    return {
+      paymentId,
+      externalId: String(mpData.id),
+      amount: cleanAmount,
+      qrCode,
+      qrCodeBase64: qrBase64,
+      checkoutUrl: ticketUrl,
+      expiresAt: expiresAtDate.toISOString(),
+      isLiveMercadoPago: true,
+    };
+  }
+
   public async calculateProrata(tenantId: string, targetPlanId: string) {
-    const targetRows = await query<any>(`SELECT * FROM plans WHERE id = ? LIMIT 1`, [targetPlanId]);
-    if (!targetRows.length) throw new Error('Plano de destino não encontrado.');
-    const targetPlan = targetRows[0];
+    const targetPlan = await billingRepository.findPlanById(targetPlanId);
+    if (!targetPlan) throw new Error('Plano de destino não encontrado.');
     const targetPrice = Number(targetPlan.price_monthly);
 
     const tenantData = await tenantService.getById(tenantId);
@@ -296,19 +405,13 @@ class PaymentService {
       throw new Error('A troca sem custo só está disponível quando o crédito proporcional cobre o valor do plano.');
     }
     const paymentId = uuidv4();
-    await exec(
-      `INSERT INTO payments (
-        id, tenant_id, plan_id, gateway, method, external_id, status, amount, currency, metadata_json, paid_at
-      ) VALUES (?, ?, ?, 'manual', 'manual', ?, 'approved', 0.00, 'BRL', ?, NOW())`,
-      [
-        paymentId,
-        tenantId,
-        targetPlanId,
-        `prorata-${paymentId.slice(0, 8)}`,
-        JSON.stringify({ type: 'prorata_switch', ...prorata }),
-      ]
-    );
-    await exec(`UPDATE tenants SET plan_id = ? WHERE id = ?`, [targetPlanId, tenantId]);
+    await billingRepository.switchPlanWithProrataTx({
+      paymentId,
+      tenantId,
+      targetPlanId,
+      externalId: `prorata-${paymentId.slice(0, 8)}`,
+      metadataJson: JSON.stringify({ type: 'prorata_switch', ...prorata }),
+    });
     await logService.record({
       tenantId,
       category: 'billing',
@@ -360,9 +463,8 @@ class PaymentService {
       throw new Error('Token do cartão não gerado. Preencha os dados do cartão no formulário.');
     }
 
-    const planRows = await query<any>(`SELECT * FROM plans WHERE id = ? LIMIT 1`, [params.planId]);
-    if (!planRows.length) throw new Error('Plano não encontrado.');
-    const plan = planRows[0];
+    const plan = await billingRepository.findPlanById(params.planId);
+    if (!plan) throw new Error('Plano não encontrado.');
 
     const prorata = await this.calculateProrata(params.tenantId, params.planId);
     if (prorata.isPlanSwitch && prorata.proratedAmount === 0) {
@@ -411,14 +513,19 @@ class PaymentService {
         status: 'authorized',
       };
       try {
-        const preRes = await fetch('https://api.mercadopago.com/preapproval', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${mpToken}`,
-            'Content-Type': 'application/json',
+        const preRes = await resilientFetch(
+          'mercadopago-preapproval',
+          'https://api.mercadopago.com/preapproval',
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${mpToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(preBody),
           },
-          body: JSON.stringify(preBody),
-        });
+          { timeoutMs: 15000, retries: 0 }
+        );
         const preData: any = await preRes.json();
         if (preRes.ok && preData?.id && (preData.status === 'authorized' || preData.status === 'active')) {
           usedPreapproval = true;
@@ -461,15 +568,20 @@ class PaymentService {
         payBody.notification_url = notificationUrl;
       }
 
-      const res = await fetch('https://api.mercadopago.com/v1/payments', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${mpToken}`,
-          'Content-Type': 'application/json',
-          'X-Idempotency-Key': `${paymentId}-${uuidv4()}`,
+      const res = await resilientFetch(
+        'mercadopago-payments',
+        'https://api.mercadopago.com/v1/payments',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${mpToken}`,
+            'Content-Type': 'application/json',
+            'X-Idempotency-Key': `${paymentId}-${uuidv4()}`,
+          },
+          body: JSON.stringify(payBody),
         },
-        body: JSON.stringify(payBody),
-      });
+        { timeoutMs: 15000, retries: 0 }
+      );
       const mpData: any = await res.json();
       if (!res.ok) {
         const causeDesc = Array.isArray(mpData?.cause)
@@ -484,29 +596,27 @@ class PaymentService {
     }
 
     const dbStatus = mpStatus === 'approved' ? 'approved' : mpStatus === 'rejected' ? 'rejected' : 'pending';
-    await exec(
-      `INSERT INTO payments (
-        id, tenant_id, plan_id, gateway, method, external_id, status, amount, currency, metadata_json, paid_at
-      ) VALUES (?, ?, ?, 'mercadopago', ?, ?, ?, ?, 'BRL', ?, ${dbStatus === 'approved' ? 'NOW()' : 'NULL'})`,
-      [
-        paymentId,
-        params.tenantId,
-        params.planId,
-        methodCol,
-        externalId,
-        dbStatus,
-        chargeAmount,
-        JSON.stringify({
-          type: usedPreapproval ? 'transparent_preapproval' : 'transparent_card',
-          cardType,
-          paymentMethodId: params.paymentMethodId || null,
-          lastFourDigits: params.lastFourDigits || null,
-          statusDetail: mpStatusDetail || null,
-          prorataDiscount: prorata.unusedCredit,
-          originalAmount: Number(plan.price_monthly),
-        }),
-      ]
-    );
+    await billingRepository.insertPayment({
+      id: paymentId,
+      tenantId: params.tenantId,
+      planId: params.planId,
+      gateway: 'mercadopago',
+      method: methodCol,
+      externalId,
+      status: dbStatus,
+      amount: chargeAmount,
+      currency: 'BRL',
+      paidAt: dbStatus === 'approved' ? new Date().toISOString().slice(0, 19).replace('T', ' ') : null,
+      metadataJson: JSON.stringify({
+        type: usedPreapproval ? 'transparent_preapproval' : 'transparent_card',
+        cardType,
+        paymentMethodId: params.paymentMethodId || null,
+        lastFourDigits: params.lastFourDigits || null,
+        statusDetail: mpStatusDetail || null,
+        prorataDiscount: prorata.unusedCredit,
+        originalAmount: Number(plan.price_monthly),
+      }),
+    });
 
     if (dbStatus === 'approved') {
       await this.activateTenantPlan(params.tenantId, params.planId, 'mercadopago', externalId, true);
@@ -524,7 +634,7 @@ class PaymentService {
     if (dbStatus === 'rejected') {
       const tenantData = await tenantService.getById(params.tenantId);
       if (tenantData?.tenant.subscriptionStatus === 'ACTIVE') {
-        await exec(`UPDATE tenants SET subscription_status = 'PAST_DUE' WHERE id = ?`, [params.tenantId]);
+        await billingRepository.setTenantSubscriptionStatus(params.tenantId, 'PAST_DUE');
       }
       throw new Error(this.translateMercadoPagoCardRejection(mpStatusDetail));
     }
@@ -551,9 +661,8 @@ class PaymentService {
     if (!mpToken) {
       throw new Error('Token do Mercado Pago não configurado.');
     }
-    const planRows = await query<any>(`SELECT * FROM plans WHERE id = ? LIMIT 1`, [params.planId]);
-    if (!planRows.length) throw new Error('Plano não encontrado.');
-    const plan = planRows[0];
+    const plan = await billingRepository.findPlanById(params.planId);
+    if (!plan) throw new Error('Plano não encontrado.');
     const prorata = await this.calculateProrata(params.tenantId, params.planId);
     if (prorata.isPlanSwitch && prorata.proratedAmount === 0) {
       throw new Error('Seu crédito proporcional atual já cobre o novo plano. Use a troca imediata gratuita.');
@@ -584,14 +693,19 @@ class PaymentService {
       status: 'pending',
     };
 
-    const res = await fetch('https://api.mercadopago.com/preapproval', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${mpToken}`,
-        'Content-Type': 'application/json',
+    const res = await resilientFetch(
+      'mercadopago-preapproval',
+      'https://api.mercadopago.com/preapproval',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${mpToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(preapprovalBody),
       },
-      body: JSON.stringify(preapprovalBody),
-    });
+      { timeoutMs: 15000, retries: 0 }
+    );
 
     const data: any = await res.json();
     if (!res.ok || !data?.init_point) {
@@ -599,21 +713,19 @@ class PaymentService {
       return this.createMercadoPagoCheckoutPro({ ...params, cardType });
     }
 
-    await exec(
-      `INSERT INTO payments (
-        id, tenant_id, plan_id, gateway, method, external_id, status, amount, currency, checkout_url, metadata_json
-      ) VALUES (?, ?, ?, 'mercadopago', ?, ?, 'pending', ?, 'BRL', ?, ?)`,
-      [
-        paymentId,
-        params.tenantId,
-        params.planId,
-        cardType === 'debit' ? 'debit_subscription' : 'subscription',
-        String(data.id),
-        amount,
-        data.init_point,
-        JSON.stringify({ type: 'preapproval', cardType }),
-      ]
-    );
+    await billingRepository.insertPayment({
+      id: paymentId,
+      tenantId: params.tenantId,
+      planId: params.planId,
+      gateway: 'mercadopago',
+      method: cardType === 'debit' ? 'debit_subscription' : 'subscription',
+      externalId: String(data.id),
+      status: 'pending',
+      amount,
+      currency: 'BRL',
+      checkoutUrl: data.init_point,
+      metadataJson: JSON.stringify({ type: 'preapproval', cardType }),
+    });
 
     return {
       paymentId,
@@ -635,9 +747,8 @@ class PaymentService {
     if (!mpToken) {
       throw new Error('Token do Mercado Pago não configurado.');
     }
-    const planRows = await query<any>(`SELECT * FROM plans WHERE id = ? LIMIT 1`, [params.planId]);
-    if (!planRows.length) throw new Error('Plano não encontrado.');
-    const plan = planRows[0];
+    const plan = await billingRepository.findPlanById(params.planId);
+    if (!plan) throw new Error('Plano não encontrado.');
     const prorata = await this.calculateProrata(params.tenantId, params.planId);
     if (prorata.isPlanSwitch && prorata.proratedAmount === 0) {
       throw new Error('Seu crédito proporcional atual já cobre o novo plano. Use a troca imediata gratuita.');
@@ -681,14 +792,19 @@ class PaymentService {
     };
 
     const sendPref = async (includeAutoReturn: boolean) => {
-      const res = await fetch('https://api.mercadopago.com/checkout/preferences', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${mpToken}`,
-          'Content-Type': 'application/json',
+      const res = await resilientFetch(
+        'mercadopago-checkout',
+        'https://api.mercadopago.com/checkout/preferences',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${mpToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(buildPrefBody(includeAutoReturn)),
         },
-        body: JSON.stringify(buildPrefBody(includeAutoReturn)),
-      });
+        { timeoutMs: 15000, retries: 0 }
+      );
       const data: any = await res.json();
       return { res, data };
     };
@@ -701,21 +817,19 @@ class PaymentService {
       throw new Error(data?.message || 'Erro ao gerar checkout de pagamento.');
     }
 
-    await exec(
-      `INSERT INTO payments (
-        id, tenant_id, plan_id, gateway, method, external_id, status, amount, currency, checkout_url, metadata_json
-      ) VALUES (?, ?, ?, 'mercadopago', ?, ?, 'pending', ?, 'BRL', ?, ?)`,
-      [
-        paymentId,
-        params.tenantId,
-        params.planId,
-        cardType === 'debit' ? 'debit_card' : 'credit_card',
-        String(data.id),
-        amount,
-        data.init_point,
-        JSON.stringify({ type: 'checkout_pro', cardType }),
-      ]
-    );
+    await billingRepository.insertPayment({
+      id: paymentId,
+      tenantId: params.tenantId,
+      planId: params.planId,
+      gateway: 'mercadopago',
+      method: cardType === 'debit' ? 'debit_card' : 'credit_card',
+      externalId: String(data.id),
+      status: 'pending',
+      amount,
+      currency: 'BRL',
+      checkoutUrl: data.init_point,
+      metadataJson: JSON.stringify({ type: 'checkout_pro', cardType }),
+    });
 
     return {
       paymentId,
@@ -733,34 +847,38 @@ class PaymentService {
     cancelUrl: string;
   }) {
     const token = await this.getPayPalAccessToken();
-    const planRows = await query<any>(`SELECT * FROM plans WHERE id = ? LIMIT 1`, [params.planId]);
-    if (!planRows.length) throw new Error('Plano não encontrado.');
-    const plan = planRows[0];
+    const plan = await billingRepository.findPlanById(params.planId);
+    if (!plan) throw new Error('Plano não encontrado.');
     const amount = Number(plan.price_monthly).toFixed(2);
     const paymentId = uuidv4();
 
-    const res = await fetch(`${this.getPayPalBaseUrl()}/v2/checkout/orders`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        intent: 'CAPTURE',
-        purchase_units: [
-          {
-            reference_id: paymentId,
-            custom_id: `${params.tenantId}:${params.planId}:${paymentId}`,
-            description: `NexusWA SaaS - Plano ${plan.name}`,
-            amount: { currency_code: plan.currency || 'BRL', value: amount },
-          },
-        ],
-        application_context: {
-          return_url: params.returnUrl,
-          cancel_url: params.cancelUrl,
+    const res = await resilientFetch(
+      'paypal-orders',
+      `${this.getPayPalBaseUrl()}/v2/checkout/orders`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
         },
-      }),
-    });
+        body: JSON.stringify({
+          intent: 'CAPTURE',
+          purchase_units: [
+            {
+              reference_id: paymentId,
+              custom_id: `${params.tenantId}:${params.planId}:${paymentId}`,
+              description: `NexusWA SaaS - Plano ${plan.name}`,
+              amount: { currency_code: plan.currency || 'BRL', value: amount },
+            },
+          ],
+          application_context: {
+            return_url: params.returnUrl,
+            cancel_url: params.cancelUrl,
+          },
+        }),
+      },
+      { timeoutMs: 15000, retries: 0 }
+    );
 
     const data: any = await res.json();
     if (!res.ok ||!data?.id) {
@@ -769,12 +887,19 @@ class PaymentService {
 
     const approveLink = (data.links || []).find((l: any) => l.rel === 'approve')?.href || null;
 
-    await exec(
-      `INSERT INTO payments (
-        id, tenant_id, plan_id, gateway, method, external_id, status, amount, currency, checkout_url, metadata_json
-      ) VALUES (?, ?, ?, 'paypal', 'credit_card', ?, 'pending', ?, ?, ?, ?)`,
-      [paymentId, params.tenantId, params.planId, data.id, Number(amount), plan.currency || 'BRL', approveLink, JSON.stringify({ paypalStatus: data.status })]
-    );
+    await billingRepository.insertPayment({
+      id: paymentId,
+      tenantId: params.tenantId,
+      planId: params.planId,
+      gateway: 'paypal',
+      method: 'credit_card',
+      externalId: data.id,
+      status: 'pending',
+      amount: Number(amount),
+      currency: plan.currency || 'BRL',
+      checkoutUrl: approveLink,
+      metadataJson: JSON.stringify({ paypalStatus: data.status }),
+    });
 
     return {
       paymentId,
@@ -786,48 +911,56 @@ class PaymentService {
 
   public async capturePayPalOrder(orderId: string) {
     const token = await this.getPayPalAccessToken();
-    const res = await fetch(`${this.getPayPalBaseUrl()}/v2/checkout/orders/${orderId}/capture`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
+    const res = await resilientFetch(
+      'paypal-capture',
+      `${this.getPayPalBaseUrl()}/v2/checkout/orders/${orderId}/capture`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
       },
-    });
+      { timeoutMs: 15000, retries: 0 }
+    );
     const data: any = await res.json();
     if (!res.ok || data.status!== 'COMPLETED') {
       throw new Error(data?.message || 'Pagamento PayPal ainda não foi concluído.');
     }
 
-    const payRows = await query<any>(`SELECT * FROM payments WHERE external_id = ? LIMIT 1`, [orderId]);
-    if (payRows.length > 0 && payRows[0].status!== 'approved') {
-      await this.markPaymentApproved(payRows[0].id, orderId);
+    const pay = await billingRepository.findPaymentByExternalId(orderId);
+    if (pay && pay.status !== 'approved') {
+      await this.markPaymentApproved(pay.id, orderId);
     }
     return { success: true, status: data.status };
   }
 
   public async verifyAndApprovePayPalOrder(orderId: string): Promise<boolean> {
     if (!orderId) return false;
-    const payRows = await query<any>(`SELECT * FROM payments WHERE external_id = ? LIMIT 1`, [orderId]);
-    if (!payRows.length || payRows[0].status === 'approved') return false;
+    const pay = await billingRepository.findPaymentByExternalId(orderId);
+    if (!pay || pay.status === 'approved') return false;
 
     const token = await this.getPayPalAccessToken();
-    const res = await fetch(`${this.getPayPalBaseUrl()}/v2/checkout/orders/${encodeURIComponent(orderId)}`, {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(8000),
-    });
+    const res = await resilientFetch(
+      'paypal-orders-get',
+      `${this.getPayPalBaseUrl()}/v2/checkout/orders/${encodeURIComponent(orderId)}`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+      },
+      { timeoutMs: 8000, retries: 1 }
+    );
     if (!res.ok) return false;
     const data: any = await res.json();
     if (data?.status === 'COMPLETED') {
-      await this.markPaymentApproved(payRows[0].id, orderId);
+      await this.markPaymentApproved(pay.id, orderId);
       return true;
     }
     return false;
   }
 
   public async checkMercadoPagoPaymentStatus(paymentId: string) {
-    const rows = await query<any>(`SELECT * FROM payments WHERE id = ? LIMIT 1`, [paymentId]);
-    if (!rows.length) throw new Error('Pagamento não encontrado.');
-    const pay = rows[0];
+    const pay = await billingRepository.findPaymentById(paymentId);
+    if (!pay) throw new Error('Pagamento não encontrado.');
     if (pay.status === 'approved') return { status: 'approved', paid: true };
 
     const mpToken = await this.getMercadoPagoToken();
@@ -836,9 +969,12 @@ class PaymentService {
     }
 
     if (pay.method === 'subscription') {
-      const res = await fetch(`https://api.mercadopago.com/preapproval/${pay.external_id}`, {
-        headers: { Authorization: `Bearer ${mpToken}` },
-      });
+      const res = await resilientFetch(
+        'mercadopago-preapproval-get',
+        `https://api.mercadopago.com/preapproval/${pay.external_id}`,
+        { headers: { Authorization: `Bearer ${mpToken}` } },
+        { timeoutMs: 10000, retries: 1 }
+      );
       const data: any = await res.json();
       if (data?.status === 'authorized' || data?.status === 'active') {
         await this.markPaymentApproved(pay.id, pay.external_id, true);
@@ -847,9 +983,12 @@ class PaymentService {
       return { status: data?.status || pay.status, paid: false };
     }
 
-    const res = await fetch(`https://api.mercadopago.com/v1/payments/${pay.external_id}`, {
-      headers: { Authorization: `Bearer ${mpToken}` },
-    });
+    const res = await resilientFetch(
+      'mercadopago-payments-get',
+      `https://api.mercadopago.com/v1/payments/${pay.external_id}`,
+      { headers: { Authorization: `Bearer ${mpToken}` } },
+      { timeoutMs: 10000, retries: 1 }
+    );
     const mp: any = await res.json();
     if (mp?.status === 'approved') {
       await this.markPaymentApproved(pay.id, pay.external_id);
@@ -863,54 +1002,68 @@ class PaymentService {
     if (!mpToken || !resourceId) return;
     try {
       if (topic === 'payment') {
-        const res = await fetch(`https://api.mercadopago.com/v1/payments/${resourceId}`, {
-          headers: { Authorization: `Bearer ${mpToken}` },
-        });
+        const res = await resilientFetch(
+          'mercadopago-payments-get',
+          `https://api.mercadopago.com/v1/payments/${resourceId}`,
+          { headers: { Authorization: `Bearer ${mpToken}` } },
+          { timeoutMs: 10000, retries: 1 }
+        );
         const mp: any = await res.json();
         if (mp?.status === 'approved') {
-          let payRows = await query<any>(`SELECT * FROM payments WHERE external_id = ? LIMIT 1`, [String(resourceId)]);
-          if (!payRows.length && mp.external_reference) {
+          let pay = await billingRepository.findPaymentByExternalId(String(resourceId));
+          if (!pay && mp.external_reference) {
             const parts = String(mp.external_reference).split(':');
-            const refId = parts.length === 3 ? parts[2] : mp.external_reference;
-            payRows = await query<any>(`SELECT * FROM payments WHERE id = ? LIMIT 1`, [refId]);
+            const refId =
+              parts[0] === 'rental' && parts[1]
+                ? parts[1]
+                : parts.length === 3
+                ? parts[2]
+                : mp.external_reference;
+            pay = await billingRepository.findPaymentById(refId);
           }
-          if (payRows.length > 0) {
-            await this.markPaymentApproved(payRows[0].id, String(resourceId));
+          if (pay) {
+            await this.markPaymentApproved(pay.id, String(resourceId));
           } else if (mp.external_reference && String(mp.external_reference).includes(':')) {
             const [tenantId, planId] = String(mp.external_reference).split(':');
             await this.activateTenantPlan(tenantId, planId, 'mercadopago', String(resourceId), false);
           }
         }
       } else if (topic === 'subscription_preapproval' || topic === 'preapproval') {
-        const res = await fetch(`https://api.mercadopago.com/preapproval/${resourceId}`, {
-          headers: { Authorization: `Bearer ${mpToken}` },
-        });
+        const res = await resilientFetch(
+          'mercadopago-preapproval-get',
+          `https://api.mercadopago.com/preapproval/${resourceId}`,
+          { headers: { Authorization: `Bearer ${mpToken}` } },
+          { timeoutMs: 10000, retries: 1 }
+        );
         const pre: any = await res.json();
         if (pre?.status === 'authorized' || pre?.status === 'active') {
-          const payRows = await query<any>(`SELECT * FROM payments WHERE external_id = ? LIMIT 1`, [String(resourceId)]);
-          if (payRows.length > 0) {
-            await this.markPaymentApproved(payRows[0].id, String(resourceId), true);
+          const pay = await billingRepository.findPaymentByExternalId(String(resourceId));
+          if (pay) {
+            await this.markPaymentApproved(pay.id, String(resourceId), true);
           } else if (pre.external_reference && String(pre.external_reference).includes(':')) {
             const [tenantId, planId] = String(pre.external_reference).split(':');
             await this.activateTenantPlan(tenantId, planId, 'mercadopago', String(resourceId), true);
           }
         }
       } else if (topic === 'subscription_authorized_payment') {
-        const res = await fetch(`https://api.mercadopago.com/authorized_payments/${resourceId}`, {
-          headers: { Authorization: `Bearer ${mpToken}` },
-        });
+        const res = await resilientFetch(
+          'mercadopago-authorized-payments',
+          `https://api.mercadopago.com/authorized_payments/${resourceId}`,
+          { headers: { Authorization: `Bearer ${mpToken}` } },
+          { timeoutMs: 10000, retries: 1 }
+        );
         const authPay: any = await res.json();
         const preapprovalId = String(authPay?.preapproval_id || '');
         if (
           preapprovalId &&
           (authPay?.status === 'authorized' || authPay?.payment?.status === 'approved')
         ) {
-          const payRows = await query<any>(`SELECT * FROM payments WHERE external_id = ? LIMIT 1`, [preapprovalId]);
-          if (payRows.length > 0) {
-            if (payRows[0].status !== 'approved') {
-              await this.markPaymentApproved(payRows[0].id, preapprovalId, true);
+          const pay = await billingRepository.findPaymentByExternalId(preapprovalId);
+          if (pay) {
+            if (pay.status !== 'approved') {
+              await this.markPaymentApproved(pay.id, preapprovalId, true);
             } else {
-              await this.activateTenantPlan(payRows[0].tenant_id, payRows[0].plan_id, 'mercadopago', preapprovalId, true);
+              await this.activateTenantPlan(pay.tenant_id, pay.plan_id, 'mercadopago', preapprovalId, true);
             }
           }
         }
@@ -921,17 +1074,84 @@ class PaymentService {
   }
 
   public async markPaymentApproved(paymentId: string, externalId?: string, autoRenew = false): Promise<void> {
-    const rows = await query<any>(`SELECT * FROM payments WHERE id = ? LIMIT 1`, [paymentId]);
-    if (!rows.length) return;
-    const pay = rows[0];
-    if (pay.status === 'approved') return;
+    const pay = await billingRepository.findPaymentById(paymentId);
+    if (!pay || pay.status === 'approved') return;
 
-    await exec(
-      `UPDATE payments SET status = 'approved', paid_at = NOW(), external_id = COALESCE(?, external_id) WHERE id = ?`,
-      [externalId || null, paymentId]
-    );
+    let meta: any = {};
+    try {
+      meta = JSON.parse(pay.metadata_json || '{}');
+    } catch {}
 
-    await this.activateTenantPlan(pay.tenant_id, pay.plan_id, pay.gateway, externalId || pay.external_id, autoRenew);
+    if (pay.method === 'group_rental_pix' || meta?.type === 'group_rental') {
+      const groupJid = String(meta?.groupJid || '');
+      const groupName = String(meta?.groupName || groupJid);
+      const days = Math.max(1, Number(meta?.days || 30));
+      const changed = await billingRepository.approveOnlyPayment(paymentId, externalId || pay.external_id);
+      if (!changed) return;
+      if (groupJid) {
+        const renewRes = await inboxRepository.renewGroupRentalTx({
+          tenantId: pay.tenant_id,
+          groupJid,
+          groupName,
+          paymentId,
+          provider: 'mercadopago',
+          amount: Number(pay.amount || 0),
+          daysAdded: days,
+          renewedBy: 'webhook_pix',
+        });
+        await logService.record({
+          tenantId: pay.tenant_id,
+          category: 'billing',
+          severity: 'action',
+          groupJid,
+          groupName,
+          title: `Aluguel do grupo "${groupName}" renovado via PIX por +${days} dias`,
+          actionTaken: 'group_rental_renewed_pix',
+          details: { paymentId, newExpiresAt: renewRes.newExpiresAt, amount: pay.amount },
+        });
+      }
+      return;
+    }
+
+    const approved = await billingRepository.approvePaymentAndActivatePlanTx({
+      paymentId,
+      tenantId: pay.tenant_id,
+      planId: pay.plan_id,
+      gateway: pay.gateway,
+      externalId: externalId || pay.external_id,
+      autoRenew,
+      days: 30,
+    });
+    if (!approved) return;
+
+    await this.postActivationEffects(pay.tenant_id, pay.plan_id, pay.gateway, externalId || pay.external_id, autoRenew, 30);
+  }
+
+  private async postActivationEffects(
+    tenantId: string,
+    planId: string,
+    gateway: 'mercadopago' | 'paypal' | 'manual',
+    subscriptionId: string | null,
+    autoRenew: boolean,
+    days = 30
+  ): Promise<void> {
+    await logService.record({
+      tenantId,
+      category: 'billing',
+      severity: 'action',
+      title: `Assinatura ativada/renovada por ${days} dias (${gateway})`,
+      actionTaken: 'subscription_activated',
+      details: { planId, gateway, subscriptionId, autoRenew },
+    });
+
+    const owner = await billingRepository.findTenantOwnerEmail(tenantId).catch(() => null);
+    if (owner?.email) {
+      await emailService.sendMail(
+        owner.email,
+        'Assinatura NexusWA Ativada!',
+        `<p>Olá <strong>${escapeHtml(owner.name || 'Cliente')}</strong>,</p><p>Seu pagamento foi confirmado e seu plano foi ativado/estendido por mais ${days} dias! Seus bots já estão liberados.</p>`
+      );
+    }
   }
 
   public async activateTenantPlan(
@@ -942,93 +1162,67 @@ class PaymentService {
     autoRenew: boolean,
     days = 30
   ): Promise<void> {
-    await exec(
-      `UPDATE tenants
-       SET plan_id = ?,
-           subscription_status = 'ACTIVE',
-           payment_gateway = ?,
-           gateway_subscription_id = COALESCE(?, gateway_subscription_id),
-           auto_renew = ?,
-           current_period_end = DATE_ADD(GREATEST(NOW(), COALESCE(current_period_end, NOW())), INTERVAL ? DAY)
-       WHERE id = ?`,
-      [planId, gateway, subscriptionId, autoRenew, days, tenantId]
-    );
-
-    await logService.record({
+    await billingRepository.activateTenantPlanTx({
       tenantId,
-      category: 'billing',
-      severity: 'action',
-      title: `Assinatura ativada/renovada por ${days} dias (${gateway})`,
-      actionTaken: 'subscription_activated',
-      details: { planId, gateway, subscriptionId, autoRenew },
+      planId,
+      gateway,
+      subscriptionId,
+      autoRenew,
+      days,
     });
-
-    const data = await tenantService.getById(tenantId);
-    if (data) {
-      const owners = await query<any>(`SELECT email, name FROM users WHERE id = ? LIMIT 1`, [data.tenant.ownerUserId]);
-      if (owners.length && owners[0].email) {
-        await emailService.sendMail(
-          owners[0].email,
-          'Assinatura NexusWA Ativada!',
-          `<p>Olá <strong>${escapeHtml(owners[0].name)}</strong>,</p><p>Seu pagamento foi confirmado e seu plano foi ativado/estendido por mais ${days} dias! Seus bots já estão liberados.</p>`
-        );
-      }
-    }
+    await this.postActivationEffects(tenantId, planId, gateway, subscriptionId, autoRenew, days);
   }
 
   public async deleteUnpaidPayment(tenantId: string, paymentId: string): Promise<{ deleted: boolean }> {
-    const rows = await query<any>(
-      `SELECT id, status FROM payments WHERE id = ? AND tenant_id = ? LIMIT 1`,
-      [paymentId, tenantId]
-    );
-    if (!rows.length) {
+    const pay = await billingRepository.findPaymentSummaryForDelete(paymentId, tenantId);
+    if (!pay) {
       throw new Error('Fatura não encontrada.');
     }
-    if (rows[0].status === 'approved') {
+    if (pay.status === 'approved') {
       throw new Error('Faturas já pagas não podem ser excluídas do histórico.');
     }
-    await exec(`DELETE FROM payments WHERE id = ? AND tenant_id = ?`, [paymentId, tenantId]);
+    await billingRepository.deletePaymentById(paymentId, tenantId);
     await logService.record({
       tenantId,
       category: 'billing',
       severity: 'info',
-      title: `Fatura não paga (${rows[0].status}) removida do histórico`,
+      title: `Fatura não paga (${pay.status}) removida do histórico`,
       actionTaken: 'invoice_deleted',
-      details: { paymentId, status: rows[0].status },
+      details: { paymentId, status: pay.status },
     });
     return { deleted: true };
   }
 
   public async cancelTenantSubscription(tenantId: string, reason?: string): Promise<{ canceled: boolean; message: string }> {
-    const rows = await query<any>(
-      `SELECT payment_gateway, gateway_subscription_id FROM tenants WHERE id = ? LIMIT 1`,
-      [tenantId]
-    );
-    const subId = rows[0]?.gateway_subscription_id;
-    const gateway = rows[0]?.payment_gateway;
+    const gwRow = await billingRepository.findTenantGatewaySubscription(tenantId);
+    const subId = gwRow?.gateway_subscription_id;
+    const gateway = gwRow?.payment_gateway;
 
     if (subId && gateway === 'mercadopago') {
       const mpToken = await this.getMercadoPagoToken();
       if (mpToken) {
-        await fetch(`https://api.mercadopago.com/preapproval/${encodeURIComponent(String(subId))}`, {
-          method: 'PUT',
-          headers: {
-            Authorization: `Bearer ${mpToken}`,
-            'Content-Type': 'application/json',
+        await resilientFetch(
+          'mercadopago-preapproval-cancel',
+          `https://api.mercadopago.com/preapproval/${encodeURIComponent(String(subId))}`,
+          {
+            method: 'PUT',
+            headers: {
+              Authorization: `Bearer ${mpToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ status: 'cancelled' }),
           },
-          body: JSON.stringify({ status: 'cancelled' }),
-        }).catch(() => undefined);
+          { timeoutMs: 10000, retries: 0 }
+        ).catch(() => undefined);
       }
     }
 
     const cleanReason = reason ? String(reason).trim().slice(0, 200) : null;
-    await exec(
-      `UPDATE tenants
-       SET auto_renew = 0,
-           subscription_status = 'CANCELLED',
-           billing_notes = COALESCE(?, billing_notes)
-       WHERE id = ?`,
-      [cleanReason ? `Cancelamento: ${cleanReason}` : null, tenantId]
+    await billingRepository.setTenantSubscriptionStatus(
+      tenantId,
+      'CANCELLED',
+      cleanReason ? `Cancelamento: ${cleanReason}` : null,
+      false
     );
 
     await logService.record({

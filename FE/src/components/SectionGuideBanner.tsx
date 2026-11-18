@@ -53,13 +53,13 @@ export function SectionGuideBanner({
             <AnimatedIconsax name={icon} size={18} />
           </div>
           <div className="min-w-0">
-            <div className="text-xs font-bold text-[var(--foreground)] flex items-center gap-2 flex-wrap">
+            <div className="text-sm font-bold text-[var(--foreground)] flex items-center gap-2 flex-wrap">
               <span>{title}</span>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30">
+              <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-sky-500/15 text-sky-400 border border-sky-500/30">
                 {badge}
               </span>
             </div>
-            <p className="text-[11px] text-[var(--muted)] mt-0.5 leading-relaxed">{summary}</p>
+            <p className="text-xs text-[var(--muted)] mt-0.5 leading-relaxed">{summary}</p>
           </div>
         </button>
 

@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
-import { query } from '../../BD/connection.js';
 import { env } from '../config/env.js';
 import { NotFoundError, ValidationError } from '../middlewares/http.middleware.js';
+import { billingRepository } from '../repositories/billingRepository.js';
 import { workspaceRepository } from '../repositories/workspaceRepository.js';
+import { resilientFetch } from '../shared/resilience/httpResilience.js';
 import { logSecurityEvent } from '../services/audit/logger.js';
 import { paymentService } from '../services/billing/paymentService.js';
 import { sanitizeRedirectOrigin } from '../services/security/urlSafety.js';
@@ -76,15 +77,7 @@ class BillingController {
   }
 
   public async listPayments(req: Request, res: Response): Promise<void> {
-    const rows = await query<any>(
-      `SELECT p.*, pl.name AS plan_name
-       FROM payments p
-       LEFT JOIN plans pl ON pl.id = p.plan_id
-       WHERE p.tenant_id = ?
-       ORDER BY p.created_at DESC
-       LIMIT 100`,
-      [req.effectiveTenantId]
-    );
+    const rows = await billingRepository.listPaymentsForTenant(req.effectiveTenantId!);
     const sub = await tenantService.getById(req.effectiveTenantId!);
     res.json({
       success: true,
@@ -110,11 +103,8 @@ class BillingController {
   }
 
   public async getPaymentStatus(req: Request, res: Response): Promise<void> {
-    const rows = await query<any>(`SELECT id FROM payments WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      req.params.id,
-      req.effectiveTenantId,
-    ]);
-    if (!rows.length) {
+    const foundId = await billingRepository.findPaymentIdForTenant(req.params.id, req.effectiveTenantId!);
+    if (!foundId) {
       throw new NotFoundError('Pagamento não encontrado.');
     }
     const status = await paymentService.checkMercadoPagoPaymentStatus(String(req.params.id));
@@ -398,14 +388,19 @@ class BillingController {
       cancel_url: `${origin}/?tab=billing&payment=failure`,
       client_reference_id: `${tenantId}:${planId}`,
     });
-    const stripeRes = await fetch('https://api.stripe.com/v1/checkout/sessions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${stripeKey}`,
-        'Content-Type': 'application/x-www-form-urlencoded',
+    const stripeRes = await resilientFetch(
+      'stripe-checkout',
+      'https://api.stripe.com/v1/checkout/sessions',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${stripeKey}`,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: body.toString(),
       },
-      body: body.toString(),
-    });
+      { timeoutMs: 12000, retries: 0 }
+    );
     const stripeJson: any = await stripeRes.json();
     if (!stripeRes.ok || !stripeJson?.url) {
       throw new ValidationError(stripeJson?.error?.message || 'Falha ao iniciar sessão Stripe.');

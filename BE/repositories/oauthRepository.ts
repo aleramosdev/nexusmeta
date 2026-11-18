@@ -155,7 +155,9 @@ export class OAuthRepository extends BaseRepository {
   }
 
   public async markAuthorizationCodeUsed(codeHash: string): Promise<void> {
-    await this.run(`UPDATE oauth_authorization_codes SET used_at = NOW() WHERE code_hash = ?`, [codeHash]);
+    await this.run(`UPDATE oauth_authorization_codes SET used_at = CURRENT_TIMESTAMP WHERE code_hash = ?`, [
+      codeHash,
+    ]);
   }
 }
 

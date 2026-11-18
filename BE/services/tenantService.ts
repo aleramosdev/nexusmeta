@@ -1,4 +1,4 @@
-import { exec, query } from '../../BD/connection.js';
+import { tenantRepository } from '../repositories/tenantRepository.js';
 import {
   DEFAULT_AI_KNOWLEDGE_BASE,
   DEFAULT_AI_SYSTEM_PROMPT,
@@ -84,11 +84,11 @@ export function mapTenantRow(row: any): Tenant {
 
 class TenantService {
   public async getById(tenantId: string): Promise<{ tenant: Tenant; plan: Plan | null } | null> {
-    const rows = await query<any>(`SELECT * FROM tenants WHERE id = ? LIMIT 1`, [tenantId]);
-    if (!rows.length) return null;
-    const tenant = mapTenantRow(rows[0]);
-    const planRows = await query<any>(`SELECT * FROM plans WHERE id = ? LIMIT 1`, [tenant.planId]);
-    const plan = planRows.length ? mapPlanRow(planRows[0]) : null;
+    const row = await tenantRepository.findById(tenantId);
+    if (!row) return null;
+    const tenant = mapTenantRow(row);
+    const planRow = await tenantRepository.findPlanById(tenant.planId);
+    const plan = planRow ? mapPlanRow(planRow) : null;
     return { tenant, plan };
   }
 
@@ -139,14 +139,9 @@ class TenantService {
     }
 
     // 2. Cofre criptografado tenant_api_credentials (provider = gemini)
-    const credRows = await query<any>(
-      `SELECT encrypted_key FROM tenant_api_credentials
-       WHERE tenant_id = ? AND provider = 'gemini' AND is_active = TRUE
-       ORDER BY updated_at DESC LIMIT 1`,
-      [tenantId]
-    ).catch(() => []);
-    if (credRows.length > 0) {
-      const dec = cryptoService.decrypt(credRows[0].encrypted_key);
+    const encGemini = await tenantRepository.findActiveCredentialEncryptedKey(tenantId, 'gemini').catch(() => null);
+    if (encGemini) {
+      const dec = cryptoService.decrypt(encGemini);
       if (dec.trim().length > 10) {
         return { apiKey: dec.trim(), source: 'tenant_byok' };
       }
@@ -187,27 +182,16 @@ class TenantService {
       const g = await this.resolveGeminiKey(tenantId);
       return g.apiKey;
     }
-    const rows = await query<any>(
-      `SELECT encrypted_key FROM tenant_api_credentials
-       WHERE tenant_id = ? AND provider = ? AND is_active = TRUE
-       ORDER BY updated_at DESC LIMIT 1`,
-      [tenantId, provider]
-    ).catch(() => []);
-    if (rows.length > 0) {
-      return cryptoService.decrypt(rows[0].encrypted_key);
+    const encKey = await tenantRepository.findActiveCredentialEncryptedKey(tenantId, provider).catch(() => null);
+    if (encKey) {
+      return cryptoService.decrypt(encKey);
     }
     return '';
   }
 
   public async incrementAiUsage(tenantId: string): Promise<void> {
     const currentMonth = new Date().toISOString().slice(0, 7);
-    await exec(
-      `UPDATE tenants
-       SET ai_usage_count = IF(ai_usage_month = ?, ai_usage_count + 1, 1),
-           ai_usage_month = ?
-       WHERE id = ?`,
-      [currentMonth, currentMonth, tenantId]
-    );
+    await tenantRepository.incrementAiUsage(tenantId, currentMonth);
   }
 }
 

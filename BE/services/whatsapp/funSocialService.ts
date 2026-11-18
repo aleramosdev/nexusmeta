@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
-import { exec, query } from '../../../BD/connection.js';
+import { socialGamesRepository } from '../../repositories/socialGamesRepository.js';
+import { resilientFetch } from '../../shared/resilience/httpResilience.js';
 
 class FunSocialService {
   private midiasData: Record<string, Array<{ img?: string; gif?: string }>> | null = null;
@@ -77,20 +78,19 @@ class FunSocialService {
     kind: 'dating' | 'married'
   ): Promise<string> {
     if (fromJid === toJid) return '😅 Você não pode namorar/casar consigo mesmo(a)!';
-    const existing = await query<any>(
-      `SELECT id, status FROM group_relationships
-       WHERE tenant_id = ? AND group_jid = ? AND (partner_a_jid = ? OR partner_b_jid = ?) AND status IN ('dating', 'married') LIMIT 1`,
-      [tenantId, groupJid, fromJid, fromJid]
-    );
-    if (existing.length && kind === 'dating') {
+    const existing = await socialGamesRepository.findActiveRelationship(tenantId, groupJid, fromJid);
+    if (existing && kind === 'dating') {
       return '💔 Você já está em um relacionamento neste grupo! Use `!divorciar` primeiro.';
     }
 
-    await exec(
-      `INSERT INTO group_relationships (id, tenant_id, group_jid, partner_a_jid, partner_b_jid, status, started_at)
-       VALUES (?, ?, ?, ?, ?, ?, NOW())`,
-      [uuidv4(), tenantId, groupJid, fromJid, toJid, kind]
-    );
+    await socialGamesRepository.insertRelationship({
+      id: uuidv4(),
+      tenantId,
+      groupJid,
+      fromJid,
+      toJid,
+      kind,
+    });
 
     const a = `@${fromJid.split('@')[0].split(':')[0]}`;
     const b = `@${toJid.split('@')[0].split(':')[0]}`;
@@ -101,11 +101,7 @@ class FunSocialService {
   }
 
   public async divorce(tenantId: string, groupJid: string, memberJid: string): Promise<string> {
-    const res = await exec(
-      `DELETE FROM group_relationships WHERE tenant_id = ? AND group_jid = ? AND (partner_a_jid = ? OR partner_b_jid = ?)`,
-      [tenantId, groupJid, memberJid, memberJid]
-    );
-    const affected = Number((res as any)?.affectedRows || 0);
+    const affected = await socialGamesRepository.deleteRelationship(tenantId, groupJid, memberJid);
     return affected > 0
       ? '💔 Relacionamento encerrado. Agora você está livre!'
       : '🤷 Você não possui relacionamento ativo neste grupo.';
@@ -114,7 +110,12 @@ class FunSocialService {
   // === Futebol ao vivo (ESPN) ===
   public async getTodayMatches(): Promise<string> {
     try {
-      const resp = await fetch('https://site.api.espn.com/apis/v2/sports/soccer/bra.1/scoreboard');
+      const resp = await resilientFetch(
+        'espn-brasileirao',
+        'https://site.api.espn.com/apis/v2/sports/soccer/bra.1/scoreboard',
+        {},
+        { timeoutMs: 8000, retries: 1 }
+      );
       if (!resp.ok) throw new Error('ESPN status');
       const data: any = await resp.json();
       const events: any[] = data?.events || [];

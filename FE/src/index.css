@@ -15,7 +15,7 @@
   --surface-tertiary-foreground: #141417;
   --overlay: #ffffff;
   --overlay-foreground: #141417;
-  --muted: #646473;
+  --muted: #475569;
   --default: #ebedf2;
   --default-foreground: #141417;
   --border: rgba(20, 20, 23, 0.09);
@@ -44,7 +44,7 @@
   --surface-tertiary-foreground: #f3f4f6;
   --overlay: #18181c;
   --overlay-foreground: #f3f4f6;
-  --muted: #8e8e9e;
+  --muted: #94a3b8;
   --default: #202026;
   --default-foreground: #f3f4f6;
   --border: rgba(255, 255, 255, 0.085);
@@ -225,7 +225,9 @@ html[data-theme='dark'][data-accent='lime'] {
 }
 
 body {
-  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-family: 'Fira Sans', 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
   background-color: var(--background);
   color: var(--foreground);
   margin: 0;
@@ -237,7 +239,17 @@ body {
 code,
 pre,
 .font-mono {
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: 'Fira Code', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.nwa-touch {
+  min-width: 44px;
+  min-height: 44px;
 }
 
 .bg-studio-grid {

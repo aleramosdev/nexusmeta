@@ -1,3 +1,5 @@
+import { v4 as uuidv4 } from 'uuid';
+import { toSqlUtcDate } from '../../BD/adapters/SqlDialectHelper.js';
 import { BaseRepository } from './baseRepository.js';
 
 const FORBIDDEN_MERGE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -253,7 +255,7 @@ export class GroupsRepository extends BaseRepository {
 
   public async listRecentMessages(tenantId: string, groupJid: string, limit: number): Promise<any[]> {
     return await this.findAll<any>(
-      `SELECT id, sender_jid, sender_name, message_text, message_type, created_at
+      `SELECT id, message_id, sender_jid, sender_name, message_text, message_type, created_at
        FROM group_recent_messages
        WHERE tenant_id = ? AND group_jid = ?
        ORDER BY created_at DESC LIMIT ?`,
@@ -341,7 +343,8 @@ export class GroupsRepository extends BaseRepository {
     topActive: any[];
     inactiveMembers: any[];
   }> {
-    const [topActive, inactiveMembers] = await Promise.all([
+    const cutoffIso = this.addDaysUtc(-Math.max(0, inactiveDays));
+    const [topActive, rawInactive] = await Promise.all([
       this.findAll<any>(
         `SELECT member_jid, member_name, message_count, last_message_at
          FROM member_engagement
@@ -351,15 +354,21 @@ export class GroupsRepository extends BaseRepository {
         [tenantId, groupJid]
       ),
       this.findAll<any>(
-        `SELECT member_jid, member_name, message_count, last_message_at,
-                TIMESTAMPDIFF(DAY, last_message_at, NOW()) AS days_inactive
+        `SELECT member_jid, member_name, message_count, last_message_at
          FROM member_engagement
-         WHERE tenant_id = ? AND group_jid = ? AND last_message_at < DATE_SUB(NOW(), INTERVAL ? DAY)
+         WHERE tenant_id = ? AND group_jid = ? AND last_message_at < ?
          ORDER BY last_message_at ASC
          LIMIT 50`,
-        [tenantId, groupJid, inactiveDays]
+        [tenantId, groupJid, cutoffIso]
       ),
     ]);
+    const nowMs = Date.now();
+    const inactiveMembers = rawInactive.map((r) => ({
+      ...r,
+      days_inactive: r.last_message_at
+        ? Math.max(0, Math.floor((nowMs - new Date(r.last_message_at).getTime()) / 86_400_000))
+        : inactiveDays,
+    }));
     return { topActive, inactiveMembers };
   }
 
@@ -441,8 +450,8 @@ export class GroupsRepository extends BaseRepository {
 
   public async markConfigSnapshotRolledBack(tenantId: string, snapshotId: string, actorName: string): Promise<void> {
     await this.run(
-      `UPDATE config_snapshots SET rolled_back_at = NOW(), rolled_back_by = ? WHERE id = ? AND tenant_id = ?`,
-      [actorName, snapshotId, tenantId]
+      `UPDATE config_snapshots SET rolled_back_at = ?, rolled_back_by = ? WHERE id = ? AND tenant_id = ?`,
+      [this.nowUtc(), actorName, snapshotId, tenantId]
     );
   }
 
@@ -500,6 +509,849 @@ export class GroupsRepository extends BaseRepository {
     await this.run(
       `UPDATE whatsapp_groups SET admin_group_jid_override = ? WHERE id = ? AND tenant_id = ?`,
       [adminGroupJidOverride, groupId, tenantId]
+    );
+  }
+
+  public async listGroupConfigsMeta(tenantId: string): Promise<Array<{ id: string; name: string; community_id: string | null; config_json: string | null }>> {
+    return await this.findAll(
+      `SELECT id, name, community_id, config_json FROM whatsapp_groups WHERE tenant_id = ?`,
+      [tenantId]
+    );
+  }
+
+  // === Presentations ===
+  public async listPresentations(params: {
+    tenantId: string;
+    status?: string;
+    groupJid?: string;
+    communityId?: string;
+    search?: string;
+  }): Promise<any[]> {
+    let sql = `
+      SELECT cm.*, wg.name AS group_name, c.name AS community_name
+      FROM community_members cm
+      LEFT JOIN whatsapp_groups wg ON wg.tenant_id = cm.tenant_id AND wg.group_jid = cm.group_jid
+      LEFT JOIN communities c ON c.id = cm.community_id
+      WHERE cm.tenant_id = ?
+    `;
+    const sqlParams: any[] = [params.tenantId];
+
+    if (params.status && params.status !== 'ALL') {
+      sql += ` AND cm.presentation_status = ?`;
+      sqlParams.push(params.status);
+    }
+    if (params.groupJid) {
+      sql += ` AND cm.group_jid = ?`;
+      sqlParams.push(params.groupJid);
+    }
+    if (params.communityId) {
+      sql += ` AND cm.community_id = ?`;
+      sqlParams.push(params.communityId);
+    }
+    if (params.search) {
+      const like = `%${params.search}%`;
+      sql += ` AND (cm.member_name LIKE ? OR cm.member_phone LIKE ? OR COALESCE(cm.last_presentation_text, cm.presentation_text, '') LIKE ? OR wg.name LIKE ?)`;
+      sqlParams.push(like, like, like, like);
+    }
+
+    sql += ` ORDER BY CASE cm.presentation_status
+      WHEN 'PENDING' THEN 1
+      WHEN 'ON_HOLD' THEN 2
+      WHEN 'REJECTED' THEN 3
+      WHEN 'EXPIRED_WARNED' THEN 4
+      WHEN 'APPROVED' THEN 5
+      WHEN 'EXEMPT' THEN 6
+      WHEN 'EXPIRED_REMOVED' THEN 7
+      ELSE 8 END, cm.joined_at DESC LIMIT 300`;
+
+    return await this.findAll<any>(sql, sqlParams);
+  }
+
+  public async findMemberById(memberId: string, tenantId: string): Promise<any | null> {
+    return await this.findOne<any>(
+      `SELECT * FROM community_members WHERE id = ? AND tenant_id = ? LIMIT 1`,
+      [memberId, tenantId]
+    );
+  }
+
+  public async approvePresentation(memberId: string, approvedBy: string, reviewedByUserId: string): Promise<void> {
+    const now = this.nowUtc();
+    await this.run(
+      `UPDATE community_members
+       SET presentation_status = 'APPROVED',
+           approved_at = ?,
+           approved_by = ?,
+           hold_reason = NULL,
+           hold_until = NULL,
+           reviewed_by_user_id = ?,
+           reviewed_at = ?
+       WHERE id = ?`,
+      [now, approvedBy, reviewedByUserId, now, memberId]
+    );
+  }
+
+  public async exemptPresentation(memberId: string, approvedBy: string): Promise<void> {
+    await this.run(
+      `UPDATE community_members SET presentation_status = 'EXEMPT', approved_at = ?, approved_by = ? WHERE id = ?`,
+      [this.nowUtc(), approvedBy, memberId]
+    );
+  }
+
+  public async extendPresentationDeadline(memberId: string, currentDeadlineAt: string | null, extraMinutes: number): Promise<void> {
+    const currentMs = currentDeadlineAt ? new Date(currentDeadlineAt).getTime() : 0;
+    const baseMs = Math.max(Date.now(), Number.isFinite(currentMs) ? currentMs : 0);
+    const nextIso = new Date(baseMs + extraMinutes * 60_000).toISOString().slice(0, 19).replace('T', ' ');
+    await this.run(
+      `UPDATE community_members SET deadline_at = ?, presentation_status = 'PENDING' WHERE id = ?`,
+      [nextIso, memberId]
+    );
+  }
+
+  public async markPresentationRemoved(memberId: string): Promise<void> {
+    await this.run(`UPDATE community_members SET presentation_status = 'EXPIRED_REMOVED' WHERE id = ?`, [memberId]);
+  }
+
+  public async rejectPresentation(params: {
+    memberId: string;
+    nextStatus: string;
+    reason: string | null;
+    reviewedByUserId: string;
+  }): Promise<void> {
+    await this.run(
+      `UPDATE community_members
+       SET presentation_status = ?,
+           review_note = COALESCE(?, review_note),
+           reviewed_by_user_id = ?,
+           reviewed_at = ?,
+           hold_reason = NULL,
+           hold_until = NULL
+       WHERE id = ?`,
+      [params.nextStatus, params.reason, params.reviewedByUserId, this.nowUtc(), params.memberId]
+    );
+  }
+
+  public async holdPresentation(params: {
+    memberId: string;
+    reason: string;
+    holdUntil: Date | null;
+    reviewedByUserId: string;
+  }): Promise<void> {
+    await this.run(
+      `UPDATE community_members
+       SET presentation_status = 'ON_HOLD',
+           hold_reason = ?,
+           hold_until = ?,
+           reviewed_by_user_id = ?,
+           reviewed_at = CURRENT_TIMESTAMP
+       WHERE id = ?`,
+      [params.reason, params.holdUntil, params.reviewedByUserId, params.memberId]
+    );
+  }
+
+  public async markPresentationForwarded(memberId: string, note: string | null): Promise<void> {
+    await this.run(
+      `UPDATE community_members
+       SET forwarded_to_admins_at = CURRENT_TIMESTAMP,
+           review_note = COALESCE(?, review_note)
+       WHERE id = ?`,
+      [note, memberId]
+    );
+  }
+
+  // === Group Auto Responses, Sticker Commands & Rentals ===
+  public async createGroupAutoResponse(params: {
+    id: string;
+    tenantId: string;
+    groupJid: string;
+    triggersJson: string;
+    matchMode: string;
+    replyType: string;
+    replyPayload: string;
+  }): Promise<void> {
+    await this.run(
+      `INSERT INTO group_auto_responses (id, tenant_id, group_jid, trigger_words_json, match_mode, reply_type, reply_payload, is_active)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+      [params.id, params.tenantId, params.groupJid, params.triggersJson, params.matchMode, params.replyType, params.replyPayload]
+    );
+  }
+
+  public async updateGroupAutoResponse(id: string, tenantId: string, sets: string[], params: any[]): Promise<void> {
+    await this.run(`UPDATE group_auto_responses SET ${sets.join(', ')} WHERE id = ? AND tenant_id = ?`, [
+      ...params,
+      id,
+      tenantId,
+    ]);
+  }
+
+  public async deleteGroupAutoResponse(id: string, tenantId: string): Promise<void> {
+    await this.run(`DELETE FROM group_auto_responses WHERE id = ? AND tenant_id = ?`, [id, tenantId]);
+  }
+
+  public async listStickerCommands(tenantId: string, groupJid: string): Promise<any[]> {
+    return await this.findAll<any>(
+      `SELECT id, sha256, command_text, created_by, created_at
+       FROM group_sticker_commands
+       WHERE tenant_id = ? AND (group_jid = ? OR group_jid = '*')
+       ORDER BY created_at DESC LIMIT 100`,
+      [tenantId, groupJid]
+    );
+  }
+
+  public async findStickerCommandById(id: string, tenantId: string): Promise<{ id: string } | null> {
+    return await this.findOne<{ id: string }>(
+      `SELECT id FROM group_sticker_commands WHERE id = ? AND tenant_id = ? LIMIT 1`,
+      [id, tenantId]
+    );
+  }
+
+  public async updateStickerCommandText(id: string, tenantId: string, commandText: string): Promise<void> {
+    await this.run(`UPDATE group_sticker_commands SET command_text = ? WHERE id = ? AND tenant_id = ?`, [
+      commandText,
+      id,
+      tenantId,
+    ]);
+  }
+
+  public async deleteStickerCommandById(id: string, tenantId: string): Promise<void> {
+    await this.run(`DELETE FROM group_sticker_commands WHERE id = ? AND tenant_id = ?`, [id, tenantId]);
+  }
+
+  public async findGroupRentalSummary(tenantId: string, groupJid: string): Promise<any | null> {
+    return await this.findOne<any>(
+      `SELECT status, expires_at, last_payment_id FROM group_rentals WHERE tenant_id = ? AND group_jid = ? LIMIT 1`,
+      [tenantId, groupJid]
+    );
+  }
+
+  // === Runtime Helpers for GroupHelper, Moderation, CommandRouter & SessionManager ===
+  public async findGroupWithCommunityByJid(tenantId: string, groupJid: string): Promise<any | null> {
+    return await this.findOne<any>(
+      `SELECT g.*, c.name AS community_name, c.admin_group_jid AS community_admin_group_jid
+       FROM whatsapp_groups g
+       LEFT JOIN communities c ON g.community_id = c.id
+       WHERE g.tenant_id = ? AND g.group_jid = ? LIMIT 1`,
+      [tenantId, groupJid]
+    );
+  }
+
+  public async updateGroupInviteRotationByJid(params: {
+    tenantId?: string | null;
+    groupJid: string;
+    inviteCode: string | null;
+    inviteUrl: string | null;
+    nextRotateAt: Date | null;
+    reason: string | null;
+  }): Promise<void> {
+    const where = params.tenantId ? 'tenant_id = ? AND group_jid = ?' : 'group_jid = ?';
+    const args: any[] = [
+      params.inviteCode,
+      params.inviteUrl,
+      this.nowUtc(),
+      params.nextRotateAt ? toSqlUtcDate(params.nextRotateAt) : null,
+      params.reason,
+    ];
+    if (params.tenantId) args.push(params.tenantId);
+    args.push(params.groupJid);
+
+    await this.run(
+      `UPDATE whatsapp_groups
+       SET invite_code = COALESCE(?, invite_code),
+           invite_url = COALESCE(?, invite_url),
+           invite_rotated_at = ?,
+           invite_next_rotate_at = COALESCE(?, invite_next_rotate_at),
+           invite_last_reason = COALESCE(?, invite_last_reason)
+       WHERE ${where}`,
+      args
+    );
+  }
+
+  public async updateGroupConfigByJid(
+    tenantId: string,
+    groupJid: string,
+    configJson: string
+  ): Promise<void> {
+    await this.run(
+      `UPDATE whatsapp_groups SET config_json = ? WHERE tenant_id = ? AND group_jid = ?`,
+      [configJson, tenantId, groupJid]
+    );
+  }
+
+  public async listAdminGroupsByInviteCode(
+    tenantId: string,
+    inviteCode: string,
+    limit = 3
+  ): Promise<any[]> {
+    return await this.findAll<any>(
+      `SELECT id, group_jid, name, assigned_instance_id, invite_code, invite_auto_rotate_hours
+       FROM whatsapp_groups
+       WHERE tenant_id = ? AND bot_is_admin = 1 AND invite_code = ?
+       LIMIT ?`,
+      [tenantId, inviteCode, limit]
+    );
+  }
+
+  public async listBotAdminGroups(tenantId: string): Promise<any[]> {
+    return await this.findAll<any>(
+      `SELECT id, group_jid, name, assigned_instance_id, bot_is_admin, config_json
+       FROM whatsapp_groups
+       WHERE tenant_id = ? AND bot_is_admin = 1
+       ORDER BY name ASC`,
+      [tenantId]
+    );
+  }
+
+  public async getOrIncrementStrike(params: {
+    tenantId: string;
+    communityId: string | null;
+    groupJid: string;
+    memberJid: string;
+    memberPhone: string | null;
+    memberName: string;
+    expireDays: number;
+  }): Promise<number> {
+    const existing = await this.findOne<{ id: string; warns_count: number; last_warn_at: string | null }>(
+      `SELECT id, warns_count, last_warn_at FROM community_members
+       WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? LIMIT 1`,
+      [params.tenantId, params.groupJid, params.memberJid]
+    );
+    if (existing) {
+      const lastAt = existing.last_warn_at ? new Date(existing.last_warn_at).getTime() : 0;
+      const isExpired = lastAt > 0 && Date.now() - lastAt > Math.max(1, params.expireDays) * 86_400_000;
+      const next = isExpired ? 1 : Number(existing.warns_count || 0) + 1;
+      await this.run(
+        `UPDATE community_members SET warns_count = ?, last_warn_at = CURRENT_TIMESTAMP, member_name = COALESCE(?, member_name) WHERE id = ?`,
+        [next, params.memberName, existing.id]
+      );
+      return next;
+    }
+
+    await this.run(
+      `INSERT INTO community_members (
+        id, tenant_id, community_id, group_jid, member_jid, member_phone, member_name,
+        presentation_status, joined_at, warns_count, last_warn_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'APPROVED', CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP)`,
+      [
+        uuidv4(),
+        params.tenantId,
+        params.communityId,
+        params.groupJid,
+        params.memberJid,
+        params.memberPhone,
+        params.memberName,
+      ]
+    );
+    return 1;
+  }
+
+  public async decrementMemberWarns(tenantId: string, groupJid: string, memberJid: string): Promise<void> {
+    await this.run(
+      `UPDATE community_members
+       SET warns_count = CASE WHEN warns_count - 1 < 0 THEN 0 ELSE warns_count - 1 END
+       WHERE tenant_id = ? AND group_jid = ? AND member_jid = ?`,
+      [tenantId, groupJid, memberJid]
+    );
+  }
+
+  public async getMemberWarnsCount(tenantId: string, groupJid: string, memberJid: string): Promise<number> {
+    const row = await this.findOne<{ warns_count: number }>(
+      `SELECT warns_count FROM community_members WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? LIMIT 1`,
+      [tenantId, groupJid, memberJid]
+    );
+    return Number(row?.warns_count || 0);
+  }
+
+  public async zeroMemberWarns(tenantId: string, groupJid: string, memberJid: string): Promise<void> {
+    await this.run(
+      `UPDATE community_members SET warns_count = 0 WHERE tenant_id = ? AND group_jid = ? AND member_jid = ?`,
+      [tenantId, groupJid, memberJid]
+    );
+  }
+
+  public async setMemberPresentationStatus(
+    tenantId: string,
+    groupJid: string,
+    memberJid: string,
+    status: 'APPROVED' | 'EXEMPT',
+    approvedBy: string
+  ): Promise<void> {
+    await this.run(
+      `UPDATE community_members
+       SET presentation_status = ?, approved_at = ?, approved_by = ?
+       WHERE tenant_id = ? AND group_jid = ? AND member_jid = ?`,
+      [status, this.nowUtc(), approvedBy, tenantId, groupJid, memberJid]
+    );
+  }
+
+  public async listPendingMemberDeadlines(tenantId: string, groupJid: string, limit = 25): Promise<any[]> {
+    return await this.findAll<any>(
+      `SELECT member_name, member_phone, member_jid, deadline_at
+       FROM community_members
+       WHERE tenant_id = ? AND group_jid = ? AND presentation_status = 'PENDING'
+       ORDER BY deadline_at ASC LIMIT ?`,
+      [tenantId, groupJid, limit]
+    );
+  }
+
+  public async getMemberProfileStats(
+    tenantId: string,
+    groupJid: string,
+    memberJid: string
+  ): Promise<{ presentationStatus: string; warnsCount: number; messageCount: number }> {
+    const [memRow, engRow] = await Promise.all([
+      this.findOne<{ presentation_status: string | null; warns_count: number }>(
+        `SELECT presentation_status, warns_count FROM community_members
+         WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? LIMIT 1`,
+        [tenantId, groupJid, memberJid]
+      ),
+      this.findOne<{ message_count: number }>(
+        `SELECT message_count FROM member_engagement
+         WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? LIMIT 1`,
+        [tenantId, groupJid, memberJid]
+      ),
+    ]);
+    return {
+      presentationStatus: memRow?.presentation_status || 'APROVADO / LIVRE',
+      warnsCount: Number(memRow?.warns_count || 0),
+      messageCount: Number(engRow?.message_count || 0),
+    };
+  }
+
+  public async listTopEngagementMembers(tenantId: string, groupJid: string, limit = 10): Promise<any[]> {
+    return await this.findAll<any>(
+      `SELECT member_name, member_jid, message_count
+       FROM member_engagement
+       WHERE tenant_id = ? AND group_jid = ?
+       ORDER BY message_count DESC LIMIT ?`,
+      [tenantId, groupJid, limit]
+    );
+  }
+
+  public async listRandomEngagementMembers(tenantId: string, groupJid: string, limit = 5): Promise<any[]> {
+    const pool = await this.findAll<any>(
+      `SELECT member_jid, member_name FROM member_engagement WHERE tenant_id = ? AND group_jid = ? LIMIT 100`,
+      [tenantId, groupJid]
+    );
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    return pool.slice(0, limit);
+  }
+
+  public async listGroupParticipatingChips(
+    tenantId: string
+  ): Promise<Array<{ group_jid: string; participating_instances_json: string | null }>> {
+    return await this.findAll<any>(
+      `SELECT group_jid, participating_instances_json FROM whatsapp_groups WHERE tenant_id = ?`,
+      [tenantId]
+    );
+  }
+
+  public async updateGroupMetaOnUpdate(params: {
+    tenantId: string;
+    groupJid: string;
+    subject: string | null;
+    description: string | null;
+    isLocked: boolean | null;
+  }): Promise<void> {
+    await this.run(
+      `UPDATE whatsapp_groups
+       SET name = COALESCE(?, name),
+           description = COALESCE(?, description),
+           is_locked = COALESCE(?, is_locked)
+       WHERE tenant_id = ? AND group_jid = ?`,
+      [
+        params.subject,
+        params.description,
+        params.isLocked === null ? null : params.isLocked ? 1 : 0,
+        params.tenantId,
+        params.groupJid,
+      ]
+    );
+  }
+
+  public async countTenantGroups(tenantId: string): Promise<number> {
+    return await this.countRows(`SELECT COUNT(*) AS cnt FROM whatsapp_groups WHERE tenant_id = ?`, [tenantId]);
+  }
+
+  public async listCommunitiesByParent(
+    tenantId: string
+  ): Promise<Array<{ id: string; wa_parent_jid: string | null; name: string }>> {
+    return await this.findAll<any>(
+      `SELECT id, wa_parent_jid, name FROM communities WHERE tenant_id = ?`,
+      [tenantId]
+    );
+  }
+
+  public async insertSyncedCommunity(params: {
+    id: string;
+    tenantId: string;
+    waParentJid: string;
+    name: string;
+    description: string | null;
+  }): Promise<void> {
+    await this.run(
+      `INSERT INTO communities (id, tenant_id, wa_parent_jid, name, description)
+       VALUES (?, ?, ?, ?, ?)`,
+      [params.id, params.tenantId, params.waParentJid, params.name, params.description]
+    );
+  }
+
+  public async updateSyncedCommunity(params: {
+    id: string;
+    tenantId: string;
+    name: string;
+    description: string | null;
+  }): Promise<void> {
+    await this.run(
+      `UPDATE communities SET name = ?, description = COALESCE(?, description) WHERE id = ? AND tenant_id = ?`,
+      [params.name, params.description, params.id, params.tenantId]
+    );
+  }
+
+  public async listExistingGroupsForSync(
+    tenantId: string
+  ): Promise<Array<{ group_jid: string; community_id: string | null; participating_instances_json: string | null }>> {
+    return await this.findAll<any>(
+      `SELECT group_jid, community_id, participating_instances_json FROM whatsapp_groups WHERE tenant_id = ?`,
+      [tenantId]
+    );
+  }
+
+  public async upsertSyncedGroup(params: {
+    tenantId: string;
+    groupJid: string;
+    communityId: string | null;
+    waParentJid: string | null;
+    isCommunity: boolean;
+    isCommunityAnnounce: boolean;
+    name: string;
+    description: string;
+    participantsCount: number;
+    adminsCount: number;
+    assignedInstanceId: string;
+    botIsAdmin: boolean;
+    botRole: 'OWNER' | 'ADMIN' | 'MEMBER';
+    isLocked: boolean;
+    participatingInstancesJson: string;
+    defaultConfigJson: string;
+  }): Promise<void> {
+    const now = this.nowUtc();
+    const res = await this.run(
+      `UPDATE whatsapp_groups
+       SET name = ?,
+           description = ?,
+           community_id = COALESCE(?, community_id),
+           wa_parent_jid = COALESCE(?, wa_parent_jid),
+           is_community = ?,
+           is_community_announce = ?,
+           participants_count = ?,
+           admins_count = ?,
+           bot_is_admin = ?,
+           bot_role = ?,
+           is_locked = ?,
+           participating_instances_json = ?,
+           synced_at = ?,
+           assigned_instance_id = COALESCE(assigned_instance_id, ?)
+       WHERE tenant_id = ? AND group_jid = ?`,
+      [
+        params.name,
+        params.description,
+        params.communityId,
+        params.waParentJid,
+        params.isCommunity ? 1 : 0,
+        params.isCommunityAnnounce ? 1 : 0,
+        params.participantsCount,
+        params.adminsCount,
+        params.botIsAdmin ? 1 : 0,
+        params.botRole,
+        params.isLocked ? 1 : 0,
+        params.participatingInstancesJson,
+        now,
+        params.assignedInstanceId,
+        params.tenantId,
+        params.groupJid,
+      ]
+    );
+    if (!res.affectedRows) {
+      await this.run(
+        `INSERT INTO whatsapp_groups (
+          id, tenant_id, group_jid, community_id, wa_parent_jid, is_community, is_community_announce,
+          name, description, participants_count, admins_count, assigned_instance_id, bot_is_admin,
+          bot_role, is_locked, participating_instances_json, synced_at, config_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          uuidv4(),
+          params.tenantId,
+          params.groupJid,
+          params.communityId,
+          params.waParentJid,
+          params.isCommunity ? 1 : 0,
+          params.isCommunityAnnounce ? 1 : 0,
+          params.name,
+          params.description,
+          params.participantsCount,
+          params.adminsCount,
+          params.assignedInstanceId,
+          params.botIsAdmin ? 1 : 0,
+          params.botRole,
+          params.isLocked ? 1 : 0,
+          params.participatingInstancesJson,
+          now,
+          params.defaultConfigJson,
+        ]
+      );
+    }
+  }
+
+  public async insertRecentMessage(params: {
+    tenantId: string;
+    groupJid: string;
+    messageId: string | null;
+    senderJid: string | null;
+    senderName: string;
+    messageType: string;
+    messageText: string;
+    createdAt: Date;
+  }): Promise<void> {
+    const createdStr = toSqlUtcDate(params.createdAt);
+    if (params.messageId) {
+      await this.run(
+        `${this.insertIgnore('group_recent_messages')} (
+           id, tenant_id, group_jid, message_id, sender_jid, sender_name, message_type, message_text, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          uuidv4(),
+          params.tenantId,
+          params.groupJid,
+          params.messageId,
+          params.senderJid,
+          params.senderName,
+          params.messageType,
+          params.messageText,
+          createdStr,
+        ]
+      );
+      return;
+    }
+    await this.run(
+      `INSERT INTO group_recent_messages (
+         id, tenant_id, group_jid, message_id, sender_jid, sender_name, message_type, message_text, created_at
+       ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
+      [
+        uuidv4(),
+        params.tenantId,
+        params.groupJid,
+        params.senderJid,
+        params.senderName,
+        params.messageType,
+        params.messageText,
+        createdStr,
+      ]
+    );
+  }
+
+  public async trimRecentMessages(tenantId: string, groupJid: string, keepCount = 50): Promise<void> {
+    const keepRows = await this.findAll<{ id: string }>(
+      `SELECT id FROM group_recent_messages
+       WHERE tenant_id = ? AND group_jid = ?
+       ORDER BY created_at DESC LIMIT ?`,
+      [tenantId, groupJid, keepCount]
+    );
+    if (keepRows.length < keepCount) return;
+    const ph = keepRows.map(() => '?').join(', ');
+    await this.run(
+      `DELETE FROM group_recent_messages
+       WHERE tenant_id = ? AND group_jid = ? AND id NOT IN (${ph})`,
+      [tenantId, groupJid, ...keepRows.map((r) => r.id)]
+    );
+  }
+
+  public async markBotAdminInGroup(
+    tenantId: string,
+    groupJid: string,
+    botRole: 'OWNER' | 'ADMIN'
+  ): Promise<void> {
+    await this.run(
+      `UPDATE whatsapp_groups SET bot_is_admin = 1, bot_role = ? WHERE tenant_id = ? AND group_jid = ?`,
+      [botRole, tenantId, groupJid]
+    );
+  }
+
+  public async findCommunityVeteranApproved(params: {
+    tenantId: string;
+    communityId: string;
+    memberJid: string;
+    phoneNumber: string | null;
+  }): Promise<{ id: string; member_name: string | null } | null> {
+    return await this.findOne<{ id: string; member_name: string | null }>(
+      `SELECT id, member_name FROM community_members
+       WHERE tenant_id = ? AND community_id = ? AND presentation_status IN ('APPROVED', 'EXEMPT')
+         AND (member_jid = ? OR (? IS NOT NULL AND member_phone = ?))
+       LIMIT 1`,
+      [params.tenantId, params.communityId, params.memberJid, params.phoneNumber, params.phoneNumber]
+    );
+  }
+
+  public async upsertVeteranExemptMember(params: {
+    tenantId: string;
+    communityId: string | null;
+    groupJid: string;
+    memberJid: string;
+    memberPhone: string | null;
+    memberName: string | null;
+  }): Promise<void> {
+    const res = await this.run(
+      `UPDATE community_members
+       SET presentation_status = 'EXEMPT', approved_at = CURRENT_TIMESTAMP, approved_by = 'Veterano da Comunidade'
+       WHERE tenant_id = ? AND group_jid = ? AND member_jid = ?`,
+      [params.tenantId, params.groupJid, params.memberJid]
+    );
+    if (!res.affectedRows) {
+      await this.run(
+        `INSERT INTO community_members (
+          id, tenant_id, community_id, group_jid, member_jid, member_phone, member_name,
+          presentation_status, joined_at, approved_at, approved_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'EXEMPT', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'Veterano da Comunidade')`,
+        [
+          uuidv4(),
+          params.tenantId,
+          params.communityId,
+          params.groupJid,
+          params.memberJid,
+          params.memberPhone,
+          params.memberName,
+        ]
+      );
+    }
+  }
+
+  public async upsertPendingPresentationMember(params: {
+    tenantId: string;
+    communityId: string | null;
+    groupJid: string;
+    memberJid: string;
+    memberPhone: string | null;
+    memberName: string;
+    deadlineMinutes: number;
+  }): Promise<void> {
+    const now = this.nowUtc();
+    const deadline = this.addMinutesUtc(params.deadlineMinutes);
+    const res = await this.run(
+      `UPDATE community_members
+       SET presentation_status = 'PENDING',
+           joined_at = ?,
+           deadline_at = ?,
+           pv_warning_sent_at = NULL,
+           midway_reminder_sent_at = NULL
+       WHERE tenant_id = ? AND group_jid = ? AND member_jid = ?`,
+      [now, deadline, params.tenantId, params.groupJid, params.memberJid]
+    );
+    if (!res.affectedRows) {
+      await this.run(
+        `INSERT INTO community_members (
+          id, tenant_id, community_id, group_jid, member_jid, member_phone, member_name,
+          presentation_status, joined_at, deadline_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)`,
+        [
+          uuidv4(),
+          params.tenantId,
+          params.communityId,
+          params.groupJid,
+          params.memberJid,
+          params.memberPhone,
+          params.memberName,
+          now,
+          deadline,
+        ]
+      );
+    }
+  }
+
+  public async incrementMemberEngagement(params: {
+    tenantId: string;
+    groupJid: string;
+    memberJid: string;
+    memberName: string | null;
+  }): Promise<void> {
+    const now = this.nowUtc();
+    const cleanName = params.memberName && params.memberName.trim() ? params.memberName.trim() : null;
+    const res = await this.run(
+      `UPDATE member_engagement
+       SET message_count = message_count + 1,
+           last_message_at = ?,
+           member_name = COALESCE(?, member_name)
+       WHERE tenant_id = ? AND group_jid = ? AND member_jid = ?`,
+      [now, cleanName, params.tenantId, params.groupJid, params.memberJid]
+    );
+    if (!res.affectedRows) {
+      await this.run(
+        `${this.insertIgnore('member_engagement')} (
+          id, tenant_id, group_jid, member_jid, member_name, message_count, last_message_at, first_seen_at
+        ) VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
+        [uuidv4(), params.tenantId, params.groupJid, params.memberJid, cleanName, now, now]
+      );
+    }
+  }
+
+  public async findPendingOrHoldPresentation(
+    tenantId: string,
+    groupJid: string,
+    memberJid: string
+  ): Promise<{ id: string; presentation_status: string } | null> {
+    return await this.findOne<{ id: string; presentation_status: string }>(
+      `SELECT id, presentation_status FROM community_members
+       WHERE tenant_id = ? AND group_jid = ? AND member_jid = ?
+         AND presentation_status IN ('PENDING', 'REJECTED', 'ON_HOLD')
+       LIMIT 1`,
+      [tenantId, groupJid, memberJid]
+    );
+  }
+
+  public async updateLastPresentationText(memberId: string, text: string): Promise<void> {
+    await this.run(`UPDATE community_members SET last_presentation_text = ? WHERE id = ?`, [text, memberId]);
+  }
+
+  public async approvePresentationBySystem(params: {
+    memberId: string;
+    approvedBy: string;
+    memberName?: string | null;
+    presentationText: string;
+    lastPresentationText?: string | null;
+    reviewNote?: string | null;
+  }): Promise<void> {
+    await this.run(
+      `UPDATE community_members
+       SET presentation_status = 'APPROVED',
+           approved_at = ?,
+           approved_by = ?,
+           member_name = COALESCE(?, member_name),
+           presentation_text = ?,
+           last_presentation_text = COALESCE(?, last_presentation_text),
+           review_note = COALESCE(?, review_note)
+       WHERE id = ?`,
+      [
+        this.nowUtc(),
+        params.approvedBy,
+        params.memberName || null,
+        params.presentationText,
+        params.lastPresentationText ?? null,
+        params.reviewNote ?? null,
+        params.memberId,
+      ]
+    );
+  }
+
+  public async holdPresentationReview(params: {
+    memberId: string;
+    lastPresentationText: string;
+    reviewNote: string;
+  }): Promise<void> {
+    await this.run(
+      `UPDATE community_members
+       SET presentation_status = 'ON_HOLD', last_presentation_text = ?, review_note = ?, reviewed_at = ?
+       WHERE id = ?`,
+      [params.lastPresentationText, params.reviewNote, this.nowUtc(), params.memberId]
     );
   }
 }

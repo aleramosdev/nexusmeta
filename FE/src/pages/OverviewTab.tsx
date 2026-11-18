@@ -11,6 +11,8 @@ import { CountingNumber } from '@/components/animate-ui/text/AnimatedText';
 import { AnimatedIconsax, type IconsaxName } from '@/components/icons/AnimatedIconsax';
 import { RippleButton } from '@/components/animate-ui/buttons/AnimatedButtons';
 import { NumberPopIn, TextStatesSwap } from '@/components/transitions/TransitionsKit';
+import { PanelInboxPanel } from '@/components/PanelInboxPanel';
+import { SectionGuideBanner } from '@/components/SectionGuideBanner';
 import type { AppTab, DeepNavigationTarget, OverviewSummary } from '@/types';
 
 export function OverviewTab({
@@ -220,8 +222,8 @@ export function OverviewTab({
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Centro de Controle & Telemetria Total"
-        description="Visão unificada de todo o sistema. Clique em qualquer cartão, alerta, chip, comunidade, grupo ou log para abrir exatamente a sessão correspondente."
+        title="01 · Centro de Controle & Telemetria Total"
+        description="01.1 · Visão unificada de todo o sistema. Clique em qualquer cartão, alerta, chip, comunidade, grupo ou log para abrir exatamente a sessão correspondente."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {onOpenOnboarding && (
@@ -241,6 +243,19 @@ export function OverviewTab({
             </Button>
           </div>
         }
+      />
+
+      <SectionGuideBanner
+        title="01 · Começando no NexusWA (Passo 1 de 4)"
+        summary="Acompanhe aqui se seus chips estão online, aprove apresentações pendentes e responda mensagens recebidas no privado ou nos grupos."
+        faqCategory="Primeiros Passos"
+        icon="cpuSetting"
+        steps={[
+          { title: '1. Conecte um Chip (Aba 02)', detail: 'Escaneie o QR Code ou código de pareamento para ativar o robô.' },
+          { title: '2. Sincronize Grupos (Aba 04)', detail: 'Importe suas comunidades e ligue Apresentação ou Blindagem.' },
+          { title: '3. Ative Automações', detail: 'Use Modo Fácil para ajustes rápidos ou Modo Avançado para n8n e Webhooks.' },
+        ]}
+        onNavigate={go}
       />
 
       {error && (
@@ -887,6 +902,9 @@ export function OverviewTab({
           )}
         </div>
       </HeroSurfaceCard>
+
+      {/* 01.9 CAIXA DE ENTRADA DO BOT (PV & RESPOSTAS) */}
+      <PanelInboxPanel compact />
     </div>
   );
 }

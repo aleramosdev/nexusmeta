@@ -1,8 +1,8 @@
 import type { Request, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
-import { exec, query } from '../../BD/connection.js';
 import { NotFoundError, ValidationError } from '../middlewares/http.middleware.js';
+import { commandsRepository } from '../repositories/commandsRepository.js';
 import { logService } from '../services/audit/logService.js';
 import { isSafeRegexPattern } from '../services/security/urlSafety.js';
 import { commandService, DEFAULT_SYSTEM_COMMANDS } from '../services/whatsapp/commandService.js';
@@ -134,38 +134,30 @@ class CommandsController {
     const requiresBotAdmin = Boolean(b.requiresBotAdmin);
 
     const id = uuidv4();
-    await exec(
-      `INSERT INTO tenant_commands (
-        id, tenant_id, command_key, trigger_name, aliases_json, prefix, permission,
-        is_enabled, delete_trigger_msg, description, custom_reply, category, module_key,
-        cooldown_seconds, auto_delete_reply_sec, requires_bot_admin, trigger_mode, is_system
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE)`,
-      [
-        id,
-        tenantId,
-        commandKey,
-        triggerName,
-        JSON.stringify(aliases),
-        prefix,
-        permission,
-        b.isEnabled !== undefined ? Boolean(b.isEnabled) : true,
-        Boolean(b.deleteTriggerMsg),
-        String(b.description || (commandKey === 'CUSTOM_TEXT' ? 'Comando de resposta personalizada' : seedMatch?.description || commandKey)).trim(),
-        b.customReply ? String(b.customReply).trim() : null,
-        category,
-        moduleKey,
-        cooldownSeconds,
-        autoDeleteReplySec,
-        requiresBotAdmin,
-        triggerMode,
-      ]
-    );
+    await commandsRepository.createCustomCommand({
+      id,
+      tenantId,
+      commandKey,
+      triggerName,
+      aliasesJson: JSON.stringify(aliases),
+      prefix,
+      permission,
+      isEnabled: b.isEnabled !== undefined ? Boolean(b.isEnabled) : true,
+      deleteTriggerMsg: Boolean(b.deleteTriggerMsg),
+      description: String(
+        b.description || (commandKey === 'CUSTOM_TEXT' ? 'Comando de resposta personalizada' : seedMatch?.description || commandKey)
+      ).trim(),
+      customReply: b.customReply ? String(b.customReply).trim() : null,
+      category,
+      moduleKey,
+      cooldownSeconds,
+      autoDeleteReplySec,
+      requiresBotAdmin,
+      triggerMode,
+    });
 
     if (seedMatch) {
-      await exec(`DELETE FROM tenant_command_tombstones WHERE tenant_id = ? AND command_key = ?`, [
-        tenantId,
-        commandKey,
-      ]).catch(() => {});
+      await commandsRepository.deleteTombstone(tenantId, commandKey).catch(() => {});
     }
 
     commandService.invalidateCache(tenantId);
@@ -184,11 +176,8 @@ class CommandsController {
 
   public async update(req: Request, res: Response): Promise<void> {
     const tenantId = req.effectiveTenantId!;
-    const rows = await query<any>(`SELECT * FROM tenant_commands WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      req.params.id,
-      tenantId,
-    ]);
-    if (!rows.length) {
+    const existingRow = await commandsRepository.findCommandById(req.params.id, tenantId);
+    if (!existingRow) {
       throw new NotFoundError('Comando não encontrado.');
     }
 
@@ -196,7 +185,7 @@ class CommandsController {
     const nextMode =
       b.triggerMode !== undefined && ['PREFIX', 'KEYWORD', 'REGEX'].includes(String(b.triggerMode))
         ? String(b.triggerMode)
-        : String(rows[0].trigger_mode || 'PREFIX');
+        : String(existingRow.trigger_mode || 'PREFIX');
     const triggerName =
       b.triggerName !== undefined
         ? nextMode === 'REGEX'
@@ -236,44 +225,25 @@ class CommandsController {
     const category = b.category !== undefined ? String(b.category).trim().slice(0, 60) : null;
     const moduleKey = b.moduleKey !== undefined ? String(b.moduleKey).trim().slice(0, 60) : null;
 
-    await exec(
-      `UPDATE tenant_commands
-       SET command_key = COALESCE(?, command_key),
-           trigger_name = COALESCE(?, trigger_name),
-           aliases_json = COALESCE(?, aliases_json),
-           prefix = COALESCE(?, prefix),
-           permission = COALESCE(?, permission),
-           is_enabled = COALESCE(?, is_enabled),
-           delete_trigger_msg = COALESCE(?, delete_trigger_msg),
-           description = COALESCE(?, description),
-           custom_reply = ?,
-           category = COALESCE(?, category),
-           module_key = COALESCE(?, module_key),
-           cooldown_seconds = COALESCE(?, cooldown_seconds),
-           auto_delete_reply_sec = COALESCE(?, auto_delete_reply_sec),
-           requires_bot_admin = COALESCE(?, requires_bot_admin),
-           trigger_mode = COALESCE(?, trigger_mode)
-       WHERE id = ? AND tenant_id = ?`,
-      [
-        commandKey,
-        triggerName,
-        aliasesJson,
-        prefix,
-        permission,
-        b.isEnabled !== undefined ? Boolean(b.isEnabled) : null,
-        b.deleteTriggerMsg !== undefined ? Boolean(b.deleteTriggerMsg) : null,
-        b.description !== undefined ? String(b.description).trim() : null,
-        b.customReply !== undefined ? String(b.customReply).trim() || null : rows[0].custom_reply,
-        category,
-        moduleKey,
-        cooldownSeconds,
-        autoDeleteReplySec,
-        b.requiresBotAdmin !== undefined ? Boolean(b.requiresBotAdmin) : null,
-        triggerMode,
-        req.params.id,
-        tenantId,
-      ]
-    );
+    await commandsRepository.updateCommandById({
+      id: req.params.id,
+      tenantId,
+      commandKey,
+      triggerName,
+      aliasesJson,
+      prefix,
+      permission,
+      isEnabled: b.isEnabled !== undefined ? Boolean(b.isEnabled) : null,
+      deleteTriggerMsg: b.deleteTriggerMsg !== undefined ? Boolean(b.deleteTriggerMsg) : null,
+      description: b.description !== undefined ? String(b.description).trim() : null,
+      customReply: b.customReply !== undefined ? String(b.customReply).trim() || null : existingRow.custom_reply,
+      category,
+      moduleKey,
+      cooldownSeconds,
+      autoDeleteReplySec,
+      requiresBotAdmin: b.requiresBotAdmin !== undefined ? Boolean(b.requiresBotAdmin) : null,
+      triggerMode,
+    });
 
     commandService.invalidateCache(tenantId);
     await logService.record({
@@ -281,7 +251,7 @@ class CommandsController {
       category: 'command',
       severity: 'info',
       actorName: req.user!.username,
-      title: `Comando ${prefix || rows[0].prefix}${triggerName || rows[0].trigger_name} atualizado`,
+      title: `Comando ${prefix || existingRow.prefix}${triggerName || existingRow.trigger_name} atualizado`,
       actionTaken: 'command_updated',
     });
 
@@ -301,7 +271,7 @@ class CommandsController {
     const tenantId = req.effectiveTenantId!;
     const { prefix } = req.body as z.infer<typeof bulkPrefixBodySchema>;
     await commandService.ensureTenantCommands(tenantId);
-    await exec(`UPDATE tenant_commands SET prefix = ? WHERE tenant_id = ?`, [prefix, tenantId]);
+    await commandsRepository.setAllPrefix(tenantId, prefix);
     commandService.invalidateCache(tenantId);
     res.json({ success: true, prefix });
   }
@@ -402,57 +372,43 @@ class CommandsController {
       const match = byTrigger.get(`${prefix}:${triggerName}`);
 
       if (match) {
-        await exec(
-          `UPDATE tenant_commands
-           SET aliases_json = ?, permission = ?, is_enabled = ?, delete_trigger_msg = ?,
-               description = ?, custom_reply = ?, category = ?, module_key = ?,
-               cooldown_seconds = ?, auto_delete_reply_sec = ?, requires_bot_admin = ?, trigger_mode = ?
-           WHERE id = ? AND tenant_id = ?`,
-          [
-            JSON.stringify(aliases),
-            item.permission || match.permission,
-            item.isEnabled !== undefined ? Boolean(item.isEnabled) : match.isEnabled,
-            Boolean(item.deleteTriggerMsg),
-            item.description || match.description,
-            item.customReply ?? match.customReply,
-            item.category || match.category,
-            item.moduleKey || match.moduleKey,
-            item.cooldownSeconds ?? match.cooldownSeconds,
-            item.autoDeleteReplySec ?? match.autoDeleteReplySec,
-            Boolean(item.requiresBotAdmin),
-            mode,
-            match.id,
-            tenantId,
-          ]
-        );
+        await commandsRepository.updateImportedCommand({
+          id: match.id,
+          tenantId,
+          aliasesJson: JSON.stringify(aliases),
+          permission: item.permission || match.permission,
+          isEnabled: item.isEnabled !== undefined ? Boolean(item.isEnabled) : match.isEnabled,
+          deleteTriggerMsg: Boolean(item.deleteTriggerMsg),
+          description: item.description || match.description,
+          customReply: item.customReply ?? match.customReply,
+          category: item.category || match.category,
+          moduleKey: item.moduleKey || match.moduleKey,
+          cooldownSeconds: item.cooldownSeconds ?? match.cooldownSeconds,
+          autoDeleteReplySec: item.autoDeleteReplySec ?? match.autoDeleteReplySec,
+          requiresBotAdmin: Boolean(item.requiresBotAdmin),
+          triggerMode: mode,
+        });
         updated++;
       } else {
-        await exec(
-          `INSERT INTO tenant_commands (
-            id, tenant_id, command_key, trigger_name, aliases_json, prefix, permission,
-            is_enabled, delete_trigger_msg, description, custom_reply, category, module_key,
-            cooldown_seconds, auto_delete_reply_sec, requires_bot_admin, trigger_mode, is_system
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE)`,
-          [
-            uuidv4(),
-            tenantId,
-            item.commandKey || 'CUSTOM_TEXT',
-            triggerName,
-            JSON.stringify(aliases),
-            prefix,
-            item.permission || 'ADMINS',
-            item.isEnabled !== undefined ? Boolean(item.isEnabled) : true,
-            Boolean(item.deleteTriggerMsg),
-            item.description || triggerName,
-            item.customReply ?? null,
-            item.category || 'personalizado',
-            item.moduleKey || 'core',
-            item.cooldownSeconds ?? 3,
-            item.autoDeleteReplySec ?? 0,
-            Boolean(item.requiresBotAdmin),
-            mode,
-          ]
-        );
+        await commandsRepository.createCustomCommand({
+          id: uuidv4(),
+          tenantId,
+          commandKey: item.commandKey || 'CUSTOM_TEXT',
+          triggerName,
+          aliasesJson: JSON.stringify(aliases),
+          prefix,
+          permission: item.permission || 'ADMINS',
+          isEnabled: item.isEnabled !== undefined ? Boolean(item.isEnabled) : true,
+          deleteTriggerMsg: Boolean(item.deleteTriggerMsg),
+          description: item.description || triggerName,
+          customReply: item.customReply ?? null,
+          category: item.category || 'personalizado',
+          moduleKey: item.moduleKey || 'core',
+          cooldownSeconds: item.cooldownSeconds ?? 3,
+          autoDeleteReplySec: item.autoDeleteReplySec ?? 0,
+          requiresBotAdmin: Boolean(item.requiresBotAdmin),
+          triggerMode: mode,
+        });
         created++;
       }
     }
@@ -476,18 +432,12 @@ class CommandsController {
       if (issue.kind === 'duplicate_trigger' && issue.commandIds && issue.commandIds.length > 1) {
         // Mantem o primeiro comando e desativa duplicados conflitantes
         for (const dupId of issue.commandIds.slice(1)) {
-          await exec(`UPDATE tenant_commands SET is_enabled = FALSE WHERE id = ? AND tenant_id = ?`, [
-            dupId,
-            tenantId,
-          ]);
+          await commandsRepository.setCommandEnabled(dupId, tenantId, false);
           fixedCount++;
         }
       } else if (issue.kind === 'invalid_regex' && issue.commandIds?.length) {
         for (const badId of issue.commandIds) {
-          await exec(`UPDATE tenant_commands SET is_enabled = FALSE WHERE id = ? AND tenant_id = ?`, [
-            badId,
-            tenantId,
-          ]);
+          await commandsRepository.setCommandEnabled(badId, tenantId, false);
           fixedCount++;
         }
       }

@@ -116,6 +116,15 @@ vi.mock('../BD/connection.js', () => ({
   exec: vi.fn(async () => ({ affectedRows: 1 })),
   universalQuery: vi.fn(async () => []),
   universalExec: vi.fn(async () => ({ affectedRows: 1 })),
+  getDialect: vi.fn(() => 'mysql'),
+  withTransaction: vi.fn(async (fn: any) =>
+    await fn({
+      query: vi.fn(async () => []),
+      exec: vi.fn(async () => ({ affectedRows: 1 })),
+      universalQuery: vi.fn(async () => []),
+      universalExec: vi.fn(async () => ({ affectedRows: 1 })),
+    })
+  ),
 }));
 
 vi.mock('../BE/services/whatsapp/sendQueue.js', () => ({

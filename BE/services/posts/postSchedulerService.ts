@@ -1,4 +1,3 @@
-import { exec, query } from '../../../BD/connection.js';
 import { mapPostListRow, postsRepository } from '../../repositories/postsRepository.js';
 import type { PostListRecord, UpcomingPostSlot } from '../../types/index.js';
 import { logService } from '../audit/logService.js';
@@ -141,9 +140,7 @@ class PostSchedulerService {
   public async tick(): Promise<void> {
     await this.processScheduledCleanups().catch(() => {});
 
-    const rows = await query<any>(
-      `SELECT * FROM post_lists WHERE status = 'active' AND schedule_mode != 'manual_only'`
-    ).catch(() => []);
+    const rows = await postsRepository.listActiveScheduledPostLists().catch(() => []);
     if (!rows.length) return;
 
     const tenantOpCache = new Map<string, boolean>();
@@ -154,7 +151,7 @@ class PostSchedulerService {
       if (this.activeListExecutions.has(list.id)) continue;
 
       if (list.endsAt && new Date(list.endsAt).getTime() < now.getTime()) {
-        await exec(`UPDATE post_lists SET status = 'completed' WHERE id = ?`, [list.id]).catch(() => {});
+        await postsRepository.markPostListCompleted(list.id).catch(() => {});
         continue;
       }
 
@@ -174,10 +171,7 @@ class PostSchedulerService {
           ? new Date(Date.now() + Math.max(5, list.intervalMinutes) * 60_000)
           : null;
 
-      await exec(
-        `UPDATE post_lists SET last_run_slot_key = ?, next_run_at = COALESCE(?, next_run_at) WHERE id = ?`,
-        [evalRes.slotKey, nextIntervalAt, list.id]
-      ).catch(() => {});
+      await postsRepository.updatePostListSlot(list.id, evalRes.slotKey, nextIntervalAt).catch(() => {});
 
       this.activeListExecutions.add(list.id);
       void postPublisherService

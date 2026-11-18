@@ -407,6 +407,7 @@ export function GroupModulesPanel({ groupJid, draftConfig, setDraftConfig }: Pro
                     className="nwa-input nwa-select"
                   >
                     <option value="custom_message">Mensagem / Benefício</option>
+                    <option value="rpg_item">Item de Inventário (RPG / !mercado)</option>
                     <option value="shield">Escudo anti-roubo</option>
                     <option value="energy">Recarregar Energia</option>
                     <option value="boost_xp">Boost 2x XP</option>

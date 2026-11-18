@@ -86,8 +86,10 @@ export function buildCorsOptions(): CorsOptions {
       'X-Request-Id',
       'X-Impersonate-Tenant',
       'X-API-Key',
+      'Idempotency-Key',
+      'X-Idempotency-Key',
     ],
-    exposedHeaders: ['X-Request-Id', 'RateLimit-Limit', 'RateLimit-Remaining', 'RateLimit-Reset'],
+    exposedHeaders: ['X-Request-Id', 'X-Idempotent-Replay', 'RateLimit-Limit', 'RateLimit-Remaining', 'RateLimit-Reset'],
     maxAge: 600,
     optionsSuccessStatus: 204,
   };

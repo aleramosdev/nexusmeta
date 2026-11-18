@@ -58,6 +58,8 @@ export function Layout({
     toggleDarkMode,
     accentColor,
     setAccentColor,
+    uiExperienceMode,
+    setUiExperienceMode,
     pendingReviewCount,
     setPendingReviewCount,
     reviewsTick,
@@ -271,7 +273,7 @@ export function Layout({
             type="button"
             onClick={() => setMobileMenuOpen(false)}
             aria-label="Fechar menu lateral"
-            className="lg:hidden m-btn w-10 h-10 flex items-center justify-center rounded-[10px] text-[var(--muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-secondary)] cursor-pointer"
+            className="lg:hidden m-btn nwa-touch flex items-center justify-center rounded-[10px] text-[var(--muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-secondary)] cursor-pointer"
           >
             <AnimatedIconsax name="close" size={18} />
           </button>
@@ -339,11 +341,16 @@ export function Layout({
           {navGroups.map((group, groupIdx) => (
             <div key={group.section} className="space-y-1">
               <div
-                className={`px-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]/85 ${
+                className={`px-2.5 pb-1 text-xs font-semibold uppercase tracking-wider text-[var(--muted)] flex items-center justify-between gap-2 ${
                   sidebarCollapsed ? 'lg:hidden' : ''
                 }`}
               >
-                {group.section}
+                <span>{group.section}</span>
+                {uiExperienceMode === 'simple' && groupIdx === 2 && (
+                  <span className="text-[11px] font-medium px-1.5 py-0.5 rounded bg-[var(--surface-secondary)] text-[var(--muted)] border border-[var(--border)]">
+                    Opcional
+                  </span>
+                )}
               </div>
               {sidebarCollapsed && groupIdx > 0 && (
                 <div className="hidden lg:block w-7 mx-auto my-2 border-t border-[var(--border)]/80" aria-hidden="true" />
@@ -608,7 +615,7 @@ export function Layout({
                 onClick={() => setMobileMenuOpen((v) => !v)}
                 aria-label={mobileMenuOpen ? 'Fechar navegação' : 'Abrir navegação'}
                 aria-expanded={mobileMenuOpen}
-                className="lg:hidden m-btn w-10 h-10 shrink-0 flex items-center justify-center rounded-[10px] border border-[var(--border)] bg-[var(--surface-secondary)] text-[var(--foreground)] cursor-pointer"
+                className="lg:hidden m-btn nwa-touch shrink-0 flex items-center justify-center rounded-[10px] border border-[var(--border)] bg-[var(--surface-secondary)] text-[var(--foreground)] cursor-pointer"
               >
                 <IconSwap
                   active={mobileMenuOpen ? 'b' : 'a'}
@@ -729,6 +736,34 @@ export function Layout({
                 )}
               </button>
 
+              <button
+                type="button"
+                onClick={() =>
+                  setUiExperienceMode(uiExperienceMode === 'simple' ? 'advanced' : 'simple')
+                }
+                aria-label={`Alternar modo de interface (atual: ${
+                  uiExperienceMode === 'simple' ? 'Modo Fácil Guiado' : 'Modo Avançado Completo'
+                })`}
+                title={
+                  uiExperienceMode === 'simple'
+                    ? 'Modo Fácil ativo: exibe guias passo a passo. Clique para liberar ferramentas avançadas em destaque.'
+                    : 'Modo Avançado ativo: exibe controles técnicos completos. Clique para voltar ao Modo Fácil.'
+                }
+                className={`m-btn inline-flex items-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-[10px] border text-xs font-semibold cursor-pointer ${
+                  uiExperienceMode === 'simple'
+                    ? 'bg-sky-500/12 border-sky-500/35 text-sky-400 hover:bg-sky-500/20'
+                    : 'bg-[var(--surface-secondary)] border-[var(--border)] text-[var(--foreground)] hover:border-[var(--accent)]/40'
+                }`}
+              >
+                <AnimatedIconsax
+                  name={uiExperienceMode === 'simple' ? 'magic' : 'code'}
+                  size={15}
+                />
+                <span className="hidden sm:inline">
+                  {uiExperienceMode === 'simple' ? 'Modo Fácil' : 'Modo Avançado'}
+                </span>
+              </button>
+
               <AccentColorSelector accentColor={accentColor} onSelect={setAccentColor} />
               <ThemeTogglerButton darkMode={darkMode} onToggle={toggleDarkMode} />
             </div>
@@ -777,7 +812,7 @@ export function Layout({
         <main
           id="main-content"
           tabIndex={-1}
-          className="flex-1 w-full min-w-0 px-3 py-4 sm:px-5 sm:py-5 lg:px-6 lg:py-6 xl:px-8 outline-none overflow-x-hidden"
+          className="flex-1 w-full min-w-0 px-3 pt-4 pb-24 sm:px-5 sm:pt-5 sm:pb-24 md:pb-6 lg:px-6 lg:py-6 xl:px-8 outline-none overflow-x-hidden"
         >
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
@@ -791,6 +826,45 @@ export function Layout({
             </motion.div>
           </AnimatePresence>
         </main>
+
+        {/* Bottom Navigation Bar Mobile (ui-ux-pro-max: <= 5 destinos, toque >= 44x44px) */}
+        <nav
+          aria-label="Navegação rápida mobile"
+          className="md:hidden fixed bottom-0 inset-x-0 z-30 h-16 bg-[var(--surface)] border-t border-[var(--border)] flex items-center justify-around px-1 pb-[env(safe-area-inset-bottom)]"
+        >
+          {(
+            [
+              { id: 'overview', label: '01 Início', icon: 'cpuSetting' },
+              { id: 'multichip', label: '02 Chips', icon: 'mobileProg' },
+              { id: 'groups', label: '04 Grupos', icon: 'people' },
+              { id: 'posts', label: '07 Posts', icon: 'send' },
+            ] as const
+          ).map((nav) => {
+            const isAct = activeTab === nav.id;
+            return (
+              <button
+                key={nav.id}
+                type="button"
+                onClick={() => handleSelect(nav.id)}
+                className={`nwa-touch flex flex-col items-center justify-center gap-0.5 px-2 rounded-xl text-xs font-semibold cursor-pointer ${
+                  isAct ? 'text-[var(--accent)]' : 'text-[var(--muted)] hover:text-[var(--foreground)]'
+                }`}
+              >
+                <AnimatedIconsax name={nav.icon} size={18} variant={isAct ? 'Bulk' : 'Linear'} />
+                <span className="leading-none">{nav.label}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            aria-label="Abrir todas as 13 opções"
+            className="nwa-touch flex flex-col items-center justify-center gap-0.5 px-2 rounded-xl text-xs font-semibold text-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer"
+          >
+            <AnimatedIconsax name="menu" size={18} />
+            <span className="leading-none">Menu</span>
+          </button>
+        </nav>
       </div>
     </div>
   );

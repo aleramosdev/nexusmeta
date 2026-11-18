@@ -2,12 +2,14 @@ import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
-import { exec, query } from '../../BD/connection.js';
 import { NotFoundError, UnauthorizedError, ValidationError } from '../middlewares/http.middleware.js';
+import { auditRepository } from '../repositories/auditRepository.js';
+import { automationRepository } from '../repositories/automationRepository.js';
 import { logService } from '../services/audit/logService.js';
 import { WEBHOOK_EVENT_CATALOG, webhookDispatcher } from '../services/audit/webhookDispatcher.js';
 import { workflowEngine } from '../services/automation/workflowEngine.js';
 import { cryptoService } from '../services/security/cryptoService.js';
+import { toWebhookDeliveryDto } from '../dto/postsWebhooks.dto.js';
 import { isSafePublicHttpUrl } from '../services/security/urlSafety.js';
 import { tenantService } from '../services/tenantService.js';
 import { sendQueue } from '../services/whatsapp/sendQueue.js';
@@ -128,14 +130,10 @@ export const createOutboundWebhookSchema = z.object({
 class WebhooksController {
   public async receiveInbound(req: Request, res: Response): Promise<void> {
     const endpointKey = String(req.params.endpointKey || '').trim();
-    const rows = await query<any>(
-      `SELECT * FROM inbound_webhooks WHERE endpoint_key = ? AND is_active = TRUE LIMIT 1`,
-      [endpointKey]
-    );
-    if (!rows.length) {
+    const inHook = await auditRepository.findActiveInboundByEndpointKey(endpointKey);
+    if (!inHook) {
       throw new NotFoundError('Inbound webhook não encontrado ou inativo.');
     }
-    const inHook = rows[0];
 
     const op = await tenantService.isOperational(inHook.tenant_id);
     if (!op.allowed) {
@@ -155,9 +153,7 @@ class WebhooksController {
       throw new UnauthorizedError('Secret do Inbound Webhook inválido.');
     }
 
-    await exec(`UPDATE inbound_webhooks SET hit_count = hit_count + 1, last_hit_at = NOW() WHERE id = ?`, [
-      inHook.id,
-    ]).catch(() => {});
+    await auditRepository.touchInboundHit(inHook.id).catch(() => {});
 
     const payload = req.body && typeof req.body === 'object' ? req.body : {};
 
@@ -188,12 +184,9 @@ class WebhooksController {
     }
 
     if (inHook.target_workflow_id) {
-      const wfRows = await query<any>(
-        `SELECT * FROM automation_workflows WHERE id = ? AND tenant_id = ? AND is_active = TRUE LIMIT 1`,
-        [inHook.target_workflow_id, inHook.tenant_id]
-      );
-      if (wfRows.length) {
-        workflowEngine.executeWorkflow(wfRows[0], { ...payload, inboundWebhook: inHook.name }).catch(() => {});
+      const wf = await automationRepository.findActiveWorkflowById(inHook.target_workflow_id, inHook.tenant_id);
+      if (wf) {
+        workflowEngine.executeWorkflow(wf, { ...payload, inboundWebhook: inHook.name }).catch(() => {});
       }
     } else {
       workflowEngine
@@ -232,10 +225,7 @@ class WebhooksController {
       res.json({ success: true, apiAccessRestricted: true, keys: [] });
       return;
     }
-    const rows = await query<any>(
-      `SELECT id, name, key_prefix, is_active, last_used_at, created_at FROM api_keys WHERE tenant_id = ? ORDER BY created_at DESC`,
-      [req.effectiveTenantId]
-    );
+    const rows = await auditRepository.listApiKeys(req.effectiveTenantId!);
     res.json({
       success: true,
       apiAccessRestricted: false,
@@ -256,15 +246,18 @@ class WebhooksController {
     const rawKey = `nwa_live_${crypto.randomBytes(24).toString('hex')}`;
     const keyHash = crypto.createHash('sha256').update(rawKey).digest('hex');
     const keyPrefix = rawKey.slice(0, 14);
-    await exec(
-      `INSERT INTO api_keys (id, tenant_id, name, key_hash, key_prefix, is_active) VALUES (?, ?, ?, ?, ?, TRUE)`,
-      [id, req.effectiveTenantId, name, keyHash, keyPrefix]
-    );
+    await auditRepository.createApiKey({
+      id,
+      tenantId: req.effectiveTenantId!,
+      name,
+      keyHash,
+      keyPrefix,
+    });
     res.json({ success: true, id, rawKey, prefix: keyPrefix });
   }
 
   public async deleteGatewayKey(req: Request, res: Response): Promise<void> {
-    await exec(`DELETE FROM api_keys WHERE id = ? AND tenant_id = ?`, [req.params.id, req.effectiveTenantId]);
+    await auditRepository.deleteApiKey(req.params.id, req.effectiveTenantId!);
     res.json({ success: true });
   }
 
@@ -273,9 +266,7 @@ class WebhooksController {
       res.json({ success: true, apiAccessRestricted: true, webhooks: [] });
       return;
     }
-    const rows = await query<any>(`SELECT * FROM webhooks WHERE tenant_id = ? ORDER BY created_at DESC`, [
-      req.effectiveTenantId,
-    ]);
+    const rows = await auditRepository.listWebhooks(req.effectiveTenantId!);
     res.json({
       success: true,
       apiAccessRestricted: false,
@@ -320,34 +311,26 @@ class WebhooksController {
     const events = Array.isArray(b.events) && b.events.length ? b.events : ['*'];
     const headersJson = JSON.stringify(b.headers && typeof b.headers === 'object' ? b.headers : {});
 
-    await exec(
-      `INSERT INTO webhooks (id, tenant_id, name, url, secret, headers_json, events_json, retry_count, is_active)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, TRUE)`,
-      [
-        id,
-        req.effectiveTenantId,
-        String(b.name || 'Webhook NexusWA').trim(),
-        url,
-        encSecret,
-        headersJson,
-        JSON.stringify(events),
-        Math.min(3, Math.max(1, Number(b.retryCount || 3))),
-      ]
-    );
+    await auditRepository.createWebhook({
+      id,
+      tenantId: req.effectiveTenantId!,
+      name: String(b.name || 'Webhook NexusWA').trim(),
+      url,
+      secret: encSecret,
+      headersJson,
+      eventsJson: JSON.stringify(events),
+      retryCount: Math.min(3, Math.max(1, Number(b.retryCount || 3))),
+    });
 
     res.json({ success: true, id, secretPreview: plainSecret });
   }
 
   public async updateOutbound(req: Request, res: Response): Promise<void> {
     const tenantId = req.effectiveTenantId!;
-    const rows = await query<any>(`SELECT * FROM webhooks WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      req.params.id,
-      tenantId,
-    ]);
-    if (!rows.length) {
+    const cur = await auditRepository.findWebhookById(req.params.id, tenantId);
+    if (!cur) {
       throw new NotFoundError('Webhook não encontrado.');
     }
-    const cur = rows[0];
     const b = req.body || {};
     const nextUrl = b.url !== undefined ? String(b.url).trim() : cur.url;
     if (b.url !== undefined && !isSafePublicHttpUrl(nextUrl)) {
@@ -360,35 +343,27 @@ class WebhooksController {
           : null
         : cur.secret;
 
-    await exec(
-      `UPDATE webhooks
-       SET name = ?, url = ?, secret = ?, headers_json = ?, events_json = ?, retry_count = ?, is_active = ?
-       WHERE id = ? AND tenant_id = ?`,
-      [
-        b.name !== undefined ? String(b.name).trim() : cur.name,
-        nextUrl,
-        nextSecret,
-        b.headers !== undefined ? JSON.stringify(b.headers || {}) : cur.headers_json,
-        Array.isArray(b.events) ? JSON.stringify(b.events) : cur.events_json,
-        b.retryCount !== undefined ? Math.min(3, Math.max(1, Number(b.retryCount))) : cur.retry_count,
-        b.isActive !== undefined ? Boolean(b.isActive) : Boolean(cur.is_active),
-        req.params.id,
-        tenantId,
-      ]
-    );
+    await auditRepository.updateWebhook({
+      id: req.params.id,
+      tenantId,
+      name: b.name !== undefined ? String(b.name).trim() : cur.name,
+      url: nextUrl,
+      secret: nextSecret,
+      headersJson: b.headers !== undefined ? JSON.stringify(b.headers || {}) : cur.headers_json,
+      eventsJson: Array.isArray(b.events) ? JSON.stringify(b.events) : cur.events_json,
+      retryCount: b.retryCount !== undefined ? Math.min(3, Math.max(1, Number(b.retryCount))) : cur.retry_count,
+      isActive: b.isActive !== undefined ? Boolean(b.isActive) : Boolean(cur.is_active),
+    });
     res.json({ success: true });
   }
 
   public async testOutbound(req: Request, res: Response): Promise<void> {
-    const rows = await query<any>(`SELECT * FROM webhooks WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      req.params.id,
-      req.effectiveTenantId,
-    ]);
-    if (!rows.length) {
+    const hook = await auditRepository.findWebhookById(req.params.id, req.effectiveTenantId!);
+    if (!hook) {
       throw new NotFoundError('Webhook não encontrado.');
     }
     const result = await webhookDispatcher.deliverToHook(
-      rows[0],
+      hook,
       'webhook.test_ping',
       {
         message: 'Ping de teste enviado pelo Hub de Webhooks NexusWA',
@@ -400,7 +375,7 @@ class WebhooksController {
   }
 
   public async deleteOutbound(req: Request, res: Response): Promise<void> {
-    await exec(`DELETE FROM webhooks WHERE id = ? AND tenant_id = ?`, [req.params.id, req.effectiveTenantId]);
+    await auditRepository.deleteWebhook(req.params.id, req.effectiveTenantId!);
     res.json({ success: true });
   }
 
@@ -409,38 +384,24 @@ class WebhooksController {
       res.json({ success: true, apiAccessRestricted: true, deliveries: [] });
       return;
     }
-    const rows = await query<any>(
-      `SELECT d.*, w.name AS webhook_name, w.url AS webhook_url
-       FROM webhook_deliveries d
-       LEFT JOIN webhooks w ON w.id = d.webhook_id
-       WHERE d.tenant_id = ?
-       ORDER BY d.created_at DESC
-       LIMIT 100`,
-      [req.effectiveTenantId]
-    );
-    res.json({ success: true, apiAccessRestricted: false, deliveries: rows });
+    const rows = await auditRepository.listWebhookDeliveries(req.effectiveTenantId!);
+    res.json({ success: true, apiAccessRestricted: false, deliveries: rows.map(toWebhookDeliveryDto) });
   }
 
   public async replayDelivery(req: Request, res: Response): Promise<void> {
-    const dRows = await query<any>(`SELECT * FROM webhook_deliveries WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      req.params.id,
-      req.effectiveTenantId,
-    ]);
-    if (!dRows.length) {
+    const dRow = await auditRepository.findWebhookDeliveryById(req.params.id, req.effectiveTenantId!);
+    if (!dRow) {
       throw new NotFoundError('Entrega não encontrada.');
     }
-    const hRows = await query<any>(`SELECT * FROM webhooks WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      dRows[0].webhook_id,
-      req.effectiveTenantId,
-    ]);
-    if (!hRows.length) {
+    const hRow = await auditRepository.findWebhookById(dRow.webhook_id, req.effectiveTenantId!);
+    if (!hRow) {
       throw new NotFoundError('Webhook de origem não existe mais.');
     }
     let parsedPayload: any = {};
     try {
-      parsedPayload = JSON.parse(dRows[0].payload_json || '{}')?.data || {};
+      parsedPayload = JSON.parse(dRow.payload_json || '{}')?.data || {};
     } catch {}
-    const result = await webhookDispatcher.deliverToHook(hRows[0], dRows[0].event_name, parsedPayload, 1);
+    const result = await webhookDispatcher.deliverToHook(hRow, dRow.event_name, parsedPayload, 1);
     res.json({ success: true, result });
   }
 
@@ -449,9 +410,7 @@ class WebhooksController {
       res.json({ success: true, apiAccessRestricted: true, inbound: [] });
       return;
     }
-    const rows = await query<any>(`SELECT * FROM inbound_webhooks WHERE tenant_id = ? ORDER BY created_at DESC`, [
-      req.effectiveTenantId,
-    ]);
+    const rows = await auditRepository.listInboundWebhooks(req.effectiveTenantId!);
     res.json({
       success: true,
       apiAccessRestricted: false,
@@ -477,23 +436,18 @@ class WebhooksController {
     const rawSecret = cryptoService.generateToken('insec', 20);
     const secretHash = cryptoService.sha256(rawSecret);
 
-    await exec(
-      `INSERT INTO inbound_webhooks (
-        id, tenant_id, name, endpoint_key, secret_hash, target_action, target_workflow_id, target_group_jid, is_active
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, TRUE)`,
-      [
-        id,
-        req.effectiveTenantId,
-        String(b.name || 'Gatilho Externo').trim(),
-        endpointKey,
-        secretHash,
-        ['trigger_workflow', 'send_message', 'broadcast_admins'].includes(String(b.targetAction))
-          ? String(b.targetAction)
-          : 'trigger_workflow',
-        b.targetWorkflowId || null,
-        b.targetGroupJid || null,
-      ]
-    );
+    await auditRepository.createInboundWebhook({
+      id,
+      tenantId: req.effectiveTenantId!,
+      name: String(b.name || 'Gatilho Externo').trim(),
+      endpointKey,
+      secretHash,
+      targetAction: ['trigger_workflow', 'send_message', 'broadcast_admins'].includes(String(b.targetAction))
+        ? String(b.targetAction)
+        : 'trigger_workflow',
+      targetWorkflowId: b.targetWorkflowId || null,
+      targetGroupJid: b.targetGroupJid || null,
+    });
 
     res.json({
       success: true,
@@ -504,7 +458,7 @@ class WebhooksController {
   }
 
   public async deleteInbound(req: Request, res: Response): Promise<void> {
-    await exec(`DELETE FROM inbound_webhooks WHERE id = ? AND tenant_id = ?`, [req.params.id, req.effectiveTenantId]);
+    await auditRepository.deleteInboundWebhook(req.params.id, req.effectiveTenantId!);
     res.json({ success: true });
   }
 }

@@ -14,7 +14,9 @@ import pino from 'pino';
 import QRCode from 'qrcode';
 import { v4 as uuidv4 } from 'uuid';
 import { createDefaultGroupConfig } from '../../config/defaults.js';
-import { exec, query } from '../../../BD/connection.js';
+import { groupsRepository } from '../../repositories/groupsRepository.js';
+import { instancesRepository } from '../../repositories/instancesRepository.js';
+import { tenantRepository } from '../../repositories/tenantRepository.js';
 import { fridayEngine } from '../ai/fridayEngine.js';
 import { healthAlertService } from '../audit/healthAlertService.js';
 import { logService } from '../audit/logService.js';
@@ -41,6 +43,8 @@ import { clearInstanceAuthState, useMySQLAuthState } from './mysqlAuthState.js';
 import { sendQueue } from './sendQueue.js';
 import { automationExtrasService } from './automationExtrasService.js';
 import { levelingService } from './levelingService.js';
+import { inboxRepository } from '../../repositories/inboxRepository.js';
+import { emojiGoldService } from './emojiGoldService.js';
 import { x9Service } from './x9Service.js';
 
 export interface InstanceRuntime {
@@ -148,14 +152,8 @@ class WhatsAppSessionManager {
 
   public async bootstrapConnectedInstances(): Promise<void> {
     try {
-      const rows = await query<any>(
-        `SELECT DISTINCT i.*
-         FROM whatsapp_instances i
-         INNER JOIN baileys_auth_state a ON a.instance_id = i.id AND a.data_key = 'creds'
-         INNER JOIN tenants t ON t.id = i.tenant_id
-         WHERE t.subscription_status IN ('TRIAL', 'ACTIVE')`
-      );
-      console.log(`[OpenWA] Restaurando ${rows.length} instância(s) WhatsApp com sessão salva no MySQL...`);
+      const rows = await instancesRepository.listBootstrapConnectedInstances();
+      console.log(`[OpenWA] Restaurando ${rows.length} instância(s) WhatsApp com sessão salva no banco...`);
       for (const row of rows) {
         this.connectInstance(row.id, { forceFresh: false }).catch((err) => {
           console.warn(`[OpenWA] Erro ao restaurar instância ${row.id}:`, err?.message);
@@ -170,9 +168,8 @@ class WhatsAppSessionManager {
     if (this.instances.has(instanceId)) {
       return this.instances.get(instanceId)!;
     }
-    const rows = await query<any>(`SELECT * FROM whatsapp_instances WHERE id = ? LIMIT 1`, [instanceId]);
-    if (!rows.length) return null;
-    const r = rows[0];
+    const r = await instancesRepository.findById(instanceId);
+    if (!r) return null;
     const rt: InstanceRuntime = {
       id: r.id,
       tenantId: r.tenant_id,
@@ -237,10 +234,7 @@ class WhatsAppSessionManager {
   }
 
   public async listTenantInstances(tenantId: string) {
-    const rows = await query<any>(
-      `SELECT * FROM whatsapp_instances WHERE tenant_id = ? ORDER BY FIELD(role, 'PRIMARY', 'WORKER'), failover_priority ASC, created_at ASC`,
-      [tenantId]
-    );
+    const rows = await instancesRepository.listByTenantOrdered(tenantId);
     const list = [];
     for (const r of rows) {
       const rt = await this.getRuntimeState(r.id);
@@ -294,10 +288,7 @@ class WhatsAppSessionManager {
 
   private async hydrateCirculationConfig(tenantId: string): Promise<MultiChipCirculationConfig> {
     if (!this.circulationConfigs.has(tenantId)) {
-      const rows = await query<any>(`SELECT global_settings_json FROM tenants WHERE id = ? LIMIT 1`, [tenantId]).catch(
-        () => []
-      );
-      const raw = rows[0]?.global_settings_json;
+      const raw = await tenantRepository.getGlobalSettingsJson(tenantId).catch(() => null);
       if (raw) {
         try {
           const parsed = JSON.parse(raw);
@@ -307,10 +298,7 @@ class WhatsAppSessionManager {
         } catch {}
       }
     }
-    const grpRows = await query<any>(
-      `SELECT group_jid, participating_instances_json FROM whatsapp_groups WHERE tenant_id = ?`,
-      [tenantId]
-    ).catch(() => []);
+    const grpRows = await groupsRepository.listGroupParticipatingChips(tenantId).catch(() => []);
     for (const g of grpRows) {
       try {
         const parsed = JSON.parse(g.participating_instances_json || '[]');
@@ -651,7 +639,7 @@ class WhatsAppSessionManager {
     rt.isInitializing = true;
     rt.status = 'connecting';
     rt.error = null;
-    await exec(`UPDATE whatsapp_instances SET status = 'connecting' WHERE id = ?`, [instanceId]);
+    await instancesRepository.updateStatus(instanceId, 'connecting');
     this.emitInstanceUpdate(rt);
 
     try {
@@ -704,7 +692,7 @@ class WhatsAppSessionManager {
           } catch {}
           rt.status = 'qr_ready';
           rt.isInitializing = false;
-          await exec(`UPDATE whatsapp_instances SET status = 'qr_ready' WHERE id = ?`, [instanceId]);
+          await instancesRepository.updateStatus(instanceId, 'qr_ready');
           this.emitInstanceUpdate(rt);
         }
 
@@ -733,7 +721,7 @@ class WhatsAppSessionManager {
           rt.pairingCode = null;
           rt.sock = null;
           rt.isInitializing = false;
-          await exec(`UPDATE whatsapp_instances SET status = 'disconnected' WHERE id = ?`, [instanceId]);
+          await instancesRepository.updateStatus(instanceId, 'disconnected');
 
           if (isLoggedOut) {
             rt.reconnectAttempts = 0;
@@ -807,12 +795,7 @@ class WhatsAppSessionManager {
             rt.userName = sock.user.name || rt.name;
           }
 
-          await exec(
-            `UPDATE whatsapp_instances
-             SET status = 'connected', phone_number = ?, lid = ?, last_connected_at = NOW()
-             WHERE id = ?`,
-            [rt.userPhone, rt.userLid, instanceId]
-          );
+          await instancesRepository.markConnected(instanceId, rt.userPhone, rt.userLid);
           this.emitInstanceUpdate(rt);
 
           await logService.record({
@@ -866,20 +849,32 @@ class WhatsAppSessionManager {
           for (const u of updates) {
             if (!u?.id) continue;
             if (u.subject || u.desc !== undefined || u.announce !== undefined) {
-              exec(
-                `UPDATE whatsapp_groups
-                 SET name = COALESCE(?, name),
-                     description = COALESCE(?, description),
-                     is_locked = COALESCE(?, is_locked)
-                 WHERE tenant_id = ? AND group_jid = ?`,
-                [
-                  u.subject ? String(u.subject).slice(0, 250) : null,
-                  u.desc !== undefined ? String(u.desc || '') : null,
-                  u.announce !== undefined ? Boolean(u.announce) : null,
-                  rt.tenantId,
-                  u.id,
-                ]
-              ).catch(() => {});
+              groupsRepository
+                .updateGroupMetaOnUpdate({
+                  tenantId: rt.tenantId,
+                  groupJid: u.id,
+                  subject: u.subject ? String(u.subject).slice(0, 250) : null,
+                  description: u.desc !== undefined ? String(u.desc || '') : null,
+                  isLocked: u.announce !== undefined ? Boolean(u.announce) : null,
+                })
+                .catch(() => {});
+            }
+            if (u.inviteCode !== undefined || u.restrict !== undefined) {
+              getGroupRecord(rt.tenantId, u.id)
+                .then(async (grp) => {
+                  if (!grp || !grp.config.botEnabled) return;
+                  if (u.inviteCode !== undefined) {
+                    await x9Service.onGroupEvent({
+                      instanceId: rt.id,
+                      sock: rt.sock,
+                      group: grp,
+                      eventType: 'link_changed',
+                      detail: `O link de convite do grupo *${grp.name}* foi alterado/redefinido.${u.author ? ` Autor: @${cleanJidDigits(u.author)}` : ''}`,
+                      mentions: u.author ? [u.author] : [],
+                    });
+                  }
+                })
+                .catch(() => {});
             }
           }
         }
@@ -919,7 +914,7 @@ class WhatsAppSessionManager {
       rt.status = 'disconnected';
       rt.isInitializing = false;
       rt.error = err?.message || 'Erro ao inicializar socket WhatsApp';
-      await exec(`UPDATE whatsapp_instances SET status = 'disconnected' WHERE id = ?`, [instanceId]);
+      await instancesRepository.updateStatus(instanceId, 'disconnected');
       this.emitInstanceUpdate(rt);
     }
   }
@@ -969,7 +964,7 @@ class WhatsAppSessionManager {
     rt.isInitializing = false;
     rt.reconnectAttempts = 0;
     await clearInstanceAuthState(instanceId);
-    await exec(`UPDATE whatsapp_instances SET status = 'disconnected' WHERE id = ?`, [instanceId]);
+    await instancesRepository.updateStatus(instanceId, 'disconnected');
     this.emitInstanceUpdate(rt);
   }
 
@@ -1025,11 +1020,7 @@ class WhatsAppSessionManager {
     }
 
     if (rateLimited) {
-      const cachedRows = await query<any>(
-        `SELECT COUNT(*) AS cnt FROM whatsapp_groups WHERE tenant_id = ?`,
-        [tenantId]
-      ).catch(() => [{ cnt: 0 }]);
-      const cachedCount = Number(cachedRows[0]?.cnt || 0);
+      const cachedCount = await groupsRepository.countTenantGroups(tenantId).catch(() => 0);
       if (chipsSynced === 0 && cachedCount === 0) {
         throw new Error(
           'WhatsApp aplicou limite temporário (rate-overlimit) na consulta de grupos. Aguarde cerca de 60 segundos e tente novamente.'
@@ -1077,11 +1068,7 @@ class WhatsAppSessionManager {
     if (now < cooldownUntil) {
       const secs = Math.max(1, Math.ceil((cooldownUntil - now) / 1000));
       if (options?.silentRateLimit) {
-        const cached = await query<any>(
-          `SELECT COUNT(*) AS cnt FROM whatsapp_groups WHERE tenant_id = ?`,
-          [rt.tenantId]
-        ).catch(() => [{ cnt: 0 }]);
-        return Number(cached[0]?.cnt || 0);
+        return await groupsRepository.countTenantGroups(rt.tenantId).catch(() => 0);
       }
       throw new Error(
         `WhatsApp em resfriamento anti-rate-limit (rate-overlimit). Aguarde ${secs}s antes de sincronizar novamente.`
@@ -1096,11 +1083,7 @@ class WhatsAppSessionManager {
       if (this.isRateOverlimitError(err)) {
         this.groupSyncCooldownUntil.set(instanceId, Date.now() + 60_000);
         if (options?.silentRateLimit) {
-          const cached = await query<any>(
-            `SELECT COUNT(*) AS cnt FROM whatsapp_groups WHERE tenant_id = ?`,
-            [rt.tenantId]
-          ).catch(() => [{ cnt: 0 }]);
-          return Number(cached[0]?.cnt || 0);
+          return await groupsRepository.countTenantGroups(rt.tenantId).catch(() => 0);
         }
         throw new Error(
           'WhatsApp retornou limite temporário (rate-overlimit). Aguarde ~60 segundos e tente novamente.'
@@ -1117,10 +1100,7 @@ class WhatsAppSessionManager {
 
     // 1. Mapeia e cria/atualiza automaticamente Comunidades reais do WhatsApp
     const parentCommunityMap = new Map<string, string>(); // wa_parent_jid -> communities.id
-    const existingCommRows = await query<any>(
-      `SELECT id, wa_parent_jid, name FROM communities WHERE tenant_id = ?`,
-      [rt.tenantId]
-    );
+    const existingCommRows = await groupsRepository.listCommunitiesByParent(rt.tenantId);
     for (const c of existingCommRows) {
       if (c.wa_parent_jid) {
         parentCommunityMap.set(c.wa_parent_jid, c.id);
@@ -1141,25 +1121,26 @@ class WhatsAppSessionManager {
       let commId = parentCommunityMap.get(waParentJid);
       if (!commId) {
         commId = uuidv4();
-        await exec(
-          `INSERT INTO communities (id, tenant_id, wa_parent_jid, name, description)
-           VALUES (?, ?, ?, ?, ?)`,
-          [commId, rt.tenantId, waParentJid, resolvedName, info.desc || null]
-        );
+        await groupsRepository.insertSyncedCommunity({
+          id: commId,
+          tenantId: rt.tenantId,
+          waParentJid,
+          name: resolvedName,
+          description: info.desc || null,
+        });
         parentCommunityMap.set(waParentJid, commId);
       } else if (info.subject) {
-        await exec(
-          `UPDATE communities SET name = ?, description = COALESCE(?, description) WHERE id = ? AND tenant_id = ?`,
-          [resolvedName, info.desc || null, commId, rt.tenantId]
-        );
+        await groupsRepository.updateSyncedCommunity({
+          id: commId,
+          tenantId: rt.tenantId,
+          name: resolvedName,
+          description: info.desc || null,
+        });
       }
     }
 
     // 2. Carrega participacoes previas de outros chips para consolidar multi-chip sem perder historico
-    const existingGroupRows = await query<any>(
-      `SELECT group_jid, community_id, participating_instances_json FROM whatsapp_groups WHERE tenant_id = ?`,
-      [rt.tenantId]
-    );
+    const existingGroupRows = await groupsRepository.listExistingGroupsForSync(rt.tenantId);
     const existingByJid = new Map<string, { communityId: string | null; chips: any[] }>();
     for (const row of existingGroupRows) {
       let chips: any[] = [];
@@ -1198,7 +1179,7 @@ class WhatsAppSessionManager {
             const lidDigits = cleanJidDigits(p.id);
             if (lidDigits) {
               rt.userLid = `${lidDigits}@lid`;
-              exec(`UPDATE whatsapp_instances SET lid = ? WHERE id = ?`, [rt.userLid, rt.id]).catch(() => {});
+              instancesRepository.updateLid(rt.id, rt.userLid).catch(() => {});
             }
           }
           if (myPhone && p.id?.includes('@lid')) {
@@ -1248,47 +1229,24 @@ class WhatsAppSessionManager {
           : 'MEMBER';
 
       const defaultCfgJson = JSON.stringify(createDefaultGroupConfig());
-      await exec(
-        `INSERT INTO whatsapp_groups (
-          id, tenant_id, group_jid, community_id, wa_parent_jid, is_community, is_community_announce,
-          name, description, participants_count, admins_count, assigned_instance_id, bot_is_admin,
-          bot_role, is_locked, participating_instances_json, synced_at, config_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)
-        ON DUPLICATE KEY UPDATE
-          name = VALUES(name),
-          description = VALUES(description),
-          community_id = COALESCE(VALUES(community_id), community_id),
-          wa_parent_jid = COALESCE(VALUES(wa_parent_jid), wa_parent_jid),
-          is_community = VALUES(is_community),
-          is_community_announce = VALUES(is_community_announce),
-          participants_count = VALUES(participants_count),
-          admins_count = VALUES(admins_count),
-          bot_is_admin = VALUES(bot_is_admin),
-          bot_role = VALUES(bot_role),
-          is_locked = VALUES(is_locked),
-          participating_instances_json = VALUES(participating_instances_json),
-          synced_at = NOW(),
-          assigned_instance_id = COALESCE(assigned_instance_id, VALUES(assigned_instance_id))`,
-        [
-          uuidv4(),
-          rt.tenantId,
-          g.id,
-          effectiveCommunityId,
-          waParentJid,
-          Boolean(g.isCommunity),
-          Boolean(g.isCommunityAnnounce),
-          String(g.subject || 'Grupo Sem Nome').slice(0, 250),
-          g.desc || '',
-          Array.isArray(g.participants) ? g.participants.length : 0,
-          adminsCount,
-          rt.id,
-          anyChipAdmin,
-          effectiveRole,
-          Boolean(g.announce),
-          JSON.stringify(nextChips),
-          defaultCfgJson,
-        ]
-      );
+      await groupsRepository.upsertSyncedGroup({
+        tenantId: rt.tenantId,
+        groupJid: g.id,
+        communityId: effectiveCommunityId,
+        waParentJid,
+        isCommunity: Boolean(g.isCommunity),
+        isCommunityAnnounce: Boolean(g.isCommunityAnnounce),
+        name: String(g.subject || 'Grupo Sem Nome').slice(0, 250),
+        description: g.desc || '',
+        participantsCount: Array.isArray(g.participants) ? g.participants.length : 0,
+        adminsCount,
+        assignedInstanceId: rt.id,
+        botIsAdmin: anyChipAdmin,
+        botRole: effectiveRole,
+        isLocked: Boolean(g.announce),
+        participatingInstancesJson: JSON.stringify(nextChips),
+        defaultConfigJson: defaultCfgJson,
+      });
     }
 
     realtimeHub.emit(rt.tenantId, 'groups_synced', {
@@ -1584,54 +1542,24 @@ class WhatsAppSessionManager {
     if (!cleanText) return;
     const msgId = params.messageId ? String(params.messageId).slice(0, 110) : null;
     const createdAt = params.createdAt || new Date();
-    const sql = msgId
-      ? `INSERT IGNORE INTO group_recent_messages (
-           id, tenant_id, group_jid, message_id, sender_jid, sender_name, message_type, message_text, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      : `INSERT INTO group_recent_messages (
-           id, tenant_id, group_jid, message_id, sender_jid, sender_name, message_type, message_text, created_at
-         ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?)`;
-    const sqlParams = msgId
-      ? [
-          uuidv4(),
-          params.tenantId,
-          params.groupJid,
-          msgId,
-          params.senderJid || null,
-          String(params.senderName || 'Membro').slice(0, 175),
-          params.messageType || 'text',
-          cleanText.slice(0, 1000),
-          createdAt,
-        ]
-      : [
-          uuidv4(),
-          params.tenantId,
-          params.groupJid,
-          params.senderJid || null,
-          String(params.senderName || 'Membro').slice(0, 175),
-          params.messageType || 'text',
-          cleanText.slice(0, 1000),
-          createdAt,
-        ];
-
-    await exec(sql, sqlParams).catch((err) => {
-      console.warn('[WhatsAppSessionManager] Erro ao gravar histórico recente:', err?.message || err);
-    });
+    await groupsRepository
+      .insertRecentMessage({
+        tenantId: params.tenantId,
+        groupJid: params.groupJid,
+        messageId: msgId,
+        senderJid: params.senderJid || null,
+        senderName: String(params.senderName || 'Membro').slice(0, 175),
+        messageType: params.messageType || 'text',
+        messageText: cleanText.slice(0, 1000),
+        createdAt,
+      })
+      .catch((err) => {
+        console.warn('[WhatsAppSessionManager] Erro ao gravar histórico recente:', err?.message || err);
+      });
   }
 
   private async trimGroupRecentMessages(tenantId: string, groupJid: string): Promise<void> {
-    await exec(
-      `DELETE FROM group_recent_messages
-       WHERE tenant_id = ? AND group_jid = ?
-         AND id NOT IN (
-           SELECT id FROM (
-             SELECT id FROM group_recent_messages
-             WHERE tenant_id = ? AND group_jid = ?
-             ORDER BY created_at DESC LIMIT 50
-           ) AS keep_rows
-         )`,
-      [tenantId, groupJid, tenantId, groupJid]
-    ).catch(() => {});
+    await groupsRepository.trimRecentMessages(tenantId, groupJid, 50).catch(() => {});
   }
 
   public async handleHistorySync(rt: InstanceRuntime, hist: any): Promise<void> {
@@ -1756,13 +1684,7 @@ class WhatsAppSessionManager {
     let rawSlice = (this.groupRawMessagesBuffer.get(mapKey) || []).slice(-count);
 
     if (rawSlice.length === 0) {
-      let rows = await query<any>(
-        `SELECT message_id, sender_jid, sender_name, message_text, created_at
-         FROM group_recent_messages
-         WHERE tenant_id = ? AND group_jid = ?
-         ORDER BY created_at DESC LIMIT ?`,
-        [params.tenantId, params.groupJid, count]
-      ).catch(() => []);
+      let rows = await groupsRepository.listRecentMessages(params.tenantId, params.groupJid, count).catch(() => []);
 
       if (rows.length === 0 && typeof conn.sock?.fetchMessageHistory === 'function') {
         const anchor = this.groupHistoryAnchors.get(mapKey);
@@ -1770,13 +1692,7 @@ class WhatsAppSessionManager {
           try {
             await conn.sock.fetchMessageHistory(count, anchor.key, anchor.timestampMs);
             await new Promise((r) => setTimeout(r, 1200));
-            rows = await query<any>(
-              `SELECT message_id, sender_jid, sender_name, message_text, created_at
-               FROM group_recent_messages
-               WHERE tenant_id = ? AND group_jid = ?
-               ORDER BY created_at DESC LIMIT ?`,
-              [params.tenantId, params.groupJid, count]
-            ).catch(() => []);
+            rows = await groupsRepository.listRecentMessages(params.tenantId, params.groupJid, count).catch(() => []);
           } catch {}
         }
       }
@@ -1961,10 +1877,9 @@ class WhatsAppSessionManager {
           (myPhone && (cleanJidDigits(p.id) === myPhone || cleanJidDigits(p.phoneNumber) === myPhone)) ||
           (myLid && cleanJidDigits(p.id) === myLid);
         if (isMe && (p.admin === 'admin' || p.admin === 'superadmin')) {
-          await exec(
-            `UPDATE whatsapp_groups SET bot_is_admin = TRUE, bot_role = ? WHERE tenant_id = ? AND group_jid = ?`,
-            [p.admin === 'superadmin' ? 'OWNER' : 'ADMIN', rt.tenantId, groupJid]
-          ).catch(() => {});
+          await groupsRepository
+            .markBotAdminInGroup(rt.tenantId, groupJid, p.admin === 'superadmin' ? 'OWNER' : 'ADMIN')
+            .catch(() => {});
           return true;
         }
       }
@@ -2044,6 +1959,16 @@ class WhatsAppSessionManager {
         actionTaken: 'join_request_rejected_bl',
         details: { reason: bl.reason, resolvedPhone: bl.resolvedPhone },
       });
+      await x9Service
+        .onGroupEvent({
+          instanceId: rt.id,
+          sock: rt.sock,
+          group,
+          eventType: 'join_rejected',
+          detail: `Solicitação de entrada rejeitada automaticamente (${bl.entryType}): @${cleanJidDigits(participantPn || participantJid)}`,
+          mentions: [participantJid],
+        })
+        .catch(() => {});
       return 'rejected';
     }
 
@@ -2114,6 +2039,17 @@ class WhatsAppSessionManager {
       actionTaken: 'join_request_auto_approved',
     });
 
+    await x9Service
+      .onGroupEvent({
+        instanceId: rt.id,
+        sock: rt.sock,
+        group,
+        eventType: 'join_approved',
+        detail: `Entrada de @${cleanJidDigits(participantPn || participantJid)} aprovada automaticamente no grupo *${group.name}*.`,
+        mentions: [participantJid],
+      })
+      .catch(() => {});
+
     if (group.config.autoSendHistoryOnJoin !== false) {
       const targetForHistory = participantPn || participantJid;
       setTimeout(() => {
@@ -2140,12 +2076,7 @@ class WhatsAppSessionManager {
     const op = await tenantService.isOperational(rt.tenantId);
     if (!op.allowed) return;
 
-    const groupRows = await query<any>(
-      `SELECT group_jid, assigned_instance_id, config_json
-       FROM whatsapp_groups
-       WHERE tenant_id = ? AND bot_is_admin = TRUE`,
-      [rt.tenantId]
-    ).catch(() => []);
+    const groupRows = await groupsRepository.listBotAdminGroups(rt.tenantId).catch(() => []);
 
     for (const row of groupRows) {
       if (
@@ -2446,40 +2377,28 @@ class WhatsAppSessionManager {
 
         // Checa se ja e veterano aprovado na mesma Comunidade
         if (group.config.exemptVeteransFromCommunity && group.communityId) {
-          const veteranRows = await query<any>(
-            `SELECT id, member_name FROM community_members
-             WHERE tenant_id = ? AND community_id = ? AND presentation_status IN ('APPROVED', 'EXEMPT')
-               AND (member_jid = ? OR (? IS NOT NULL AND member_phone = ?))
-             LIMIT 1`,
-            [rt.tenantId, group.communityId, participantJid, resolved.phoneNumber, resolved.phoneNumber]
-          );
+          const veteran = await groupsRepository.findCommunityVeteranApproved({
+            tenantId: rt.tenantId,
+            communityId: group.communityId,
+            memberJid: participantJid,
+            phoneNumber: resolved.phoneNumber,
+          });
 
-          if (veteranRows.length > 0) {
-            await exec(
-              `INSERT INTO community_members (
-                id, tenant_id, community_id, group_jid, member_jid, member_phone, member_name,
-                presentation_status, joined_at, approved_at, approved_by
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, 'EXEMPT', NOW(), NOW(), 'Veterano da Comunidade')
-              ON DUPLICATE KEY UPDATE
-                presentation_status = 'EXEMPT',
-                approved_at = NOW(),
-                approved_by = 'Veterano da Comunidade'`,
-              [
-                uuidv4(),
-                rt.tenantId,
-                group.communityId,
-                groupJid,
-                participantJid,
-                resolved.phoneNumber,
-                veteranRows[0].member_name || resolved.pushName,
-              ]
-            );
+          if (veteran) {
+            await groupsRepository.upsertVeteranExemptMember({
+              tenantId: rt.tenantId,
+              communityId: group.communityId,
+              groupJid,
+              memberJid: participantJid,
+              memberPhone: resolved.phoneNumber,
+              memberName: veteran.member_name || resolved.pushName,
+            });
 
             if (group.config.welcomeBannerEnabled !== false) {
               const vetText = renderGroupTemplate(group.config.templates.welcomeVeteran, {
                 mentionTag,
                 senderJid: participantJid,
-                name: veteranRows[0].member_name || resolved.pushName || 'Membro',
+                name: veteran.member_name || resolved.pushName || 'Membro',
                 groupJid,
                 groupName: group.name,
                 communityName: group.communityName || group.name,
@@ -2502,7 +2421,7 @@ class WhatsAppSessionManager {
               groupJid,
               groupName: group.name,
               targetJid: participantJid,
-              targetName: veteranRows[0].member_name || resolved.phoneNumber,
+              targetName: veteran.member_name || resolved.phoneNumber,
               title: `Veterano da comunidade "${group.communityName}" dispensado de apresentação`,
               actionTaken: 'veteran_exempted',
             });
@@ -2512,29 +2431,15 @@ class WhatsAppSessionManager {
 
         if (group.config.presentationEnabled) {
           const mins = Math.max(5, group.config.presentationMinutes || 120);
-          await exec(
-            `INSERT INTO community_members (
-              id, tenant_id, community_id, group_jid, member_jid, member_phone, member_name,
-              presentation_status, joined_at, deadline_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', NOW(), DATE_ADD(NOW(), INTERVAL ? MINUTE))
-            ON DUPLICATE KEY UPDATE
-              presentation_status = 'PENDING',
-              joined_at = NOW(),
-              deadline_at = DATE_ADD(NOW(), INTERVAL ? MINUTE),
-              pv_warning_sent_at = NULL,
-              midway_reminder_sent_at = NULL`,
-            [
-              uuidv4(),
-              rt.tenantId,
-              group.communityId,
-              groupJid,
-              participantJid,
-              resolved.phoneNumber,
-              resolved.pushName || cleanJidDigits(participantJid),
-              mins,
-              mins,
-            ]
-          );
+          await groupsRepository.upsertPendingPresentationMember({
+            tenantId: rt.tenantId,
+            communityId: group.communityId,
+            groupJid,
+            memberJid: participantJid,
+            memberPhone: resolved.phoneNumber,
+            memberName: resolved.pushName || cleanJidDigits(participantJid),
+            deadlineMinutes: mins,
+          });
 
           if (group.config.welcomeBannerEnabled !== false) {
             const welcomeText = renderGroupTemplate(group.config.templates.welcomeNew, {
@@ -2664,8 +2569,105 @@ class WhatsAppSessionManager {
           });
           continue;
         }
+        if (
+          remoteJid.endsWith('@g.us') &&
+          msg.messageStubType === (WAMessageStubType?.GROUP_CHANGE_INVITE_LINK ?? 22)
+        ) {
+          const grp = await getGroupRecord(rt.tenantId, remoteJid).catch(() => null);
+          if (grp && grp.config.botEnabled) {
+            await x9Service
+              .onGroupEvent({
+                instanceId: rt.id,
+                sock: rt.sock,
+                group: grp,
+                eventType: 'link_changed',
+                detail: `Link de convite de *${grp.name}* foi alterado no WhatsApp.${msg.participant ? ` Autor: @${cleanJidDigits(msg.participant)}` : ''}`,
+                mentions: msg.participant ? [msg.participant] : [],
+              })
+              .catch(() => {});
+          }
+          continue;
+        }
         if (!msg?.message) continue;
-        if (!remoteJid.endsWith('@g.us')) continue;
+        if (remoteJid === 'status@broadcast' || remoteJid.endsWith('@newsletter')) continue;
+
+        if (!remoteJid.endsWith('@g.us')) {
+          if (isRealtimeNotify && !msg.key?.fromMe && remoteJid) {
+            const dmParsed = extractBaileysMessageContent(msg.message);
+            const dmText = (dmParsed.text || '').trim();
+            const dmSenderName = msg.pushName || cleanJidDigits(remoteJid);
+
+            inboxRepository
+              .insertInboxMessage({
+                tenantId: rt.tenantId,
+                instanceId: rt.id,
+                chatJid: remoteJid,
+                senderJid: remoteJid,
+                senderName: dmSenderName,
+                direction: 'IN',
+                isDm: true,
+                messageText: dmText || '[mídia no privado]',
+                waMessageId: msg.key?.id || null,
+              })
+              .catch(() => {});
+
+            const opDm = await tenantService.isOperational(rt.tenantId).catch(() => ({ allowed: false }));
+            if (opDm.allowed) {
+              const tData = await tenantService.getById(rt.tenantId).catch(() => null);
+              const gs = tData?.tenant?.globalSettings;
+              const antiPvMode = gs?.antiPvMode || 'off';
+              const senderDigits = cleanJidDigits(remoteJid);
+              const ownerPool = [
+                ...(Array.isArray(gs?.ownerJids) ? gs!.ownerJids : []),
+                ...(tData?.tenant?.alertWhatsappPhone ? [tData.tenant.alertWhatsappPhone] : []),
+              ]
+                .map((x) => cleanJidDigits(String(x || '')))
+                .filter(Boolean);
+              const isExemptOwner = Boolean(senderDigits && ownerPool.includes(senderDigits));
+
+              if (antiPvMode !== 'off' && !isExemptOwner) {
+                if (antiPvMode === 'warn_and_block') {
+                  await sendQueue
+                    .sendHumanizedText(
+                      rt.id,
+                      rt.sock,
+                      remoteJid,
+                      '🚫 Atendimento privado (PV) desativado neste número. Converse pelos grupos oficiais. Seu contato será bloqueado automaticamente.',
+                      { quoted: msg, simulateTyping: false }
+                    )
+                    .catch(() => {});
+                  await rt.sock.updateBlockStatus?.(remoteJid, 'block').catch(() => {});
+                } else if (antiPvMode === 'block') {
+                  await rt.sock.updateBlockStatus?.(remoteJid, 'block').catch(() => {});
+                } else if (antiPvMode === 'friendly_reply') {
+                  const friendlyMsg =
+                    gs?.antiPvFriendlyMessage ||
+                    'Olá! Este bot atende exclusivamente nos grupos oficiais. Caso precise de ajuda, chame um administrador no grupo!';
+                  await sendQueue
+                    .sendHumanizedText(rt.id, rt.sock, remoteJid, friendlyMsg, {
+                      quoted: msg,
+                      simulateTyping: true,
+                    })
+                    .catch(() => {});
+                }
+                await logService
+                  .record({
+                    tenantId: rt.tenantId,
+                    instanceId: rt.id,
+                    category: 'security',
+                    severity: 'info',
+                    actorJid: remoteJid,
+                    actorName: dmSenderName,
+                    title: `Anti-PV (${antiPvMode}) acionado para ${dmSenderName}`,
+                    actionTaken: `antipv_${antiPvMode}`,
+                    details: { textPreview: dmText.slice(0, 120) },
+                  })
+                  .catch(() => {});
+              }
+            }
+          }
+          continue;
+        }
 
         // Blindagem: ignora pacotes do Historico Nativo em Grupos para nao moderar nem acionar IA retroativamente
         if (
@@ -2760,15 +2762,14 @@ class WhatsAppSessionManager {
         const isAdmin = await isSenderGroupAdmin(rt.tenantId, rt.sock, remoteJid, senderJid);
 
         // 0. Ranking de Engajamento & Atividade no Grupo
-        exec(
-          `INSERT INTO member_engagement (id, tenant_id, group_jid, member_jid, member_name, message_count, last_message_at, first_seen_at)
-           VALUES (?, ?, ?, ?, ?, 1, NOW(), NOW())
-           ON DUPLICATE KEY UPDATE
-             message_count = message_count + 1,
-             last_message_at = NOW(),
-             member_name = COALESCE(NULLIF(VALUES(member_name), ''), member_name)`,
-          [uuidv4(), rt.tenantId, remoteJid, senderJid, senderName]
-        ).catch(() => {});
+        groupsRepository
+          .incrementMemberEngagement({
+            tenantId: rt.tenantId,
+            groupJid: remoteJid,
+            memberJid: senderJid,
+            memberName: senderName,
+          })
+          .catch(() => {});
 
         // 1. Moderacao & Seguranca
         const modResult = await moderationEngine.handleGroupMessage({
@@ -2812,6 +2813,20 @@ class WhatsAppSessionManager {
             senderName,
             newText: editedText,
           });
+        } else if (normalizedMsg.message?.pinInChatMessage) {
+          const isPin = Number(normalizedMsg.message.pinInChatMessage.type ?? 1) === 1;
+          await x9Service
+            .onGroupEvent({
+              instanceId: rt.id,
+              sock: rt.sock,
+              group,
+              eventType: 'pinned',
+              detail: isPin
+                ? `Uma mensagem foi *fixada* em *${group.name}* por @${cleanJidDigits(senderJid)}.`
+                : `Uma mensagem fixada foi *desafixada* em *${group.name}* por @${cleanJidDigits(senderJid)}.`,
+              mentions: [senderJid],
+            })
+            .catch(() => {});
         } else if (rawMsgId) {
           x9Service.cacheMessage(rawMsgId, {
             groupJid: remoteJid,
@@ -2879,6 +2894,48 @@ class WhatsAppSessionManager {
           }
         }
 
+        // Captura respostas diretas a mensagens do bot em grupos para a Inbox do Painel
+        const botPhoneDigits = cleanJidDigits(rt.userPhone || rt.sock?.user?.id || '');
+        const botLidDigits = cleanJidDigits(rt.userLid || '');
+        const quotedParticipantDigits = cleanJidDigits(contextInfo?.participant || '');
+        if (
+          contextInfo?.quotedMessage &&
+          quotedParticipantDigits &&
+          (quotedParticipantDigits === botPhoneDigits || (botLidDigits && quotedParticipantDigits === botLidDigits))
+        ) {
+          const qParsed = extractBaileysMessageContent(contextInfo.quotedMessage);
+          inboxRepository
+            .insertInboxMessage({
+              tenantId: rt.tenantId,
+              instanceId: rt.id,
+              chatJid: remoteJid,
+              senderJid,
+              senderName,
+              groupJid: remoteJid,
+              groupName: group.name,
+              direction: 'IN',
+              isDm: false,
+              messageText: text || '[mídia]',
+              quotedBotText: qParsed.text?.slice(0, 500) || '[mensagem do bot]',
+              waMessageId: msg.key?.id || null,
+            })
+            .catch(() => {});
+        }
+
+        // 1b. Interceptacao instantanea do Desafio Emoji Gold (0 tokens)
+        const hitEmojiGold = await emojiGoldService
+          .tryHandleIncomingMessage({
+            tenantId: rt.tenantId,
+            instanceId: rt.id,
+            sock: rt.sock,
+            group,
+            senderJid,
+            senderName,
+            text,
+          })
+          .catch(() => false);
+        if (hitEmojiGold) continue;
+
         // 2. Comandos (!fechar,!abrir,!ban, etc.)
         const handledCmd = await commandRouter.tryHandle({
           tenantId: rt.tenantId,
@@ -2895,6 +2952,18 @@ class WhatsAppSessionManager {
         });
         if (handledCmd) continue;
 
+        // Auto-Figurinha (imagens/videos) e Auto-Download de links detectados no chat
+        const handledPassiveMedia = await automationExtrasService
+          .handlePassiveMediaAutomation({
+            instanceId: rt.id,
+            sock: rt.sock,
+            group,
+            msg: normalizedMsg,
+            text,
+          })
+          .catch(() => false);
+        if (handledPassiveMedia && !text.trim()) continue;
+
         if (!text.trim()) continue;
 
         // Saudação & Auto-Resposta
@@ -2905,6 +2974,7 @@ class WhatsAppSessionManager {
           senderJid,
           senderName,
           text,
+          msg: normalizedMsg,
         });
         if (!greeted) {
           await automationExtrasService.handleAutoResponse({
@@ -2951,24 +3021,16 @@ class WhatsAppSessionManager {
           .catch(() => {});
 
         // 4. Checa se usuario tem apresentacao pendente, rejeitada ou em espera humana
-        const pendingRows = await query<any>(
-          `SELECT id, presentation_status FROM community_members
-           WHERE tenant_id = ? AND group_jid = ? AND member_jid = ?
-             AND presentation_status IN ('PENDING', 'REJECTED', 'ON_HOLD')
-           LIMIT 1`,
-          [rt.tenantId, remoteJid, senderJid]
-        );
-        const presRow = pendingRows[0];
+        const presRow = await groupsRepository.findPendingOrHoldPresentation(rt.tenantId, remoteJid, senderJid);
         const isPending = Boolean(presRow);
 
         if (presRow && group.config.presentationEnabled) {
           const cleanPresText = text.trim();
           const shouldTrackAttempt = cleanPresText.length >= 12 && !cleanPresText.startsWith('!');
           if (shouldTrackAttempt) {
-            await exec(
-              `UPDATE community_members SET last_presentation_text = ? WHERE id = ?`,
-              [cleanPresText.slice(0, 1000), presRow.id]
-            ).catch(() => {});
+            await groupsRepository
+              .updateLastPresentationText(presRow.id, cleanPresText.slice(0, 1000))
+              .catch(() => {});
           }
 
           if (presRow.presentation_status === 'PENDING' || presRow.presentation_status === 'REJECTED') {
@@ -2981,20 +3043,14 @@ class WhatsAppSessionManager {
               presentationEvalMode: group.config.presentationEvalMode,
             });
             if (evalRes.isPresentation) {
-              await exec(
-                `UPDATE community_members
-                 SET presentation_status = 'APPROVED', approved_at = NOW(), approved_by = 'IA Automática',
-                     member_name = COALESCE(?, member_name), presentation_text = ?,
-                     last_presentation_text = ?, review_note = ?
-                 WHERE id = ?`,
-                [
-                  evalRes.extractedName || senderName,
-                  text.slice(0, 1000),
-                  cleanPresText.slice(0, 1000) || null,
-                  evalRes.reason || null,
-                  presRow.id,
-                ]
-              );
+              await groupsRepository.approvePresentationBySystem({
+                memberId: presRow.id,
+                approvedBy: 'IA Automática',
+                memberName: evalRes.extractedName || senderName,
+                presentationText: text.slice(0, 1000),
+                lastPresentationText: cleanPresText.slice(0, 1000) || null,
+                reviewNote: evalRes.reason || null,
+              });
               if (group.config.reactOnApproved && group.config.approvedEmoji?.trim()) {
                 await rt.sock.sendMessage(remoteJid, {
                   react: { text: group.config.approvedEmoji.trim(), key: msg.key },
@@ -3046,12 +3102,11 @@ class WhatsAppSessionManager {
               });
               continue;
             } else if (evalRes.needsHumanReview && shouldTrackAttempt) {
-              await exec(
-                `UPDATE community_members
-                 SET presentation_status = 'ON_HOLD', last_presentation_text = ?, review_note = ?, reviewed_at = NOW()
-                 WHERE id = ?`,
-                [cleanPresText.slice(0, 1000), evalRes.reason || 'Aguardando revisão dos administradores', presRow.id]
-              );
+              await groupsRepository.holdPresentationReview({
+                memberId: presRow.id,
+                lastPresentationText: cleanPresText.slice(0, 1000),
+                reviewNote: evalRes.reason || 'Aguardando revisão dos administradores',
+              });
               await notifyCommunityStaff({
                 tenantId: rt.tenantId,
                 instanceId: rt.id,
@@ -3096,7 +3151,7 @@ class WhatsAppSessionManager {
             if (meParticipant?.id?.includes('@lid')) {
               effectiveBotLid = `${cleanJidDigits(meParticipant.id)}@lid`;
               rt.userLid = effectiveBotLid;
-              exec(`UPDATE whatsapp_instances SET lid = ? WHERE id = ?`, [effectiveBotLid, rt.id]).catch(() => {});
+              instancesRepository.updateLid(rt.id, effectiveBotLid).catch(() => {});
               jidResolver
                 .recordMapping({
                   tenantId: rt.tenantId,
@@ -3164,11 +3219,12 @@ class WhatsAppSessionManager {
           isPendingPresentation: isPending,
         });
 
-        if (aiResult.approvedPresentation && isPending) {
-          await exec(
-            `UPDATE community_members SET presentation_status = 'APPROVED', approved_at = NOW(), approved_by = ?, presentation_text = ? WHERE id = ?`,
-            [tenantData?.tenant.aiName || 'Gege', text.slice(0, 1000), pendingRows[0].id]
-          );
+        if (aiResult.approvedPresentation && isPending && presRow) {
+          await groupsRepository.approvePresentationBySystem({
+            memberId: presRow.id,
+            approvedBy: tenantData?.tenant.aiName || 'Gege',
+            presentationText: text.slice(0, 1000),
+          });
         }
 
         if (aiResult.shouldMentionAdmins) {

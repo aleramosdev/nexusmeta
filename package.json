@@ -6,8 +6,8 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch BE/index.ts",
-    "build": "tsc && node -e \"const fs=require('fs'); fs.mkdirSync('dist/BD', {recursive:true}); fs.copyFileSync('BD/schema.sql', 'dist/BD/schema.sql'); fs.copyFileSync('BD/universalSchema.sql', 'dist/BD/universalSchema.sql');\" && npm --prefix FE run build",
-    "build:backend": "tsc && node -e \"const fs=require('fs'); fs.mkdirSync('dist/BD', {recursive:true}); fs.copyFileSync('BD/schema.sql', 'dist/BD/schema.sql'); fs.copyFileSync('BD/universalSchema.sql', 'dist/BD/universalSchema.sql');\"",
+    "build": "tsc && node -e \"const fs=require('fs'); fs.mkdirSync('dist/BD', {recursive:true}); for (const f of ['schema.sql','universalSchema.sql','schema.sqlite.sql','universalSchema.sqlite.sql']) fs.copyFileSync('BD/' + f, 'dist/BD/' + f);\" && npm --prefix FE run build",
+    "build:backend": "tsc && node -e \"const fs=require('fs'); fs.mkdirSync('dist/BD', {recursive:true}); for (const f of ['schema.sql','universalSchema.sql','schema.sqlite.sql','universalSchema.sqlite.sql']) fs.copyFileSync('BD/' + f, 'dist/BD/' + f);\"",
     "build:frontend": "npm --prefix FE run build",
     "typecheck": "npx tsc --noEmit -p tsconfig.json && npx tsc --noEmit -p tsconfig.tests.json && npm --prefix FE exec tsc -- --noEmit",
     "start": "node dist/BE/index.js",

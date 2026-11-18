@@ -1,4 +1,4 @@
-import { exec, query } from '../../../BD/connection.js';
+import { automationRepository } from '../../repositories/automationRepository.js';
 import type { UpcomingGroupEvent } from '../../types/index.js';
 import { logService } from '../audit/logService.js';
 import { realtimeHub } from '../audit/realtimeHub.js';
@@ -13,6 +13,7 @@ import {
 } from './groupHelper.js';
 import { jidResolver } from './jidResolver.js';
 import { moderationEngine } from './moderationEngine.js';
+import { emojiGoldService } from './emojiGoldService.js';
 import { postSchedulerService } from '../posts/postSchedulerService.js';
 import { sendQueue } from './sendQueue.js';
 
@@ -60,6 +61,7 @@ class GroupScheduler {
       await this.processPresentations();
       await this.processScheduledMessages();
       await this.processScheduledInviteRotations();
+      await emojiGoldService.tickGroups(this.resolveSocket).catch(() => {});
       await postSchedulerService.tick().catch(() => {});
       if (this.reconcileJoinRequestsFn) {
         await this.reconcileJoinRequestsFn().catch(() => {});
@@ -105,12 +107,7 @@ class GroupScheduler {
 
   private async processNightMode(): Promise<void> {
     if (!this.resolveSocket) return;
-    const rows = await query<any>(
-      `SELECT g.*, c.name AS community_name
-       FROM whatsapp_groups g
-       LEFT JOIN communities c ON g.community_id = c.id
-       WHERE g.bot_is_admin = TRUE`
-    );
+    const rows = await automationRepository.listGroupsWithBotAdmin();
 
     const tenantStatusCache = new Map<string, boolean>();
 
@@ -160,10 +157,7 @@ class GroupScheduler {
           });
         }
 
-        await exec(
-          `UPDATE whatsapp_groups SET last_night_state = ?, last_night_action_at = NOW() WHERE id = ?`,
-          [desiredState, row.id]
-        );
+        await automationRepository.updateGroupNightState(row.id, desiredState);
 
         await logService.record({
           tenantId: row.tenant_id,
@@ -207,11 +201,7 @@ class GroupScheduler {
 
   private async processPresentations(): Promise<void> {
     if (!this.resolveSocket) return;
-    const pendingRows = await query<any>(
-      `SELECT * FROM community_members
-       WHERE presentation_status = 'PENDING' AND deadline_at IS NOT NULL
-       ORDER BY deadline_at ASC LIMIT 120`
-    );
+    const pendingRows = await automationRepository.listPendingPresentationsWithDeadline(120);
     if (!pendingRows.length) return;
 
     const nowMs = Date.now();
@@ -239,7 +229,7 @@ class GroupScheduler {
         const action = group.config.presentationActionOnExpire || 'kick';
         if (action === 'kick') {
           const kicked = await moderationEngine.kickMemberSafely(conn.sock, group.groupJid, member.member_jid);
-          await exec(`UPDATE community_members SET presentation_status = 'EXPIRED_REMOVED' WHERE id = ?`, [member.id]);
+          await automationRepository.updateMemberPresentationStatus(member.id, 'EXPIRED_REMOVED');
           if (kicked) {
             const mentionTag = formatMentionTag(member.member_jid, member.member_name || 'Membro');
             const removedMsg = renderGroupTemplate(group.config.templates.presentationRemoved, {
@@ -277,13 +267,7 @@ class GroupScheduler {
             details: { deadlineAt: member.deadline_at, pvWarningSentAt: member.pv_warning_sent_at },
           });
         } else if (action === 'on_hold') {
-          await exec(
-            `UPDATE community_members
-             SET presentation_status = 'ON_HOLD',
-                 hold_reason = COALESCE(hold_reason, 'Prazo expirado — aguardando revisão administrativa')
-             WHERE id = ?`,
-            [member.id]
-          );
+          await automationRepository.updateMemberPresentationStatus(member.id, 'ON_HOLD');
           await notifyCommunityStaff({
             tenantId: member.tenant_id,
             instanceId: conn.instanceId,
@@ -293,7 +277,7 @@ class GroupScheduler {
             text: `[ESPERA] *Apresentação colocada em Espera*\nGrupo: *${group.name}*\nMembro: ${member.member_name || member.member_phone || member.member_jid}\nStatus atualizado para ON_HOLD para decisão manual no Controle de Moderação.`,
           });
         } else {
-          await exec(`UPDATE community_members SET presentation_status = 'EXPIRED_WARNED' WHERE id = ?`, [member.id]);
+          await automationRepository.updateMemberPresentationStatus(member.id, 'EXPIRED_WARNED');
           await notifyCommunityStaff({
             tenantId: member.tenant_id,
             instanceId: conn.instanceId,
@@ -341,7 +325,7 @@ class GroupScheduler {
           } catch {}
         }
 
-        await exec(`UPDATE community_members SET pv_warning_sent_at = NOW() WHERE id = ?`, [member.id]);
+        await automationRepository.markMemberPvWarningSent(member.id);
         await logService.record({
           tenantId: member.tenant_id,
           instanceId: conn.instanceId,
@@ -371,7 +355,7 @@ class GroupScheduler {
           totalMinutes,
           remainingMinutes: Math.max(1, remainingMinutes),
         });
-        await exec(`UPDATE community_members SET midway_reminder_sent_at = NOW() WHERE id = ?`, [member.id]);
+        await automationRepository.markMemberMidwayReminderSent(member.id);
         await sendQueue.sendHumanizedText(conn.instanceId, conn.sock, group.groupJid, midwayText, {
           mentions: [member.member_jid],
           simulateTyping: true,
@@ -415,12 +399,7 @@ class GroupScheduler {
 
   private async processScheduledMessages(): Promise<void> {
     if (!this.resolveSocket) return;
-    const rows = await query<any>(
-      `SELECT sm.*, g.name AS group_name, g.assigned_instance_id
-       FROM scheduled_messages sm
-       LEFT JOIN whatsapp_groups g ON g.tenant_id = sm.tenant_id AND g.group_jid = sm.group_jid
-       WHERE sm.is_active = TRUE`
-    ).catch(() => []);
+    const rows = await automationRepository.listActiveScheduledMessagesWithGroup().catch(() => []);
 
     for (const row of rows) {
       const allowed = await tenantService.isOperational(row.tenant_id);
@@ -445,10 +424,7 @@ class GroupScheduler {
       if (!conn) continue;
 
       // Marca imediatamente para evitar disparo duplicado em paralelo
-      await exec(
-        `UPDATE scheduled_messages SET last_sent_date = ?, last_sent_at = NOW() WHERE id = ?`,
-        [clock.dateStr, row.id]
-      );
+      await automationRepository.markScheduledMessageSent(row.id, clock.dateStr);
 
       try {
         const renderedScheduledText = renderGroupTemplate(String(row.message_text || row.title), {
@@ -507,16 +483,7 @@ class GroupScheduler {
 
   private async processScheduledInviteRotations(): Promise<void> {
     if (!this.resolveSocket) return;
-    const dueGroups = await query<any>(
-      `SELECT id, tenant_id, group_jid, name, assigned_instance_id, invite_auto_rotate_hours, config_json
-       FROM whatsapp_groups
-       WHERE bot_is_admin = TRUE
-         AND invite_auto_rotate_hours > 0
-         AND invite_next_rotate_at IS NOT NULL
-         AND invite_next_rotate_at <= NOW()
-       ORDER BY invite_next_rotate_at ASC
-       LIMIT 15`
-    ).catch(() => []);
+    const dueGroups = await automationRepository.listDueInviteRotationGroups(15).catch(() => []);
 
     for (const row of dueGroups) {
       const op = await tenantService.isOperational(row.tenant_id);
@@ -569,27 +536,7 @@ class GroupScheduler {
     const events: UpcomingGroupEvent[] = [];
     const nowMs = Date.now();
 
-    const [groups, pendingMembers, scheduled] = await Promise.all([
-      query<any>(`SELECT group_jid, name, config_json, bot_is_admin FROM whatsapp_groups WHERE tenant_id = ?`, [
-        tenantId,
-      ]).catch(() => []),
-      query<any>(
-        `SELECT cm.id, cm.group_jid, cm.member_name, cm.member_phone, cm.deadline_at, wg.name AS group_name, wg.config_json
-         FROM community_members cm
-         LEFT JOIN whatsapp_groups wg ON wg.tenant_id = cm.tenant_id AND wg.group_jid = cm.group_jid
-         WHERE cm.tenant_id = ? AND cm.presentation_status = 'PENDING' AND cm.deadline_at IS NOT NULL
-         ORDER BY cm.deadline_at ASC LIMIT 20`,
-        [tenantId]
-      ).catch(() => []),
-      query<any>(
-        `SELECT sm.*, wg.name AS group_name
-         FROM scheduled_messages sm
-         LEFT JOIN whatsapp_groups wg ON wg.tenant_id = sm.tenant_id AND wg.group_jid = sm.group_jid
-         WHERE sm.tenant_id = ? AND sm.is_active = TRUE
-         ORDER BY sm.schedule_time ASC LIMIT 30`,
-        [tenantId]
-      ).catch(() => []),
-    ]);
+    const { groups, pendingMembers, scheduled } = await automationRepository.getUpcomingEventsBundle(tenantId);
 
     for (const g of groups) {
       let raw: any = {};

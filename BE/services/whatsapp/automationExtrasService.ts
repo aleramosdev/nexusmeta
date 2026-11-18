@@ -1,9 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
-import { exec, query } from '../../../BD/connection.js';
+import { automationRepository } from '../../repositories/automationRepository.js';
 import { tenantService } from '../tenantService.js';
 import { formatMentionTag, type GroupRecord, renderGroupTemplate } from './groupHelper.js';
+import { mediaDownloadService } from './mediaDownloadService.js';
+import { mediaStickerToolsService } from './mediaStickerToolsService.js';
+import { moderationEngine } from './moderationEngine.js';
 import { sendQueue } from './sendQueue.js';
 
 interface PresetAutoReply {
@@ -67,7 +70,7 @@ class AutomationExtrasService {
   }
 
   /**
-   * Saudação automática ("bom dia", "boa tarde", "boa noite").
+   * Saudação automática ("bom dia", "boa tarde", "boa noite") em texto ou áudio PTT real.
    */
   public async handleGreeting(params: {
     instanceId: string;
@@ -77,6 +80,7 @@ class AutomationExtrasService {
     senderName: string;
     text: string;
     botName?: string;
+    msg?: any;
   }): Promise<boolean> {
     const { instanceId, sock, group, senderJid, text } = params;
     const gr = group.config.greeting;
@@ -113,6 +117,40 @@ class AutomationExtrasService {
       timezone: group.config.nightTimezone || 'America/Sao_Paulo',
     });
 
+    if (gr.sendAudio) {
+      let audioBuf: Buffer | null = null;
+      const voiceStyle = gr.voiceStyle || 'auto';
+      if (voiceStyle === 'tts') {
+        const plainSpeech = reply.replace(/@\d+/g, params.senderName || '').slice(0, 180);
+        const tts = await mediaStickerToolsService.generateVoiceAudio({ text: plainSpeech });
+        audioBuf = tts?.buffer || null;
+      }
+      if (!audioBuf) {
+        audioBuf = mediaStickerToolsService.loadGreetingAudioMp3(kind);
+      }
+      if (!audioBuf && voiceStyle === 'auto') {
+        const plainSpeech = reply.replace(/@\d+/g, params.senderName || '').slice(0, 180);
+        const tts = await mediaStickerToolsService.generateVoiceAudio({ text: plainSpeech });
+        audioBuf = tts?.buffer || null;
+      }
+      if (audioBuf) {
+        await sendQueue.enqueue(instanceId, async () => {
+          try {
+            await sock.sendPresenceUpdate?.('recording', group.groupJid);
+          } catch {}
+          await sock.sendMessage(
+            group.groupJid,
+            { audio: audioBuf!, mimetype: 'audio/mpeg', ptt: true },
+            params.msg ? { quoted: params.msg } : undefined
+          );
+          try {
+            await sock.sendPresenceUpdate?.('paused', group.groupJid);
+          } catch {}
+        });
+        return true;
+      }
+    }
+
     await sendQueue.sendHumanizedText(instanceId, sock, group.groupJid, reply, {
       mentions: [senderJid],
       groupName: group.name,
@@ -121,6 +159,99 @@ class AutomationExtrasService {
       simulateTyping: true,
     });
     return true;
+  }
+
+  /**
+   * Auto-Figurinha e Auto-Download de links detectados no chat (sem gastar tokens de IA).
+   */
+  public async handlePassiveMediaAutomation(params: {
+    instanceId: string;
+    sock: any;
+    group: GroupRecord;
+    msg: any;
+    text: string;
+  }): Promise<boolean> {
+    const { instanceId, sock, group, msg, text } = params;
+    const trimmed = String(text || '').trim();
+    const isCommandMsg = /^[!/\.#]\S+/.test(trimmed);
+
+    // 1. Auto-Figurinha (imagens ou videos/GIFs quando nao e comando)
+    if (group.config.autoSticker?.enabled && !isCommandMsg) {
+      const hasMedia = Boolean(msg?.message?.imageMessage || msg?.message?.videoMessage);
+      if (hasMedia) {
+        const extracted = await mediaStickerToolsService.extractMediaForStickerFromMsg(msg);
+        if (extracted) {
+          const exifMeta = {
+            packName: group.config.autoSticker.packName || group.name,
+            authorName: group.config.autoSticker.authorName || 'NexusWA',
+          };
+          const webp =
+            extracted.kind === 'video'
+              ? await mediaStickerToolsService.videoBufferToAnimatedWebp(extracted.buffer, exifMeta)
+              : await mediaStickerToolsService.imageBufferToWebpSticker(extracted.buffer, exifMeta);
+          if (webp) {
+            await sendQueue.enqueue(instanceId, () =>
+              sock.sendMessage(group.groupJid, { sticker: webp }, { quoted: msg })
+            );
+            if (group.config.autoSticker.deleteOriginal && group.botIsAdmin) {
+              await moderationEngine.deleteMessageSafely(sock, group.groupJid, msg);
+            }
+            return true;
+          }
+        }
+      }
+    }
+
+    // 2. Auto-Baixar links (TikTok, Instagram, YouTube, Spotify, Kwai, X, Threads, Pinterest)
+    if (group.config.autoDownload?.enabled && !isCommandMsg && trimmed) {
+      const detected = mediaDownloadService.extractMediaUrlFromText(
+        trimmed,
+        group.config.autoDownload.platforms
+      );
+      if (detected) {
+        const res = await mediaDownloadService.downloadMedia(detected.url, 'auto');
+        if (res.ok) {
+          if (res.buffer && res.kind === 'audio') {
+            await sendQueue.enqueue(instanceId, async () => {
+              await sock.sendPresenceUpdate?.('recording', group.groupJid).catch(() => {});
+              await sock.sendMessage(
+                group.groupJid,
+                { audio: res.buffer!, mimetype: res.mimetype || 'audio/mpeg', ptt: false },
+                { quoted: msg }
+              );
+            });
+            return true;
+          }
+          if (res.buffer && res.kind === 'video') {
+            await sendQueue.enqueue(instanceId, async () => {
+              await sock.sendPresenceUpdate?.('composing', group.groupJid).catch(() => {});
+              await sock.sendMessage(
+                group.groupJid,
+                {
+                  video: res.buffer!,
+                  mimetype: res.mimetype || 'video/mp4',
+                  caption: `🎬 *${res.title}* (${res.platform.toUpperCase()})`,
+                },
+                { quoted: msg }
+              );
+            });
+            return true;
+          }
+          await sendQueue.sendHumanizedText(
+            instanceId,
+            sock,
+            group.groupJid,
+            `📥 *MÍDIA DETECTADA (${res.platform.toUpperCase()})*\n• Título: *${res.title}*${
+              res.author ? `\n• Autor: *${res.author}*` : ''
+            }\n• Link: ${res.url}`,
+            { quoted: msg, simulateTyping: false }
+          );
+          return true;
+        }
+      }
+    }
+
+    return false;
   }
 
   /**
@@ -164,12 +295,7 @@ class AutomationExtrasService {
     }
 
     // 1. Regras customizadas do banco
-    const customRules = await query<any>(
-      `SELECT id, trigger_words_json, match_mode, reply_type, reply_payload
-       FROM group_auto_responses
-       WHERE tenant_id = ? AND (group_jid = ? OR group_jid = '*') AND is_active = TRUE`,
-      [tenantId, group.groupJid]
-    );
+    const customRules = await automationRepository.listActiveGroupAutoResponses(tenantId, group.groupJid);
 
     const mentionTag = formatMentionTag(senderJid);
     for (const rule of customRules) {
@@ -186,7 +312,7 @@ class AutomationExtrasService {
       });
       if (hit) {
         this.autoRespCooldown.set(group.groupJid, now);
-        await exec(`UPDATE group_auto_responses SET hit_count = hit_count + 1 WHERE id = ?`, [rule.id]);
+        await automationRepository.incrementAutoResponseHit(rule.id);
         if (rule.reply_type === 'text') {
           const rawReply = String(rule.reply_payload || '');
           const hasSenderMention = /\{mencao\}|\{mention\}/i.test(rawReply);
@@ -266,22 +392,11 @@ class AutomationExtrasService {
 
   // === Sistema AFK ===
   public async setAfk(tenantId: string, groupJid: string, memberJid: string, reason: string): Promise<void> {
-    await exec(
-      `INSERT INTO group_afk_users (id, tenant_id, group_jid, member_jid, reason, since_at)
-       VALUES (?, ?, ?, ?, ?, NOW())
-       ON DUPLICATE KEY UPDATE reason = VALUES(reason), since_at = NOW()`,
-      [uuidv4(), tenantId, groupJid, memberJid, reason || 'Ausente']
-    );
+    await automationRepository.setAfkUser(uuidv4(), tenantId, groupJid, memberJid, reason || 'Ausente');
   }
 
   public async clearAfkIfPresent(tenantId: string, groupJid: string, memberJid: string): Promise<string | null> {
-    const rows = await query<any>(
-      `SELECT id, reason, since_at FROM group_afk_users WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? LIMIT 1`,
-      [tenantId, groupJid, memberJid]
-    );
-    if (!rows.length) return null;
-    await exec(`DELETE FROM group_afk_users WHERE id = ?`, [rows[0].id]);
-    return rows[0].reason || 'Ausente';
+    return await automationRepository.popAfkUser(tenantId, groupJid, memberJid);
   }
 
   public async findAfkMentions(
@@ -292,15 +407,12 @@ class AutomationExtrasService {
     if (!mentionedJids.length) return [];
     const results: Array<{ memberJid: string; reason: string; sinceAt: string }> = [];
     for (const jid of mentionedJids) {
-      const rows = await query<any>(
-        `SELECT member_jid, reason, since_at FROM group_afk_users WHERE tenant_id = ? AND group_jid = ? AND member_jid = ? LIMIT 1`,
-        [tenantId, groupJid, jid]
-      );
-      if (rows.length) {
+      const row = await automationRepository.findAfkUser(tenantId, groupJid, jid);
+      if (row) {
         results.push({
-          memberJid: rows[0].member_jid,
-          reason: rows[0].reason || 'Ausente',
-          sinceAt: rows[0].since_at,
+          memberJid: row.member_jid,
+          reason: row.reason || 'Ausente',
+          sinceAt: row.since_at,
         });
       }
     }
@@ -309,35 +421,19 @@ class AutomationExtrasService {
 
   // === Anotações do Grupo ===
   public async saveNote(tenantId: string, groupJid: string, title: string, content: string, createdBy: string): Promise<void> {
-    await exec(
-      `INSERT INTO group_notes (id, tenant_id, group_jid, title, content, created_by)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE content = VALUES(content), created_by = VALUES(created_by)`,
-      [uuidv4(), tenantId, groupJid, title.toLowerCase().trim(), content, createdBy]
-    );
+    await automationRepository.saveGroupNote(uuidv4(), tenantId, groupJid, title.toLowerCase().trim(), content, createdBy);
   }
 
   public async getNote(tenantId: string, groupJid: string, title: string): Promise<string | null> {
-    const rows = await query<any>(
-      `SELECT content FROM group_notes WHERE tenant_id = ? AND group_jid = ? AND title = ? LIMIT 1`,
-      [tenantId, groupJid, title.toLowerCase().trim()]
-    );
-    return rows.length ? rows[0].content : null;
+    return await automationRepository.getGroupNote(tenantId, groupJid, title.toLowerCase().trim());
   }
 
   public async listNotes(tenantId: string, groupJid: string): Promise<Array<{ title: string; content: string }>> {
-    return query<any>(
-      `SELECT title, content FROM group_notes WHERE tenant_id = ? AND group_jid = ? ORDER BY title ASC`,
-      [tenantId, groupJid]
-    );
+    return await automationRepository.listGroupNotes(tenantId, groupJid);
   }
 
   public async deleteNote(tenantId: string, groupJid: string, title: string): Promise<boolean> {
-    const res = await exec(
-      `DELETE FROM group_notes WHERE tenant_id = ? AND group_jid = ? AND title = ?`,
-      [tenantId, groupJid, title.toLowerCase().trim()]
-    );
-    return Number((res as any)?.affectedRows || 0) > 0;
+    return await automationRepository.deleteGroupNote(tenantId, groupJid, title.toLowerCase().trim());
   }
 
   // === Sticker Commands (SHA-256 -> Comando) ===
@@ -348,30 +444,15 @@ class AutomationExtrasService {
     commandText: string,
     createdBy: string
   ): Promise<void> {
-    await exec(
-      `INSERT INTO group_sticker_commands (id, tenant_id, group_jid, sha256, command_text, created_by)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE command_text = VALUES(command_text), created_by = VALUES(created_by)`,
-      [uuidv4(), tenantId, groupJid, sha256, commandText.trim(), createdBy]
-    );
+    await automationRepository.upsertStickerCommand(uuidv4(), tenantId, groupJid, sha256, commandText.trim(), createdBy);
   }
 
   public async lookupStickerCommand(tenantId: string, groupJid: string, sha256: string): Promise<string | null> {
-    const rows = await query<any>(
-      `SELECT command_text FROM group_sticker_commands
-       WHERE tenant_id = ? AND (group_jid = ? OR group_jid = '*') AND sha256 = ?
-       ORDER BY CASE WHEN group_jid = ? THEN 0 ELSE 1 END LIMIT 1`,
-      [tenantId, groupJid, sha256, groupJid]
-    );
-    return rows.length ? rows[0].command_text : null;
+    return await automationRepository.lookupStickerCommand(tenantId, groupJid, sha256);
   }
 
   public async deleteStickerCommand(tenantId: string, groupJid: string, sha256: string): Promise<boolean> {
-    const res = await exec(
-      `DELETE FROM group_sticker_commands WHERE tenant_id = ? AND group_jid = ? AND sha256 = ?`,
-      [tenantId, groupJid, sha256]
-    );
-    return Number((res as any)?.affectedRows || 0) > 0;
+    return await automationRepository.deleteStickerCommand(tenantId, groupJid, sha256);
   }
 
   // === Anti-Inativos ===
@@ -381,15 +462,7 @@ class AutomationExtrasService {
     daysThreshold: number,
     minMessages: number
   ): Promise<Array<{ memberJid: string; memberName: string | null; messageCount: number; lastMessageAt: string }>> {
-    return query<any>(
-      `SELECT member_jid AS memberJid, member_name AS memberName, message_count AS messageCount, last_message_at AS lastMessageAt
-       FROM member_engagement
-       WHERE tenant_id = ? AND group_jid = ?
-         AND (message_count < ? OR last_message_at < DATE_SUB(NOW(), INTERVAL ? DAY))
-       ORDER BY last_message_at ASC
-       LIMIT 50`,
-      [tenantId, groupJid, minMessages, daysThreshold]
-    );
+    return await automationRepository.listInactiveMembers(tenantId, groupJid, daysThreshold, minMessages);
   }
 }
 

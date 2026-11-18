@@ -1,7 +1,7 @@
-import { v4 as uuidv4 } from 'uuid';
-import { exec, query } from '../../../BD/connection.js';
+import { economyRepository } from '../../repositories/economyRepository.js';
 import type { GroupConfig } from '../../types/index.js';
 import { economyService } from './economyService.js';
+import { getGoldConfigs } from './goldConfigLoader.js';
 
 const BICHO_ANIMALS = [
   'Avestruz', 'Águia', 'Burro', 'Borboleta', 'Cachorro',
@@ -116,25 +116,46 @@ class CasinoService {
     bet: number,
     cfg: GroupConfig['economy']
   ): Promise<string> {
+    const rawBox = getGoldConfigs()?.caixamisteriosa || {};
+    const customBox = cfg.mysteryBoxes || {};
+    if (customBox.enabled === false) return '❌ A Caixa Misteriosa está desativada neste grupo.';
+
+    const maxBombs = Math.max(1, Math.min(5, Number(customBox.maxBombs || rawBox?.bombas?.maxQuantidade || 5)));
+    const bombs = Math.max(1, Math.min(maxBombs, difficulty || 2));
     const user = await economyService.getOrCreateUser(tenantId, groupJid, memberJid, undefined, cfg.maxEnergy);
-    const err = this.validateBet(bet, user.wallet, cfg);
+    const effectiveBet = bet || Number(customBox.minBet || rawBox?.limites?.caixaMisteriosa?.minAposta || cfg.minBet || 10);
+    const err = this.validateBet(effectiveBet, user.wallet, cfg);
     if (err) return err;
 
-    const bombs = Math.max(1, Math.min(5, difficulty || 2));
     const totalBoxes = 9;
     const hitBomb = Math.random() < bombs / totalBoxes;
     if (hitBomb) {
-      const res = await economyService.addWallet(tenantId, groupJid, memberJid, -bet, 'casino_box', `Bomba (${bombs})`, cfg);
-      return `📦 *CAIXA MISTERIOSA (${bombs} bombas)*\n💥 *BOOOOM!* Você pegou uma bomba e perdeu *${bet} ${cfg.currencyEmoji}*!\n💰 Carteira: *${res.newWallet}*`;
+      const res = await economyService.addWallet(
+        tenantId,
+        groupJid,
+        memberJid,
+        -effectiveBet,
+        'casino_box',
+        `Bomba (${bombs})`,
+        cfg
+      );
+      return `📦 *CAIXA MISTERIOSA (${bombs} 💣)*\n💥 *BOOOOM!* Você pegou uma bomba e perdeu *${effectiveBet} ${cfg.currencyEmoji}*!\n💰 Carteira: *${res.newWallet}*`;
     }
 
-    const isDiamond = Math.random() < 0.12;
-    const mult = isDiamond ? 3.0 : 1.0 + bombs * 0.35;
-    const net = Math.round(bet * mult) - bet;
+    const multCfg = rawBox?.multiplicadores?.[String(bombs)] || { min: 0.2 * bombs, max: 0.45 * bombs };
+    const isDiamond = Math.random() < Math.max(0.08, Number(multCfg.chanceRaro || 0.14));
+    const diamondMult = Number(customBox.diamondMultiplier || rawBox?.diamante?.multiplicador || 3.0);
+    const minPrize = Number(customBox.minPrize || rawBox?.valores?.premioMinimo || 5);
+    const maxInd = Number(rawBox?.valores?.premioMaximoIndividual || 1000);
+    const mult = isDiamond
+      ? diamondMult
+      : 1 + Number(multCfg.min || 0.2) + Math.random() * Math.max(0.15, Number(multCfg.max || 0.5) - Number(multCfg.min || 0.2));
+    const net = Math.min(maxInd, Math.max(minPrize, Math.round(effectiveBet * mult) - effectiveBet));
     const res = await economyService.addWallet(tenantId, groupJid, memberJid, net, 'casino_box', `Prêmio caixa`, cfg);
+    const diffLabel = rawBox?.mensagens?.dificuldades?.[String(bombs)] || `${bombs} bomba(s)`;
     return (
-      `📦 *CAIXA MISTERIOSA (${bombs} bombas)*\n` +
-      (isDiamond ? `💎 *DIAMANTE ESPECIAL!*` : `🎁 *PRÊMIO!*`) +
+      `📦 *CAIXA MISTERIOSA — ${diffLabel}*\n` +
+      (isDiamond ? `💎 *DIAMANTE ESPECIAL (${diamondMult}x)!*` : `🎁 *PRÊMIO!*`) +
       ` Você ganhou *+${net} ${cfg.currencyEmoji}*!\n💰 Carteira: *${res.newWallet}*`
     );
   }
@@ -238,25 +259,12 @@ class CasinoService {
     const err = this.validateBet(bet, user.wallet, cfg);
     if (err) return err;
 
-    await exec(
-      `INSERT INTO group_economy_vault (id, tenant_id, group_jid, vault_balance, jackpot_balance, lottery_pot)
-       VALUES (?, ?, ?, 0, ?, 0)
-       ON DUPLICATE KEY UPDATE jackpot_balance = jackpot_balance + ?`,
-      [uuidv4(), tenantId, groupJid, Math.max(100, bet), bet]
-    );
-    const rows = await query<any>(
-      `SELECT jackpot_balance FROM group_economy_vault WHERE tenant_id = ? AND group_jid = ? LIMIT 1`,
-      [tenantId, groupJid]
-    );
-    const currentPot = Number(rows[0]?.jackpot_balance || bet * 5);
+    const currentPot = await economyRepository.addJackpotAndRead(tenantId, groupJid, bet);
 
     const hitJackpot = Math.random() < 0.06;
     if (hitJackpot) {
       const prize = Math.max(bet * 5, currentPot);
-      await exec(`UPDATE group_economy_vault SET jackpot_balance = 100 WHERE tenant_id = ? AND group_jid = ?`, [
-        tenantId,
-        groupJid,
-      ]);
+      await economyRepository.resetJackpot(tenantId, groupJid);
       const res = await economyService.addWallet(tenantId, groupJid, memberJid, prize, 'casino_jackpot', 'Mega Jackpot!', cfg);
       return `🎰 *MEGA JACKPOT ACUMULADO!*\n🌟 *7️⃣ | 7️⃣ | 7️⃣*\n🏆 Você levou o pote acumulado de *+${prize} ${cfg.currencyEmoji}*!\n💰 Carteira: *${res.newWallet}*`;
     }

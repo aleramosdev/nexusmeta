@@ -155,7 +155,7 @@ vi.mock('../BD/connection.js', () => {
         replaced_by_id: null,
         created_at: new Date(),
       });
-    } else if (upper.includes('UPDATE JWT_REFRESH_TOKENS SET REVOKED_AT = NOW(), REPLACED_BY_ID = ?')) {
+    } else if (upper.includes('UPDATE JWT_REFRESH_TOKENS SET REVOKED_AT = ') && upper.includes('REPLACED_BY_ID = ?')) {
       const [replacedBy, id] = params;
       for (const row of dbState.refreshTokens.values()) {
         if (row.id === id) {
@@ -163,15 +163,15 @@ vi.mock('../BD/connection.js', () => {
           row.replaced_by_id = replacedBy;
         }
       }
-    } else if (upper.includes('UPDATE JWT_REFRESH_TOKENS SET REVOKED_AT = NOW() WHERE FAMILY_ID = ?')) {
+    } else if (upper.includes('UPDATE JWT_REFRESH_TOKENS SET REVOKED_AT = ') && upper.includes('WHERE FAMILY_ID = ?')) {
       for (const row of dbState.refreshTokens.values()) {
         if (row.family_id === params[0] && !row.revoked_at) row.revoked_at = new Date();
       }
-    } else if (upper.includes('UPDATE JWT_REFRESH_TOKENS SET REVOKED_AT = NOW() WHERE USER_ID = ?')) {
+    } else if (upper.includes('UPDATE JWT_REFRESH_TOKENS SET REVOKED_AT = ') && upper.includes('WHERE USER_ID = ?')) {
       for (const row of dbState.refreshTokens.values()) {
         if (row.user_id === params[0] && !row.revoked_at) row.revoked_at = new Date();
       }
-    } else if (upper.includes('UPDATE JWT_REFRESH_TOKENS SET REVOKED_AT = NOW() WHERE ID = ? AND USER_ID = ?')) {
+    } else if (upper.includes('UPDATE JWT_REFRESH_TOKENS SET REVOKED_AT = ') && upper.includes('WHERE ID = ? AND USER_ID = ?')) {
       for (const row of dbState.refreshTokens.values()) {
         if (row.id === params[0] && row.user_id === params[1]) row.revoked_at = new Date();
       }
@@ -243,8 +243,8 @@ vi.mock('../BD/connection.js', () => {
         expires_at,
         used_at: null,
       });
-    } else if (upper.includes('UPDATE OAUTH_AUTHORIZATION_CODES SET USED_AT = NOW()')) {
-      const row = dbState.oauthAuthCodes.get(params[0]);
+    } else if (upper.includes('UPDATE OAUTH_AUTHORIZATION_CODES SET USED_AT =')) {
+      const row = dbState.oauthAuthCodes.get(params[params.length - 1]);
       if (row) row.used_at = new Date();
     } else if (upper.includes('INSERT INTO SECURITY_EVENTS')) {
       dbState.securityEvents.push({
@@ -268,7 +268,15 @@ vi.mock('../BD/connection.js', () => {
     exec: vi.fn(handleExec),
     universalQuery: vi.fn(handleQuery),
     universalExec: vi.fn(handleExec),
-    withTransaction: vi.fn(async (fn: any) => await fn({ execute: vi.fn(async () => [[], []]) })),
+    getDialect: vi.fn(() => 'mysql'),
+    withTransaction: vi.fn(async (fn: any) =>
+      await fn({
+        query: handleQuery,
+        exec: handleExec,
+        universalQuery: handleQuery,
+        universalExec: handleExec,
+      })
+    ),
     getDbHealthMetrics: vi.fn(async () => ({ mainOk: true, universalOk: true, latencyMs: 1, sslEnabled: false })),
     getPool: vi.fn(),
     getUniversalPool: vi.fn(),

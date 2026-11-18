@@ -1,19 +1,22 @@
 import crypto from 'node:crypto';
 import { env } from '../../config/env.js';
+import { secretsManager } from '../../config/secretsManager.js';
 
 const PREFIX = 'enc:v1:';
 const PREFIX_V2 = 'enc:v2:';
 
-// Cache em memória da chave derivada para evitar scryptSync repetitivo sob alta carga
+// Cache em memória da chave derivada para evitar derivação repetitiva sob alta carga
 const derivedKeyCache = new Map<string, Buffer>();
 
-function getDerivedKey(version: 'v1' | 'v2' = 'v1'): Buffer {
+function getDerivedKey(version: 'v1' | 'v2' = 'v2'): Buffer {
   const cacheKey = `${version}:${crypto.createHash('sha256').update(env.encryptionSecret).digest('hex')}`;
   const cached = derivedKeyCache.get(cacheKey);
   if (cached) return cached;
 
-  const salt = version === 'v2' ? 'nexuswa_crypto_salt_v2_hkdf' : 'nexuswa_crypto_salt_v1';
-  const derived = crypto.scryptSync(env.encryptionSecret, salt, 32);
+  const derived =
+    version === 'v2'
+      ? secretsManager.deriveKeyV2('master')
+      : crypto.scryptSync(env.encryptionSecret, 'nexuswa_crypto_salt_v1', 32);
   if (derivedKeyCache.size > 16) derivedKeyCache.clear();
   derivedKeyCache.set(cacheKey, derived);
   return derived;
@@ -23,14 +26,27 @@ class CryptoService {
   public encrypt(plaintext: string | null | undefined): string | null {
     const val = String(plaintext || '').trim();
     if (!val) return null;
-    if (val.startsWith(PREFIX) || val.startsWith(PREFIX_V2)) return val;
+    if (val.startsWith(PREFIX_V2)) return val;
+    if (val.startsWith(PREFIX)) {
+      const dec = this.decrypt(val);
+      if (dec) return this.encrypt(dec);
+      return val;
+    }
 
-    const key = getDerivedKey('v1');
+    const key = getDerivedKey('v2');
     const iv = crypto.randomBytes(12);
     const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
     const encrypted = Buffer.concat([cipher.update(val, 'utf8'), cipher.final()]);
     const tag = cipher.getAuthTag();
-    return `${PREFIX}${iv.toString('base64')}:${tag.toString('base64')}:${encrypted.toString('base64')}`;
+    return `${PREFIX_V2}${iv.toString('base64')}:${tag.toString('base64')}:${encrypted.toString('base64')}`;
+  }
+
+  public rotateCiphertextToV2(stored: string | null | undefined): string | null {
+    const val = String(stored || '').trim();
+    if (!val) return null;
+    if (val.startsWith(PREFIX_V2)) return val;
+    const plain = this.decrypt(val);
+    return plain ? this.encrypt(plain) : null;
   }
 
   public decrypt(stored: string | null | undefined): string {

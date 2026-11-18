@@ -1,7 +1,7 @@
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import { exec, query } from '../../BD/connection.js';
 import { NotFoundError, ValidationError } from '../middlewares/http.middleware.js';
+import { groupsRepository } from '../repositories/groupsRepository.js';
 import { logService } from '../services/audit/logService.js';
 import { tenantService } from '../services/tenantService.js';
 import { getGroupRecord, notifyCommunityStaff, renderGroupTemplate } from '../services/whatsapp/groupHelper.js';
@@ -35,36 +35,13 @@ class PresentationsController {
     const communityId = typeof req.query.communityId === 'string' ? req.query.communityId.trim() : '';
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
 
-    let sql = `
-      SELECT cm.*, wg.name AS group_name, c.name AS community_name
-      FROM community_members cm
-      LEFT JOIN whatsapp_groups wg ON wg.tenant_id = cm.tenant_id AND wg.group_jid = cm.group_jid
-      LEFT JOIN communities c ON c.id = cm.community_id
-      WHERE cm.tenant_id = ?
-    `;
-    const params: any[] = [tenantId];
-
-    if (status && status !== 'ALL') {
-      sql += ` AND cm.presentation_status = ?`;
-      params.push(status);
-    }
-    if (groupJid) {
-      sql += ` AND cm.group_jid = ?`;
-      params.push(groupJid);
-    }
-    if (communityId) {
-      sql += ` AND cm.community_id = ?`;
-      params.push(communityId);
-    }
-    if (search) {
-      const like = `%${search}%`;
-      sql += ` AND (cm.member_name LIKE ? OR cm.member_phone LIKE ? OR COALESCE(cm.last_presentation_text, cm.presentation_text, '') LIKE ? OR wg.name LIKE ?)`;
-      params.push(like, like, like, like);
-    }
-
-    sql += ` ORDER BY FIELD(cm.presentation_status, 'PENDING', 'ON_HOLD', 'REJECTED', 'EXPIRED_WARNED', 'APPROVED', 'EXEMPT', 'EXPIRED_REMOVED'), cm.joined_at DESC LIMIT 300`;
-
-    const rows = await query<any>(sql, params);
+    const rows = await groupsRepository.listPresentations({
+      tenantId,
+      status: status || undefined,
+      groupJid: groupJid || undefined,
+      communityId: communityId || undefined,
+      search: search || undefined,
+    });
     res.json({
       success: true,
       members: rows.map((r) => ({
@@ -99,27 +76,12 @@ class PresentationsController {
 
   public async approve(req: Request, res: Response): Promise<void> {
     const tenantId = req.effectiveTenantId!;
-    const rows = await query<any>(`SELECT * FROM community_members WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      req.params.id,
-      tenantId,
-    ]);
-    if (!rows.length) {
+    const m = await groupsRepository.findMemberById(req.params.id, tenantId);
+    if (!m) {
       throw new NotFoundError('Registro de membro não encontrado.');
     }
-    const m = rows[0];
 
-    await exec(
-      `UPDATE community_members
-       SET presentation_status = 'APPROVED',
-           approved_at = NOW(),
-           approved_by = ?,
-           hold_reason = NULL,
-           hold_until = NULL,
-           reviewed_by_user_id = ?,
-           reviewed_at = NOW()
-       WHERE id = ?`,
-      [`Painel (${req.user!.username})`, req.user!.userId, m.id]
-    );
+    await groupsRepository.approvePresentation(m.id, `Painel (${req.user!.username})`, req.user!.userId);
 
     const group = await getGroupRecord(tenantId, m.group_jid);
     const resolved = sessionManager.resolveSocketForGroup(tenantId, m.group_jid, group?.assignedInstanceId);
@@ -159,19 +121,12 @@ class PresentationsController {
 
   public async exempt(req: Request, res: Response): Promise<void> {
     const tenantId = req.effectiveTenantId!;
-    const rows = await query<any>(`SELECT * FROM community_members WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      req.params.id,
-      tenantId,
-    ]);
-    if (!rows.length) {
+    const m = await groupsRepository.findMemberById(req.params.id, tenantId);
+    if (!m) {
       throw new NotFoundError('Registro não encontrado.');
     }
-    const m = rows[0];
 
-    await exec(
-      `UPDATE community_members SET presentation_status = 'EXEMPT', approved_at = NOW(), approved_by = ? WHERE id = ?`,
-      [`Isento por ${req.user!.username}`, m.id]
-    );
+    await groupsRepository.exemptPresentation(m.id, `Isento por ${req.user!.username}`);
 
     await logService.record({
       tenantId,
@@ -193,22 +148,12 @@ class PresentationsController {
     const body = req.body as z.infer<typeof extendPresentationBodySchema>;
     const extraMinutes = Math.max(15, Math.min(4320, Number(body.minutes || 60)));
 
-    const rows = await query<any>(`SELECT * FROM community_members WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      req.params.id,
-      tenantId,
-    ]);
-    if (!rows.length) {
+    const m = await groupsRepository.findMemberById(req.params.id, tenantId);
+    if (!m) {
       throw new NotFoundError('Registro não encontrado.');
     }
-    const m = rows[0];
 
-    await exec(
-      `UPDATE community_members
-       SET deadline_at = DATE_ADD(GREATEST(NOW(), COALESCE(deadline_at, NOW())), INTERVAL ? MINUTE),
-           presentation_status = 'PENDING'
-       WHERE id = ?`,
-      [extraMinutes, m.id]
-    );
+    await groupsRepository.extendPresentationDeadline(m.id, m.deadline_at, extraMinutes);
 
     await logService.record({
       tenantId,
@@ -228,14 +173,10 @@ class PresentationsController {
 
   public async kick(req: Request, res: Response): Promise<void> {
     const tenantId = req.effectiveTenantId!;
-    const rows = await query<any>(`SELECT * FROM community_members WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      req.params.id,
-      tenantId,
-    ]);
-    if (!rows.length) {
+    const m = await groupsRepository.findMemberById(req.params.id, tenantId);
+    if (!m) {
       throw new NotFoundError('Registro não encontrado.');
     }
-    const m = rows[0];
     const group = await getGroupRecord(tenantId, m.group_jid);
     const resolved = sessionManager.resolveSocketForGroup(tenantId, m.group_jid, group?.assignedInstanceId);
 
@@ -244,7 +185,7 @@ class PresentationsController {
     }
 
     await resolved.sock.groupParticipantsUpdate(m.group_jid, [m.member_jid], 'remove');
-    await exec(`UPDATE community_members SET presentation_status = 'EXPIRED_REMOVED' WHERE id = ?`, [m.id]);
+    await groupsRepository.markPresentationRemoved(m.id);
 
     await logService.record({
       tenantId,
@@ -270,27 +211,18 @@ class PresentationsController {
     const sendGroupNotice = body.sendGroupNotice !== false;
     const reason = body.reason ? String(body.reason).trim() : '';
 
-    const rows = await query<any>(`SELECT * FROM community_members WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      req.params.id,
-      tenantId,
-    ]);
-    if (!rows.length) {
+    const m = await groupsRepository.findMemberById(req.params.id, tenantId);
+    if (!m) {
       throw new NotFoundError('Registro de membro não encontrado.');
     }
-    const m = rows[0];
     const nextStatus = kickMember ? 'EXPIRED_REMOVED' : 'REJECTED';
 
-    await exec(
-      `UPDATE community_members
-       SET presentation_status = ?,
-           review_note = COALESCE(?, review_note),
-           reviewed_by_user_id = ?,
-           reviewed_at = NOW(),
-           hold_reason = NULL,
-           hold_until = NULL
-       WHERE id = ?`,
-      [nextStatus, reason || null, req.user!.userId, m.id]
-    );
+    await groupsRepository.rejectPresentation({
+      memberId: m.id,
+      nextStatus,
+      reason: reason || null,
+      reviewedByUserId: req.user!.userId,
+    });
 
     const group = await getGroupRecord(tenantId, m.group_jid);
     const resolved = sessionManager.resolveSocketForGroup(tenantId, m.group_jid, group?.assignedInstanceId);
@@ -341,25 +273,17 @@ class PresentationsController {
     const holdHours = body.holdHours !== null && body.holdHours !== undefined ? Number(body.holdHours) : null;
     const holdUntil = holdHours && holdHours > 0 ? new Date(Date.now() + holdHours * 3600_000) : null;
 
-    const rows = await query<any>(`SELECT * FROM community_members WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      req.params.id,
-      tenantId,
-    ]);
-    if (!rows.length) {
+    const m = await groupsRepository.findMemberById(req.params.id, tenantId);
+    if (!m) {
       throw new NotFoundError('Registro não encontrado.');
     }
-    const m = rows[0];
 
-    await exec(
-      `UPDATE community_members
-       SET presentation_status = 'ON_HOLD',
-           hold_reason = ?,
-           hold_until = ?,
-           reviewed_by_user_id = ?,
-           reviewed_at = NOW()
-       WHERE id = ?`,
-      [reason, holdUntil, req.user!.userId, m.id]
-    );
+    await groupsRepository.holdPresentation({
+      memberId: m.id,
+      reason,
+      holdUntil,
+      reviewedByUserId: req.user!.userId,
+    });
 
     await logService.record({
       tenantId,
@@ -382,22 +306,12 @@ class PresentationsController {
     const body = (req.body || {}) as z.infer<typeof forwardPresentationAdminsSchema>;
     const note = body.note ? String(body.note).trim() : '';
 
-    const rows = await query<any>(`SELECT * FROM community_members WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      req.params.id,
-      tenantId,
-    ]);
-    if (!rows.length) {
+    const m = await groupsRepository.findMemberById(req.params.id, tenantId);
+    if (!m) {
       throw new NotFoundError('Registro não encontrado.');
     }
-    const m = rows[0];
 
-    await exec(
-      `UPDATE community_members
-       SET forwarded_to_admins_at = NOW(),
-           review_note = COALESCE(?, review_note)
-       WHERE id = ?`,
-      [note || null, m.id]
-    );
+    await groupsRepository.markPresentationForwarded(m.id, note || null);
 
     const group = await getGroupRecord(tenantId, m.group_jid);
     const resolved = sessionManager.resolveSocketForGroup(tenantId, m.group_jid, group?.assignedInstanceId);

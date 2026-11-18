@@ -54,14 +54,18 @@ export interface TenantOnboardingState {
   lastStep?: number;
 }
 
+export type ProtectionPenalty = 'delete' | 'warn' | 'delete_warn' | 'strike' | 'mute' | 'kick';
+
 export interface ShopCustomItem {
   id: string;
   code: string;
   name: string;
   description: string;
   price: number;
-  effect: 'shield' | 'energy' | 'boost_xp' | 'custom_message';
+  effect: 'shield' | 'energy' | 'boost_xp' | 'rpg_item' | 'custom_message';
   durationHours?: number;
+  itemName?: string;
+  category?: string;
   customReply?: string;
   enabled: boolean;
 }
@@ -124,6 +128,15 @@ export interface TenantGlobalSettings {
   disabledModuleIds?: string[];
   disabledAutoResponsePresets?: string[];
   editedAutoResponsePresets?: Record<string, { triggers?: string[]; replies?: string[]; replyType?: string }>;
+  antiPvMode?: 'off' | 'warn_and_block' | 'block' | 'silent' | 'friendly_reply';
+  antiPvFriendlyMessage?: string;
+  ownerJids?: string[];
+  customBotTexts?: Record<string, string>;
+  cooldownsConfig?: {
+    globalSeconds?: number;
+    byCategory?: Record<string, number>;
+    byCommand?: Record<string, number>;
+  };
 }
 
 export interface TenantInfo {
@@ -424,7 +437,8 @@ export interface GroupConfig {
     antiAdminTheft: boolean;
     authorizedPromoters: string[];
     stickerOnlyMode: boolean;
-    extraPenalty: 'delete_warn' | 'strike' | 'mute' | 'kick';
+    extraPenalty: ProtectionPenalty;
+    punishments?: Record<string, ProtectionPenalty>;
     muteMinutesOnPenalty: number;
     audioSecurityMode?: 'smart_free' | 'review_only' | 'ai_multimodal' | 'off';
   };
@@ -441,6 +455,7 @@ export interface GroupConfig {
   greeting?: {
     enabled: boolean;
     sendAudio: boolean;
+    voiceStyle?: 'preset_audio' | 'tts' | 'auto';
     cooldownMinutes: number;
     morningMessage: string;
     afternoonMessage: string;
@@ -516,6 +531,22 @@ export interface GroupConfig {
       achievements: boolean;
     };
     customShopItems?: ShopCustomItem[];
+    mysteryBoxes?: {
+      enabled?: boolean;
+      minBet?: number;
+      maxBet?: number;
+      maxBombs?: number;
+      minPrize?: number;
+      diamondMultiplier?: number;
+    };
+    emojiGold?: {
+      enabled?: boolean;
+      goldPerHit?: number;
+      intervalMinutes?: number;
+      resetHours?: number[];
+      comboEnabled?: boolean;
+      achievementsEnabled?: boolean;
+    };
   };
   fun?: {
     enabled: boolean;
@@ -535,6 +566,44 @@ export interface GroupConfig {
     graceDays: number;
     autoRenewPix: boolean;
   };
+  customBotTexts?: Record<string, string>;
+  cooldownsConfig?: {
+    globalSeconds?: number;
+    byCategory?: Record<string, number>;
+    byCommand?: Record<string, number>;
+  };
+}
+
+export interface PanelInboxMessage {
+  id: string;
+  instanceId: string | null;
+  chatJid: string;
+  senderJid: string;
+  senderName: string | null;
+  groupJid: string | null;
+  groupName: string | null;
+  direction: 'IN' | 'OUT';
+  isDm: boolean;
+  messageText: string;
+  quotedBotText: string | null;
+  waMessageId: string | null;
+  readByPanel: boolean;
+  repliedAt: string | null;
+  createdAt: string | null;
+}
+
+export interface GroupRentalHistoryItem {
+  id: string;
+  groupJid: string;
+  groupName: string | null;
+  paymentId: string | null;
+  provider: string;
+  amount: number;
+  daysAdded: number;
+  previousExpiresAt: string | null;
+  newExpiresAt: string | null;
+  renewedBy: string | null;
+  createdAt: string | null;
 }
 
 export interface ParticipatingChipInfo {

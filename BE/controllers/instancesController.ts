@@ -3,8 +3,10 @@ import type { Request, Response } from 'express';
 import sharp from 'sharp';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
-import { exec, query } from '../../BD/connection.js';
 import { ForbiddenError, NotFoundError, ValidationError } from '../middlewares/http.middleware.js';
+import { auditRepository } from '../repositories/auditRepository.js';
+import { instancesRepository } from '../repositories/instancesRepository.js';
+import { tenantRepository } from '../repositories/tenantRepository.js';
 import { cryptoService } from '../services/security/cryptoService.js';
 import { isSafePublicHttpUrl } from '../services/security/urlSafety.js';
 import { tenantService } from '../services/tenantService.js';
@@ -36,10 +38,7 @@ class InstancesController {
 
     if (req.user!.role !== 'SUPER_ADMIN') {
       const data = await tenantService.getById(tenantId);
-      const currentChips = await query<any>(`SELECT COUNT(*) AS cnt FROM whatsapp_instances WHERE tenant_id = ?`, [
-        tenantId,
-      ]);
-      const count = Number(currentChips[0]?.cnt || 0);
+      const count = await instancesRepository.countByTenant(tenantId);
       const maxChips = data?.plan?.maxChips || 1;
       if (count >= maxChips) {
         throw new ForbiddenError(
@@ -49,14 +48,11 @@ class InstancesController {
     }
 
     if (role === 'PRIMARY') {
-      await exec(`UPDATE whatsapp_instances SET role = 'WORKER' WHERE tenant_id = ?`, [tenantId]);
+      await instancesRepository.setAllWorkersForTenant(tenantId);
     }
 
     const id = uuidv4();
-    await exec(
-      `INSERT INTO whatsapp_instances (id, tenant_id, name, role, status) VALUES (?, ?, ?, ?, 'disconnected')`,
-      [id, tenantId, name, role]
-    );
+    await instancesRepository.createInstance({ id, tenantId, name, role });
 
     const rt = await sessionManager.getRuntimeState(id);
     res.json({ success: true, instance: rt ? sessionManager.getPublicStatus(rt) : { id, name, role } });
@@ -64,11 +60,8 @@ class InstancesController {
 
   public async update(req: Request, res: Response): Promise<void> {
     const tenantId = req.effectiveTenantId!;
-    const rows = await query<any>(`SELECT id FROM whatsapp_instances WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      req.params.id,
-      tenantId,
-    ]);
-    if (!rows.length) {
+    const found = await instancesRepository.findIdForTenant(String(req.params.id), tenantId);
+    if (!found) {
       throw new NotFoundError('Chip não encontrado.');
     }
 
@@ -84,42 +77,23 @@ class InstancesController {
       failoverPriority,
       notes,
     } = req.body || {};
-    if (role === 'PRIMARY') {
-      await exec(`UPDATE whatsapp_instances SET role = 'WORKER' WHERE tenant_id = ?`, [tenantId]);
-    }
-    const existingRow = await query<any>(`SELECT warmup_started_at FROM whatsapp_instances WHERE id = ? LIMIT 1`, [
-      req.params.id,
-    ]);
-    const shouldStartWarmup = warmupEnabled === true && !existingRow[0]?.warmup_started_at;
-    await exec(
-      `UPDATE whatsapp_instances
-       SET name = COALESCE(?, name),
-           role = COALESCE(?, role),
-           daily_limit = COALESCE(?, daily_limit),
-           min_delay_ms = COALESCE(?, min_delay_ms),
-           max_delay_ms = COALESCE(?, max_delay_ms),
-           auto_sync_on_connect = COALESCE(?, auto_sync_on_connect),
-           auto_failover = COALESCE(?, auto_failover),
-           warmup_enabled = COALESCE(?, warmup_enabled),
-           warmup_started_at = ${shouldStartWarmup ? 'NOW()' : 'warmup_started_at'},
-           failover_priority = COALESCE(?, failover_priority),
-           notes = COALESCE(?, notes)
-       WHERE id = ? AND tenant_id = ?`,
-      [
-        name ?? null,
-        role ?? null,
-        dailyLimit !== undefined ? Math.max(10, Number(dailyLimit)) : null,
-        minDelayMs !== undefined ? Math.max(500, Number(minDelayMs)) : null,
-        maxDelayMs !== undefined ? Math.max(800, Number(maxDelayMs)) : null,
-        autoSyncOnConnect !== undefined ? Boolean(autoSyncOnConnect) : null,
-        autoFailover !== undefined ? Boolean(autoFailover) : null,
-        warmupEnabled !== undefined ? Boolean(warmupEnabled) : null,
-        failoverPriority !== undefined ? Math.max(1, Math.min(99, Number(failoverPriority))) : null,
-        notes !== undefined ? String(notes) : null,
-        req.params.id,
-        tenantId,
-      ]
-    );
+    const existingWarmupStartedAt = await instancesRepository.findWarmupStartedAt(String(req.params.id));
+    const shouldStartWarmup = warmupEnabled === true && !existingWarmupStartedAt;
+    await instancesRepository.updateInstanceFields({
+      id: String(req.params.id),
+      tenantId,
+      name: name ?? null,
+      role: role ?? null,
+      dailyLimit: dailyLimit !== undefined ? Math.max(10, Number(dailyLimit)) : null,
+      minDelayMs: minDelayMs !== undefined ? Math.max(500, Number(minDelayMs)) : null,
+      maxDelayMs: maxDelayMs !== undefined ? Math.max(800, Number(maxDelayMs)) : null,
+      autoSyncOnConnect: autoSyncOnConnect !== undefined ? Boolean(autoSyncOnConnect) : null,
+      autoFailover: autoFailover !== undefined ? Boolean(autoFailover) : null,
+      warmupEnabled: warmupEnabled !== undefined ? Boolean(warmupEnabled) : null,
+      shouldStartWarmup,
+      failoverPriority: failoverPriority !== undefined ? Math.max(1, Math.min(99, Number(failoverPriority))) : null,
+      notes: notes !== undefined ? String(notes) : null,
+    });
     const rt = await sessionManager.getRuntimeState(String(req.params.id));
     if (rt) {
       if (name) rt.name = name;
@@ -143,11 +117,8 @@ class InstancesController {
   }
 
   public async restart(req: Request, res: Response): Promise<void> {
-    const rows = await query<any>(`SELECT id FROM whatsapp_instances WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      req.params.id,
-      req.effectiveTenantId,
-    ]);
-    if (!rows.length) {
+    const found = await instancesRepository.findIdForTenant(String(req.params.id), req.effectiveTenantId!);
+    if (!found) {
       throw new NotFoundError('Chip não encontrado.');
     }
     await sessionManager.disconnectInstance(String(req.params.id)).catch(() => {});
@@ -157,11 +128,8 @@ class InstancesController {
 
   public async sendTest(req: Request, res: Response): Promise<void> {
     const tenantId = req.effectiveTenantId!;
-    const rows = await query<any>(`SELECT id, name FROM whatsapp_instances WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      req.params.id,
-      tenantId,
-    ]);
-    if (!rows.length) {
+    const found = await instancesRepository.findIdForTenant(String(req.params.id), tenantId);
+    if (!found) {
       throw new NotFoundError('Chip não encontrado.');
     }
     const { to, text } = req.body as z.infer<typeof sendTestSchema>;
@@ -171,18 +139,13 @@ class InstancesController {
       throw new ValidationError('Este chip precisa estar Conectado para enviar testes.');
     }
     await sendQueue.sendHumanizedText(rt.id, rt.sock, targetJid, text, { simulateTyping: true });
-    await exec(`UPDATE whatsapp_instances SET daily_sent_count = daily_sent_count + 1 WHERE id = ?`, [rt.id]).catch(
-      () => {}
-    );
-    res.json({ success: true, to: targetJid, chipName: rows[0].name });
+    await instancesRepository.incrementDailySentCount(rt.id).catch(() => {});
+    res.json({ success: true, to: targetJid, chipName: found.name });
   }
 
   public async connect(req: Request, res: Response): Promise<void> {
-    const rows = await query<any>(`SELECT id FROM whatsapp_instances WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      req.params.id,
-      req.effectiveTenantId,
-    ]);
-    if (!rows.length) {
+    const found = await instancesRepository.findIdForTenant(String(req.params.id), req.effectiveTenantId!);
+    if (!found) {
       throw new NotFoundError('Chip não encontrado.');
     }
     const forceFresh = req.body?.forceFresh !== undefined ? Boolean(req.body.forceFresh) : true;
@@ -191,11 +154,8 @@ class InstancesController {
   }
 
   public async pairingCode(req: Request, res: Response): Promise<void> {
-    const rows = await query<any>(`SELECT id FROM whatsapp_instances WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      req.params.id,
-      req.effectiveTenantId,
-    ]);
-    if (!rows.length) {
+    const found = await instancesRepository.findIdForTenant(String(req.params.id), req.effectiveTenantId!);
+    if (!found) {
       throw new NotFoundError('Chip não encontrado.');
     }
     const pairingCode = await sessionManager.requestPairingCode(
@@ -206,11 +166,8 @@ class InstancesController {
   }
 
   public async disconnect(req: Request, res: Response): Promise<void> {
-    const rows = await query<any>(`SELECT id FROM whatsapp_instances WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      req.params.id,
-      req.effectiveTenantId,
-    ]);
-    if (!rows.length) {
+    const found = await instancesRepository.findIdForTenant(String(req.params.id), req.effectiveTenantId!);
+    if (!found) {
       throw new NotFoundError('Chip não encontrado.');
     }
     await sessionManager.disconnectInstance(String(req.params.id));
@@ -218,11 +175,8 @@ class InstancesController {
   }
 
   public async syncGroups(req: Request, res: Response): Promise<void> {
-    const rows = await query<any>(`SELECT id FROM whatsapp_instances WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      req.params.id,
-      req.effectiveTenantId,
-    ]);
-    if (!rows.length) {
+    const found = await instancesRepository.findIdForTenant(String(req.params.id), req.effectiveTenantId!);
+    if (!found) {
       throw new NotFoundError('Chip não encontrado.');
     }
     try {
@@ -234,11 +188,8 @@ class InstancesController {
   }
 
   public async autoPromote(req: Request, res: Response): Promise<void> {
-    const rows = await query<any>(`SELECT id FROM whatsapp_instances WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      req.params.id,
-      req.effectiveTenantId,
-    ]);
-    if (!rows.length) {
+    const found = await instancesRepository.findIdForTenant(String(req.params.id), req.effectiveTenantId!);
+    if (!found) {
       throw new NotFoundError('Chip não encontrado.');
     }
     const groupJids = Array.isArray(req.body?.groupJids) ? req.body.groupJids : undefined;
@@ -257,16 +208,13 @@ class InstancesController {
   public async remove(req: Request, res: Response): Promise<void> {
     const tenantId = req.effectiveTenantId!;
     const instanceId = String(req.params.id);
-    const rows = await query<any>(`SELECT id FROM whatsapp_instances WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      instanceId,
-      tenantId,
-    ]);
-    if (!rows.length) {
+    const found = await instancesRepository.findIdForTenant(instanceId, tenantId);
+    if (!found) {
       throw new NotFoundError('Chip não encontrado.');
     }
     await sessionManager.disconnectInstance(instanceId).catch(() => {});
     await clearInstanceAuthState(instanceId);
-    await exec(`DELETE FROM whatsapp_instances WHERE id = ? AND tenant_id = ?`, [instanceId, tenantId]);
+    await instancesRepository.deleteById(instanceId, tenantId);
     res.json({ success: true });
   }
 
@@ -280,13 +228,8 @@ class InstancesController {
       });
       return;
     }
-    const webhooks = await query<any>(`SELECT * FROM webhooks WHERE tenant_id = ? ORDER BY created_at DESC`, [
-      req.effectiveTenantId,
-    ]);
-    const apiKeys = await query<any>(
-      `SELECT id, name, key_prefix, is_active, last_used_at, created_at FROM api_keys WHERE tenant_id = ? ORDER BY created_at DESC`,
-      [req.effectiveTenantId]
-    );
+    const webhooks = await auditRepository.listWebhooks(req.effectiveTenantId!);
+    const apiKeys = await auditRepository.listApiKeys(req.effectiveTenantId!);
     res.json({
       success: true,
       apiAccessRestricted: false,
@@ -320,10 +263,16 @@ class InstancesController {
       throw new ValidationError('URL pública HTTP/HTTPS válida obrigatória (endereços internos bloqueados).');
     }
     const encryptedSecret = secret ? cryptoService.encrypt(String(secret).trim()) : null;
-    await exec(
-      `INSERT INTO webhooks (id, tenant_id, name, url, secret, events_json, is_active) VALUES (?, ?, ?, ?, ?, ?, TRUE)`,
-      [id, req.effectiveTenantId, name || 'Webhook OpenWA', cleanUrl, encryptedSecret, JSON.stringify(events || ['*'])]
-    );
+    await auditRepository.createWebhook({
+      id,
+      tenantId: req.effectiveTenantId!,
+      name: name || 'Webhook OpenWA',
+      url: cleanUrl,
+      secret: encryptedSecret,
+      headersJson: '{}',
+      eventsJson: JSON.stringify(events || ['*']),
+      retryCount: 3,
+    });
     res.json({ success: true, id });
   }
 
@@ -331,7 +280,7 @@ class InstancesController {
     if (req.isImpersonating) {
       throw new ForbiddenError('Modo Admin: não é permitido gerenciar APIs/webhooks privados do usuário.');
     }
-    await exec(`DELETE FROM webhooks WHERE id = ? AND tenant_id = ?`, [req.params.id, req.effectiveTenantId]);
+    await auditRepository.deleteWebhook(req.params.id, req.effectiveTenantId!);
     res.json({ success: true });
   }
 
@@ -343,10 +292,13 @@ class InstancesController {
     const keyHash = crypto.createHash('sha256').update(rawKey).digest('hex');
     const keyPrefix = `${rawKey.slice(0, 12)}...`;
     const id = uuidv4();
-    await exec(
-      `INSERT INTO api_keys (id, tenant_id, name, key_hash, key_prefix, is_active) VALUES (?, ?, ?, ?, ?, TRUE)`,
-      [id, req.effectiveTenantId, req.body?.name || 'Chave Gateway REST', keyHash, keyPrefix]
-    );
+    await auditRepository.createApiKey({
+      id,
+      tenantId: req.effectiveTenantId!,
+      name: req.body?.name || 'Chave Gateway REST',
+      keyHash,
+      keyPrefix,
+    });
     res.json({ success: true, id, rawKey, keyPrefix });
   }
 
@@ -354,7 +306,7 @@ class InstancesController {
     if (req.isImpersonating) {
       throw new ForbiddenError('Modo Admin: não é permitido remover chaves de API do usuário.');
     }
-    await exec(`DELETE FROM api_keys WHERE id = ? AND tenant_id = ?`, [req.params.id, req.effectiveTenantId]);
+    await auditRepository.deleteApiKey(req.params.id, req.effectiveTenantId!);
     res.json({ success: true });
   }
 
@@ -366,15 +318,13 @@ class InstancesController {
   public async updateCirculationConfig(req: Request, res: Response): Promise<void> {
     const tenantId = req.effectiveTenantId!;
     const config = sessionManager.setCirculationConfig(tenantId, req.body || {});
-    const rows = await query<any>(`SELECT global_settings_json FROM tenants WHERE id = ? LIMIT 1`, [tenantId]).catch(
-      () => []
-    );
+    const gsJson = await tenantRepository.getGlobalSettingsJson(tenantId).catch(() => null);
     let existing: Record<string, any> = {};
     try {
-      existing = rows[0]?.global_settings_json ? JSON.parse(rows[0].global_settings_json) : {};
+      existing = gsJson ? JSON.parse(gsJson) : {};
     } catch {}
     existing.multiChipCirculation = config;
-    await exec(`UPDATE tenants SET global_settings_json = ? WHERE id = ?`, [JSON.stringify(existing), tenantId]);
+    await tenantRepository.updateGlobalSettingsJson(tenantId, JSON.stringify(existing));
     res.json({ success: true, config });
   }
 
@@ -387,11 +337,8 @@ class InstancesController {
   public async updateBotProfilePicture(req: Request, res: Response): Promise<void> {
     const tenantId = req.effectiveTenantId!;
     const instanceId = String(req.params.id);
-    const rows = await query<any>(`SELECT id, name FROM whatsapp_instances WHERE id = ? AND tenant_id = ? LIMIT 1`, [
-      instanceId,
-      tenantId,
-    ]);
-    if (!rows.length) {
+    const found = await instancesRepository.findIdForTenant(instanceId, tenantId);
+    if (!found) {
       throw new NotFoundError('Chip não encontrado.');
     }
     const rawBase64 = String(req.body?.imageBase64 || '').trim();

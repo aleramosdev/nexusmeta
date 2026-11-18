@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
-import { exec, query } from '../../../BD/connection.js';
+import { whatsappIdentityRepository } from '../../repositories/whatsappIdentityRepository.js';
 
 export interface ResolvedIdentity {
   originalJid: string;
@@ -63,15 +63,14 @@ class JidResolver {
 
     if (rawLid) {
       try {
-        await exec(
-          `INSERT INTO jid_mappings (id, tenant_id, lid, phone_jid, phone_number, push_name)
-           VALUES (?, ?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE
-             phone_jid = COALESCE(VALUES(phone_jid), phone_jid),
-             phone_number = COALESCE(VALUES(phone_number), phone_number),
-             push_name = COALESCE(VALUES(push_name), push_name)`,
-          [uuidv4(), tenantId, rawLid, phoneJid, cleanPhone || null, pushName]
-        );
+        await whatsappIdentityRepository.upsertJidMapping({
+          id: uuidv4(),
+          tenantId,
+          lid: rawLid,
+          phoneJid,
+          phoneNumber: cleanPhone || null,
+          pushName,
+        });
       } catch {}
     }
   }
@@ -110,16 +109,13 @@ class JidResolver {
     }
 
     try {
-      const rows = await query<any>(
-        `SELECT lid, phone_jid, phone_number, push_name FROM jid_mappings WHERE tenant_id = ? AND lid = ? LIMIT 1`,
-        [tenantId, normalizedLid]
-      );
-      if (rows.length > 0 && rows[0].phone_number) {
+      const mapping = await whatsappIdentityRepository.findJidMappingByLid(tenantId, normalizedLid);
+      if (mapping && mapping.phone_number) {
         const entry = {
           lid: normalizedLid,
-          phoneJid: rows[0].phone_jid || `${rows[0].phone_number}@s.whatsapp.net`,
-          phoneNumber: rows[0].phone_number,
-          pushName: rows[0].push_name || null,
+          phoneJid: mapping.phone_jid || `${mapping.phone_number}@s.whatsapp.net`,
+          phoneNumber: mapping.phone_number,
+          pushName: mapping.push_name || null,
         };
         this.memCache.set(`${tenantId}:${normalizedLid}`, entry);
         return {

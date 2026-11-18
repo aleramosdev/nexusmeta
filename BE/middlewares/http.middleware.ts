@@ -3,7 +3,7 @@ import zlib from 'node:zlib';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { z, type ZodSchema } from 'zod';
 import { env } from '../config/env.js';
-import { logger, logSecurityEvent, requestContextStorage } from '../services/audit/logger.js';
+import { getRequestContext, logger, logSecurityEvent, requestContextStorage } from '../services/audit/logger.js';
 
 export class AppError extends Error {
   public readonly status: number;
@@ -77,7 +77,7 @@ export function validateRequest<
         req.query = schemas.query.parse(req.query);
       }
       if (schemas.body) {
-        req.body = schemas.body.parse(req.body);
+        req.body = schemas.body.parse(req.body ?? {});
       }
       next();
     } catch (err) {
@@ -189,20 +189,24 @@ export function globalErrorHandler(err: any, req: Request, res: Response, _next:
 
   const status = Number(err?.status || err?.statusCode) || 500;
   const code = err?.code || (status >= 500 ? 'INTERNAL_ERROR' : 'REQUEST_ERROR');
+  const requestId = getRequestContext()?.requestId;
 
   if (status >= 500) {
-    logger.error({ err: err?.message || err, stack: err?.stack, path: req.originalUrl }, '[HTTP 500]');
+    logger.error({ requestId, err: err?.message || err, stack: err?.stack, path: req.originalUrl }, '[HTTP 500]');
   }
 
   const safeError =
-    status >= 500 && env.nodeEnv === 'production'
-      ? 'Erro interno no servidor.'
-      : err?.message || 'Erro interno no servidor.';
+    status >= 500
+      ? env.nodeEnv === 'production'
+        ? 'Erro interno no servidor.'
+        : err?.message || 'Erro interno no servidor.'
+      : err?.message || 'Requisição inválida.';
 
   res.status(status).json({
     success: false,
     code,
     error: safeError,
+    ...(requestId ? { requestId } : {}),
     ...(err?.details && status < 500 ? { details: err.details } : {}),
   });
 }
