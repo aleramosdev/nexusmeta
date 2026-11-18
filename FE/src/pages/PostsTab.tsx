@@ -116,6 +116,27 @@ export function PostsTab() {
   const [templatesCatalog, setTemplatesCatalog] = useState<PostTemplatePreset[]>([]);
   const [bulkImportOpen, setBulkImportOpen] = useState(false);
   const [promoModalOpen, setPromoModalOpen] = useState(false);
+  const [communityLinksModalOpen, setCommunityLinksModalOpen] = useState(false);
+  const [fetchingCommunityLinks, setFetchingCommunityLinks] = useState(false);
+  const [communityLinksResult, setCommunityLinksResult] = useState<{
+    communities: Array<{
+      id: string;
+      name: string;
+      inviteUrl: string | null;
+      groupName: string | null;
+      groupJid: string | null;
+      groupsCount: number;
+      totalParticipants: number;
+      source: 'cached' | 'live' | 'missing';
+      error?: string;
+    }>;
+    linksText: string;
+    urlsOnlyText: string;
+    totalCommunities: number;
+    totalFound: number;
+    newlyFetched: number;
+    rateLimited: boolean;
+  } | null>(null);
   const [bulkRawText, setBulkRawText] = useState('');
   const [bulkUseAi, setBulkUseAi] = useState(true);
   const [bulkAppendUtm, setBulkAppendUtm] = useState(true);
@@ -679,6 +700,34 @@ export function PostsTab() {
             <span>Atualizar</span>
           </RippleButton>
           <RippleButton
+            variant="secondary"
+            disabled={fetchingCommunityLinks}
+            onClick={async () => {
+              setFetchingCommunityLinks(true);
+              setCommunityLinksModalOpen(true);
+              try {
+                const res = await apiFetch<NonNullable<typeof communityLinksResult>>(
+                  '/api/posts/community-links/fetch',
+                  { method: 'POST' }
+                );
+                setCommunityLinksResult(res);
+                showMsg(
+                  res.rateLimited ? 'err' : 'ok',
+                  res.rateLimited
+                    ? `Obtidos ${res.totalFound}/${res.totalCommunities} links (pausado por limite temporário do WhatsApp).`
+                    : `${res.totalFound} de ${res.totalCommunities} comunidade(s) com link pronto${res.newlyFetched > 0 ? ` (${res.newlyFetched} novo(s) ao vivo)` : ''}.`
+                );
+              } catch (err: any) {
+                showMsg('err', err?.message || 'Erro ao buscar links das comunidades.');
+              } finally {
+                setFetchingCommunityLinks(false);
+              }
+            }}
+          >
+            <AnimatedIconsax name="link" size={16} spinning={fetchingCommunityLinks} />
+            <span>{fetchingCommunityLinks ? 'Buscando Links...' : 'Pegar Links das Comunidades'}</span>
+          </RippleButton>
+          <RippleButton
             variant="primary"
             onClick={() => {
               setEditingList(null);
@@ -956,6 +1005,29 @@ export function PostsTab() {
                 <RippleButton size="sm" variant="primary" onClick={() => setPromoModalOpen(true)}>
                   <AnimatedIconsax name="share" size={14} />
                   <span>Divulgar Meus Grupos &amp; Comunidades (IA)</span>
+                </RippleButton>
+                <RippleButton
+                  size="sm"
+                  variant="secondary"
+                  disabled={fetchingCommunityLinks}
+                  onClick={async () => {
+                    setFetchingCommunityLinks(true);
+                    setCommunityLinksModalOpen(true);
+                    try {
+                      const res = await apiFetch<NonNullable<typeof communityLinksResult>>(
+                        '/api/posts/community-links/fetch',
+                        { method: 'POST' }
+                      );
+                      setCommunityLinksResult(res);
+                    } catch (err: any) {
+                      showMsg('err', err?.message || 'Erro ao buscar links das comunidades.');
+                    } finally {
+                      setFetchingCommunityLinks(false);
+                    }
+                  }}
+                >
+                  <AnimatedIconsax name="link" size={14} spinning={fetchingCommunityLinks} />
+                  <span>Pegar Links das Comunidades</span>
                 </RippleButton>
                 <RippleButton size="sm" variant="secondary" onClick={() => setTemplatesOpen(true)}>
                   <AnimatedIconsax name="note" size={14} />
@@ -1771,6 +1843,180 @@ export function PostsTab() {
         }}
         onFeedback={(fb) => showMsg(fb.type, fb.text)}
       />
+
+      {/* Modal: Pegar Todos os Links das Comunidades */}
+      <AnimatedSheet
+        open={communityLinksModalOpen}
+        onClose={() => setCommunityLinksModalOpen(false)}
+        title="Links de Todas as Comunidades"
+        subtitle="Busca em cache e consulta ao vivo no WhatsApp (com cadência anti-rate-limit) para reunir todos os links de convite das suas comunidades."
+        icon="link"
+        size="xl"
+        footer={
+          <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+            <div className="flex flex-wrap items-center gap-2">
+              <RippleButton
+                variant="secondary"
+                disabled={fetchingCommunityLinks}
+                onClick={async () => {
+                  setFetchingCommunityLinks(true);
+                  try {
+                    const res = await apiFetch<NonNullable<typeof communityLinksResult>>(
+                      '/api/posts/community-links/fetch',
+                      { method: 'POST' }
+                    );
+                    setCommunityLinksResult(res);
+                    showMsg(
+                      res.rateLimited ? 'err' : 'ok',
+                      `${res.totalFound} de ${res.totalCommunities} comunidade(s) com link pronto.`
+                    );
+                  } catch (err: any) {
+                    showMsg('err', err?.message || 'Erro ao atualizar links das comunidades.');
+                  } finally {
+                    setFetchingCommunityLinks(false);
+                  }
+                }}
+              >
+                <AnimatedIconsax name="refresh" size={14} spinning={fetchingCommunityLinks} />
+                <span>{fetchingCommunityLinks ? 'Buscando...' : 'Atualizar Links'}</span>
+              </RippleButton>
+              {selectedList && (
+                <RippleButton
+                  variant="primary"
+                  disabled={!communityLinksResult?.totalFound}
+                  onClick={() => {
+                    setCommunityLinksModalOpen(false);
+                    setPromoModalOpen(true);
+                  }}
+                >
+                  <AnimatedIconsax name="share" size={14} />
+                  <span>Divulgar na Lista ({selectedList.name})</span>
+                </RippleButton>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <RippleButton
+                variant="secondary"
+                disabled={!communityLinksResult?.urlsOnlyText}
+                onClick={async () => {
+                  if (!communityLinksResult?.urlsOnlyText) return;
+                  await navigator.clipboard?.writeText(communityLinksResult.urlsOnlyText);
+                  showMsg('ok', `${communityLinksResult.totalFound} link(s) copiado(s) (somente URLs)!`);
+                }}
+              >
+                <AnimatedIconsax name="copy" size={14} />
+                <span>Copiar Só os Links</span>
+              </RippleButton>
+              <RippleButton
+                variant="primary"
+                disabled={!communityLinksResult?.linksText}
+                onClick={async () => {
+                  if (!communityLinksResult?.linksText) return;
+                  await navigator.clipboard?.writeText(communityLinksResult.linksText);
+                  showMsg('ok', `${communityLinksResult.totalFound} comunidade(s) copiada(s) com nome + link!`);
+                }}
+              >
+                <AnimatedIconsax name="copy" size={14} />
+                <span>Copiar Todos (Nome + Link)</span>
+              </RippleButton>
+            </div>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          {fetchingCommunityLinks && !communityLinksResult ? (
+            <div className="p-8 text-center text-xs text-[var(--muted)]">
+              Consultando comunidades e links de convite no WhatsApp...
+            </div>
+          ) : !communityLinksResult ? (
+            <div className="p-8 text-center text-xs text-[var(--muted)]">
+              Clique em &quot;Atualizar Links&quot; para buscar os links das suas comunidades.
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-3 gap-2">
+                <div className="p-3 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)]">
+                  <div className="text-[11px] text-[var(--muted)]">Comunidades</div>
+                  <div className="text-lg font-extrabold text-[var(--foreground)]">
+                    {communityLinksResult.totalCommunities}
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30">
+                  <div className="text-[11px] text-emerald-300">Links Prontos</div>
+                  <div className="text-lg font-extrabold text-emerald-400">
+                    {communityLinksResult.totalFound}
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)]">
+                  <div className="text-[11px] text-[var(--muted)]">Obtidos Agora</div>
+                  <div className="text-lg font-extrabold text-[var(--accent)]">
+                    {communityLinksResult.newlyFetched}
+                  </div>
+                </div>
+              </div>
+
+              {communityLinksResult.rateLimited && (
+                <div className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 text-xs text-amber-300">
+                  O WhatsApp aplicou limite temporário (rate-overlimit) em parte das consultas. Os links já obtidos foram salvos; aguarde ~1 minuto e clique em &quot;Atualizar Links&quot; para pegar os restantes.
+                </div>
+              )}
+
+              {communityLinksResult.communities.length === 0 ? (
+                <div className="p-6 text-center text-xs text-[var(--muted)] border border-dashed border-[var(--border)] rounded-xl">
+                  Nenhuma comunidade sincronizada ainda. Sincronize seus grupos na aba Comunidades &amp; Grupos primeiro.
+                </div>
+              ) : (
+                <div className="max-h-96 overflow-y-auto space-y-2 pr-1">
+                  {communityLinksResult.communities.map((comm) => (
+                    <div
+                      key={comm.id}
+                      className="p-3 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)] flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-bold text-[var(--foreground)] truncate">{comm.name}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] text-[10px] text-[var(--muted)]">
+                            {comm.groupsCount} grupo(s) • {comm.totalParticipants} membros
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                              comm.source === 'live'
+                                ? 'bg-emerald-500/15 text-emerald-400'
+                                : comm.source === 'cached'
+                                  ? 'bg-sky-500/15 text-sky-400'
+                                  : 'bg-rose-500/15 text-rose-400'
+                            }`}
+                          >
+                            {comm.source === 'live' ? 'Ao Vivo' : comm.source === 'cached' ? 'Salvo' : 'Sem Link'}
+                          </span>
+                        </div>
+                        {comm.inviteUrl ? (
+                          <div className="text-[11px] font-mono text-[var(--accent)] truncate">{comm.inviteUrl}</div>
+                        ) : (
+                          <div className="text-[11px] text-rose-400">{comm.error || 'Link indisponível'}</div>
+                        )}
+                      </div>
+                      {comm.inviteUrl && (
+                        <RippleButton
+                          size="sm"
+                          variant="secondary"
+                          onClick={async () => {
+                            await navigator.clipboard?.writeText(comm.inviteUrl!);
+                            showMsg('ok', `Link de "${comm.name}" copiado!`);
+                          }}
+                        >
+                          <AnimatedIconsax name="copy" size={13} />
+                          <span>Copiar</span>
+                        </RippleButton>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </AnimatedSheet>
     </div>
   );
 }

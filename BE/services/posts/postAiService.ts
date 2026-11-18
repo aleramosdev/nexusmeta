@@ -8,7 +8,8 @@ import type {
 } from '../../types/index.js';
 import { aiRouterService } from '../ai/aiRouterService.js';
 import { aiUsageService } from '../ai/aiUsageService.js';
-import { mergeGroupConfig } from '../whatsapp/groupHelper.js';
+import { mergeGroupConfig, persistGroupInviteLink } from '../whatsapp/groupHelper.js';
+import { sessionManager } from '../whatsapp/sessionManager.js';
 import { postMediaService } from './postMediaService.js';
 
 const URL_REGEX = /https?:\/\/[^\s<>()]+/gi;
@@ -1027,6 +1028,220 @@ class PostAiService {
     const destinationCompliance = groupRows.map((g) => this.evaluateDestinationGroupCompliance(g));
 
     return { communities, adminGroups, destinationCompliance };
+  }
+
+  /**
+   * Busca e persiste os links de convite (https://chat.whatsapp.com/...) de todas as Comunidades
+   * do tenant, usando cache no MySQL e consultando o WhatsApp ao vivo quando faltar link
+   * (com cadência segura anti-rate-limit).
+   */
+  public async fetchAllCommunityLinks(tenantId: string): Promise<{
+    communities: Array<{
+      id: string;
+      name: string;
+      inviteUrl: string | null;
+      groupName: string | null;
+      groupJid: string | null;
+      groupsCount: number;
+      totalParticipants: number;
+      source: 'cached' | 'live' | 'missing';
+      error?: string;
+    }>;
+    linksText: string;
+    urlsOnlyText: string;
+    totalCommunities: number;
+    totalFound: number;
+    newlyFetched: number;
+    rateLimited: boolean;
+  }> {
+    const [commRows, groupRows] = await Promise.all([
+      query<any>(`SELECT * FROM communities WHERE tenant_id = ? ORDER BY name ASC`, [tenantId]).catch(() => []),
+      query<any>(
+        `SELECT id, group_jid, name, community_id, is_community_announce, bot_is_admin, bot_role, participants_count, invite_url, instance_id
+         FROM whatsapp_groups
+         WHERE tenant_id = ?
+         ORDER BY is_community_announce DESC, bot_is_admin DESC, participants_count DESC`,
+        [tenantId]
+      ).catch(() => []),
+    ]);
+
+    const results: Array<{
+      id: string;
+      name: string;
+      inviteUrl: string | null;
+      groupName: string | null;
+      groupJid: string | null;
+      groupsCount: number;
+      totalParticipants: number;
+      source: 'cached' | 'live' | 'missing';
+      error?: string;
+    }> = [];
+
+    let newlyFetched = 0;
+    let rateLimited = false;
+    let liveAttempts = 0;
+    const MAX_LIVE_FETCHES = 25;
+
+    for (const c of commRows) {
+      const commId = String(c.id);
+      const commName = String(c.name || c.wa_parent_jid || commId);
+      const linked = groupRows.filter((g) => String(g.community_id || '') === commId);
+      const totalParticipants = linked.reduce((acc, g) => acc + Number(g.participants_count || 0), 0);
+
+      // 1. Verifica se já existe link salvo em algum grupo vinculado
+      const cachedGroup = linked.find((g) => Boolean(g.invite_url));
+      if (cachedGroup?.invite_url) {
+        results.push({
+          id: commId,
+          name: commName,
+          inviteUrl: String(cachedGroup.invite_url),
+          groupName: String(cachedGroup.name || cachedGroup.group_jid),
+          groupJid: String(cachedGroup.group_jid),
+          groupsCount: linked.length,
+          totalParticipants,
+          source: 'cached',
+        });
+        continue;
+      }
+
+      // 2. Seleciona melhor JID candidato para pedir o código de convite ao WhatsApp
+      const candidate =
+        linked.find((g) => g.is_community_announce && (g.bot_is_admin || g.bot_role === 'OWNER')) ||
+        linked.find((g) => g.bot_is_admin || g.bot_role === 'OWNER') ||
+        linked[0] ||
+        null;
+
+      const candidateJid = candidate ? String(candidate.group_jid) : c.wa_parent_jid ? String(c.wa_parent_jid) : null;
+      const preferredInstanceId = candidate?.instance_id ? String(candidate.instance_id) : undefined;
+
+      if (!candidateJid) {
+        results.push({
+          id: commId,
+          name: commName,
+          inviteUrl: null,
+          groupName: null,
+          groupJid: null,
+          groupsCount: linked.length,
+          totalParticipants,
+          source: 'missing',
+          error: 'Nenhum grupo vinculado encontrado nesta comunidade.',
+        });
+        continue;
+      }
+
+      if (rateLimited) {
+        results.push({
+          id: commId,
+          name: commName,
+          inviteUrl: null,
+          groupName: candidate ? String(candidate.name || candidateJid) : null,
+          groupJid: candidateJid,
+          groupsCount: linked.length,
+          totalParticipants,
+          source: 'missing',
+          error: 'Pausado por proteção anti-rate-limit do WhatsApp. Tente novamente em instantes.',
+        });
+        continue;
+      }
+
+      if (liveAttempts >= MAX_LIVE_FETCHES) {
+        results.push({
+          id: commId,
+          name: commName,
+          inviteUrl: null,
+          groupName: candidate ? String(candidate.name || candidateJid) : null,
+          groupJid: candidateJid,
+          groupsCount: linked.length,
+          totalParticipants,
+          source: 'missing',
+          error: 'Limite de segurança por lote atingido. Clique novamente para buscar o restante.',
+        });
+        continue;
+      }
+
+      const resolved = await sessionManager.resolveSocketForGroup(tenantId, candidateJid, preferredInstanceId);
+      if (!resolved?.sock) {
+        results.push({
+          id: commId,
+          name: commName,
+          inviteUrl: null,
+          groupName: candidate ? String(candidate.name || candidateJid) : null,
+          groupJid: candidateJid,
+          groupsCount: linked.length,
+          totalParticipants,
+          source: 'missing',
+          error: 'Nenhum chip conectado no WhatsApp para consultar o link.',
+        });
+        continue;
+      }
+
+      liveAttempts += 1;
+      try {
+        const code = await resolved.sock.groupInviteCode(candidateJid);
+        if (code) {
+          const inviteUrl = `https://chat.whatsapp.com/${code}`;
+          await persistGroupInviteLink({ tenantId, groupJid: candidateJid, inviteCode: code, inviteUrl });
+          newlyFetched += 1;
+          results.push({
+            id: commId,
+            name: commName,
+            inviteUrl,
+            groupName: candidate ? String(candidate.name || candidateJid) : commName,
+            groupJid: candidateJid,
+            groupsCount: linked.length,
+            totalParticipants,
+            source: 'live',
+          });
+        } else {
+          results.push({
+            id: commId,
+            name: commName,
+            inviteUrl: null,
+            groupName: candidate ? String(candidate.name || candidateJid) : null,
+            groupJid: candidateJid,
+            groupsCount: linked.length,
+            totalParticipants,
+            source: 'missing',
+            error: 'WhatsApp não retornou código de convite (verifique se o bot é admin).',
+          });
+        }
+      } catch (err: any) {
+        const msg = String(err?.message || err || '');
+        if (/rate-overlimit|429/i.test(msg)) {
+          rateLimited = true;
+        }
+        results.push({
+          id: commId,
+          name: commName,
+          inviteUrl: null,
+          groupName: candidate ? String(candidate.name || candidateJid) : null,
+          groupJid: candidateJid,
+          groupsCount: linked.length,
+          totalParticipants,
+          source: 'missing',
+          error: rateLimited
+            ? 'WhatsApp limitou temporariamente (rate-overlimit). Aguarde ~1 min e tente novamente.'
+            : msg || 'Falha ao obter link (bot precisa ser admin).',
+        });
+      }
+
+      // Cadência segura entre chamadas ao WhatsApp
+      await new Promise((resolve) => setTimeout(resolve, 280));
+    }
+
+    const withLinks = results.filter((r) => Boolean(r.inviteUrl));
+    const linksText = withLinks.map((r) => `🌐 ${r.name}\n${r.inviteUrl}`).join('\n\n');
+    const urlsOnlyText = withLinks.map((r) => r.inviteUrl as string).join('\n');
+
+    return {
+      communities: results,
+      linksText,
+      urlsOnlyText,
+      totalCommunities: results.length,
+      totalFound: withLinks.length,
+      newlyFetched,
+      rateLimited,
+    };
   }
 
   /**

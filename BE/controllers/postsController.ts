@@ -498,6 +498,12 @@ class PostsController {
       list: updatedList,
     });
   }
+
+  public async fetchCommunityLinks(req: Request, res: Response) {
+    const tenantId = req.effectiveTenantId!;
+    const data = await postAiService.fetchAllCommunityLinks(tenantId);
+    res.json({ success: true, ...data });
+  }
 }
 
 export const postsController = new PostsController();

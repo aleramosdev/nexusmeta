@@ -22,6 +22,7 @@ router.use(requireAuth);
 
 router.get('/templates', postsController.listTemplates.bind(postsController));
 router.get('/promo-catalog', asyncHandler(postsController.getPromoCatalog.bind(postsController)));
+router.post('/community-links/fetch', asyncHandler(postsController.fetchCommunityLinks.bind(postsController)));
 
 // Listas de Postagem (Playlists / Campanhas)
 router.get('/lists', asyncHandler(postsController.listLists.bind(postsController)));

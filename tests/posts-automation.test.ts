@@ -9,6 +9,7 @@ const {
   mockDispatchLogsStore,
   mockCleanupsStore,
   mockGroupsStore,
+  mockCommunitiesStore,
   mockSockSendMessage,
   mockGroupMetadata,
   mockResolveSocketForGroup,
@@ -20,6 +21,7 @@ const {
   mockDispatchLogsStore: [] as any[],
   mockCleanupsStore: new Map<string, any>(),
   mockGroupsStore: new Map<string, any>(),
+  mockCommunitiesStore: new Map<string, any>(),
   mockSockSendMessage: vi.fn(async (jid: string, payload: any) => ({
     key: { id: `wa-msg-${Date.now()}-${Math.random()}`, remoteJid: jid, fromMe: true },
     payload,
@@ -82,6 +84,9 @@ vi.mock('../BD/connection.js', () => ({
     }
     if (s.includes('FROM post_media_assets') && s.includes('WHERE tenant_id = ?')) {
       return Array.from(mockMediaStore.values()).filter((m) => m.tenant_id === params[0]);
+    }
+    if (s.includes('FROM communities')) {
+      return Array.from(mockCommunitiesStore.values()).filter((c) => c.tenant_id === params[0]);
     }
     if (s.includes('FROM whatsapp_groups')) {
       return Array.from(mockGroupsStore.values()).filter((g) => g.tenant_id === params[0]);
@@ -733,5 +738,75 @@ describe('Central de Postagens Automáticas & Estúdio IA', () => {
       '1203630001@g.us',
       expect.objectContaining({ delete: expect.any(Object) })
     );
+  });
+
+  it('busca todos os links das comunidades (cache + ao vivo via WhatsApp) no endpoint /api/posts/community-links/fetch', async () => {
+    mockCommunitiesStore.clear();
+    mockCommunitiesStore.set('comm-1', {
+      id: 'comm-1',
+      tenant_id: 'tenant-posts-1',
+      name: 'Comunidade Alpha',
+      wa_parent_jid: '1203630091@g.us',
+    });
+    mockCommunitiesStore.set('comm-2', {
+      id: 'comm-2',
+      tenant_id: 'tenant-posts-1',
+      name: 'Comunidade Beta',
+      wa_parent_jid: '1203630092@g.us',
+    });
+
+    mockGroupsStore.set('grp-c1', {
+      id: 'grp-c1',
+      tenant_id: 'tenant-posts-1',
+      group_jid: '1203630011@g.us',
+      name: 'Avisos Alpha',
+      community_id: 'comm-1',
+      is_community_announce: 1,
+      bot_is_admin: 1,
+      bot_role: 'ADMIN',
+      participants_count: 120,
+      invite_url: 'https://chat.whatsapp.com/CACHEDALPHA1',
+      instance_id: 'inst-1',
+    });
+    mockGroupsStore.set('grp-c2', {
+      id: 'grp-c2',
+      tenant_id: 'tenant-posts-1',
+      group_jid: '1203630022@g.us',
+      name: 'Avisos Beta',
+      community_id: 'comm-2',
+      is_community_announce: 1,
+      bot_is_admin: 1,
+      bot_role: 'OWNER',
+      participants_count: 85,
+      invite_url: null,
+      instance_id: 'inst-1',
+    });
+
+    const mockGroupInviteCode = vi.fn(async () => 'LIVEBETA22');
+    mockResolveSocketForGroup.mockResolvedValue({
+      instanceId: 'inst-1',
+      sock: {
+        sendMessage: mockSockSendMessage,
+        groupMetadata: mockGroupMetadata,
+        groupInviteCode: mockGroupInviteCode,
+      },
+    });
+
+    const app = createApp();
+    const res = await request(app)
+      .post('/api/posts/community-links/fetch')
+      .set('Authorization', 'Bearer valid-token');
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.totalCommunities).toBe(2);
+    expect(res.body.totalFound).toBe(2);
+    expect(res.body.newlyFetched).toBe(1);
+    expect(res.body.rateLimited).toBe(false);
+    expect(mockGroupInviteCode).toHaveBeenCalledWith('1203630022@g.us');
+    expect(res.body.urlsOnlyText).toContain('https://chat.whatsapp.com/CACHEDALPHA1');
+    expect(res.body.urlsOnlyText).toContain('https://chat.whatsapp.com/LIVEBETA22');
+    expect(res.body.linksText).toContain('Comunidade Alpha');
+    expect(res.body.linksText).toContain('Comunidade Beta');
   });
 });

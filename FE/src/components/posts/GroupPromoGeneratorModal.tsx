@@ -79,6 +79,7 @@ export function GroupPromoGeneratorModal({
   const [includeDescriptionExcerpt, setIncludeDescriptionExcerpt] = useState(true);
   const [searchSource, setSearchSource] = useState('');
   const [searchDest, setSearchDest] = useState('');
+  const [fetchingCommunityLinks, setFetchingCommunityLinks] = useState(false);
 
   const loadCatalog = async () => {
     setLoading(true);
@@ -299,7 +300,36 @@ export function GroupPromoGeneratorModal({
                 )}
               </div>
             ) : (
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={fetchingCommunityLinks}
+                  onClick={async () => {
+                    setFetchingCommunityLinks(true);
+                    try {
+                      const res = await apiFetch<{
+                        totalCommunities: number;
+                        totalFound: number;
+                        newlyFetched: number;
+                        rateLimited: boolean;
+                      }>('/api/posts/community-links/fetch', { method: 'POST' });
+                      await loadCatalog();
+                      onFeedback({
+                        type: res.rateLimited ? 'err' : 'ok',
+                        text: res.rateLimited
+                          ? `Obtidos ${res.totalFound}/${res.totalCommunities} links (pausado por limite temporário).`
+                          : `${res.totalFound} de ${res.totalCommunities} comunidade(s) com link pronto (${res.newlyFetched} novo(s)).`,
+                      });
+                    } catch (err: any) {
+                      onFeedback({ type: 'err', text: err?.message || 'Erro ao buscar links das comunidades.' });
+                    } finally {
+                      setFetchingCommunityLinks(false);
+                    }
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent)]/15 text-[var(--accent)] text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {fetchingCommunityLinks ? 'Buscando Links...' : 'Pegar Todos os Links'}
+                </button>
                 <button
                   type="button"
                   onClick={() =>
