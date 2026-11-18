@@ -2198,7 +2198,7 @@ export function GroupAdvancedModal({
                     <label className="block text-[var(--muted)] mb-1">Palavras-chave (vírgula)</label>
                     <input
                       type="text"
-                      value={(draftConfig.aiKeywords || []).join(', ')}
+                      value={(Array.isArray(draftConfig.aiKeywords) ? draftConfig.aiKeywords : []).join(', ')}
                       onChange={(e) =>
                         setDraftConfig({
                           ...draftConfig,
