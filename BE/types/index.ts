@@ -85,9 +85,20 @@ export interface GroupConfig {
   disabledCommandKeys?: string[];
   commandOverrides?: Record<string, GroupCommandOverride>;
   disabledModules?: string[];
+  adminOnlyCommands?: boolean;
 
   // Apresentacao & Boas-vindas encorpadas
   welcomeBannerEnabled: boolean;
+  welcomeCard?: {
+    enabled: boolean;
+    goodbyeEnabled: boolean;
+    theme: 'emerald' | 'cyber' | 'gold' | 'minimal';
+    customBgUrl: string | null;
+    titleText: string;
+    subtitleText: string;
+    goodbyeText: string;
+    autoDeleteSeconds: number;
+  };
   presentationEnabled: boolean;
   presentationMinutes: number;
   presentationActionOnExpire: 'kick' | 'warn_only' | 'notify_admins' | 'on_hold';
@@ -128,6 +139,7 @@ export interface GroupConfig {
   blockFrequentForwards: boolean;
   blockHiddenMentions: boolean;
 
+  blockImage?: boolean;
   blockAudio: boolean;
   blockVideo: boolean;
   blockSticker: boolean;

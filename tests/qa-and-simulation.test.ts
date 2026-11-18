@@ -1611,10 +1611,10 @@ describe('Simulacao Completa do Bot WhatsApp (Ataques, N8N/Mod, DDI, NSFW, QR, I
     }
   });
 
-  it('Cenario M — Auto-aprovacao de novos membros + zero historico em PV (100% Nativo) + blindagem isGroupHistoryMessage', async () => {
+  it('Cenario M — Auto-aprovacao de novos membros + Historico Nativo do WhatsApp (sem PV) + blindagem isGroupHistoryMessage', async () => {
     const defaultCfg = createDefaultGroupConfig();
     expect(defaultCfg.autoApproveJoinRequests).toBe(true);
-    expect(defaultCfg.autoSendHistoryOnJoin).toBe(false);
+    expect(defaultCfg.autoSendHistoryOnJoin).toBe(true);
 
     const { sock, sentMessages, joinDecisions } = createMockSock();
     const group = buildTestGroup({

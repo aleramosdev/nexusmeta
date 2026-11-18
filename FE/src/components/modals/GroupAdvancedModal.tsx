@@ -42,6 +42,45 @@ const GROUP_SECTIONS: Array<{ id: GroupSectionId; label: string; icon: IconsaxNa
   { id: 'modules', label: 'X9, Gold, Jogos & Aluguel', icon: 'game' },
 ];
 
+const QUICK_INTRO_FIELD_OPTIONS = [
+  'Nome',
+  'Idade ou faixa etária',
+  'Cidade/Estado',
+  'Profissão/Área',
+  'Objetivo no grupo',
+  'Rede Social / @',
+  'Quem indicou',
+];
+
+function sanitizeDraftConfig(raw: any): GroupConfig {
+  const cloned = JSON.parse(JSON.stringify(raw || {}));
+  const legacyArray = Array.isArray(cloned.requireIntroFields)
+    ? cloned.requireIntroFields.map(String)
+    : null;
+  cloned.welcomeRequiredFields = Array.isArray(cloned.welcomeRequiredFields)
+    ? cloned.welcomeRequiredFields.map(String)
+    : legacyArray && legacyArray.length > 0
+      ? legacyArray
+      : ['Nome', 'Idade ou faixa etária', 'Cidade/Estado', 'Objetivo no grupo'];
+  cloned.requireIntroFields =
+    typeof cloned.requireIntroFields === 'boolean'
+      ? cloned.requireIntroFields
+      : legacyArray
+        ? legacyArray.length > 0
+        : true;
+  cloned.bannedWords = Array.isArray(cloned.bannedWords) ? cloned.bannedWords.map(String) : [];
+  cloned.aiKeywords = Array.isArray(cloned.aiKeywords) ? cloned.aiKeywords.map(String) : ['bot', 'ia'];
+  cloned.linkWhitelist = Array.isArray(cloned.linkWhitelist) ? cloned.linkWhitelist.map(String) : [];
+  cloned.blockedDdis = Array.isArray(cloned.blockedDdis) ? cloned.blockedDdis.map(String) : [];
+  cloned.disabledCommandKeys = Array.isArray(cloned.disabledCommandKeys)
+    ? cloned.disabledCommandKeys.map(String)
+    : [];
+  cloned.disabledModules = Array.isArray(cloned.disabledModules) ? cloned.disabledModules.map(String) : [];
+  cloned.autoSendHistoryOnJoin = cloned.autoSendHistoryOnJoin !== false;
+  cloned.historyMessagesCount = Number(cloned.historyMessagesCount || 25);
+  return cloned as GroupConfig;
+}
+
 export interface RevokeReportState {
   total: number;
   succeeded: number;
@@ -142,11 +181,22 @@ export function GroupAdvancedModal({
   const [workspaceCommands, setWorkspaceCommands] = useState<TenantCommand[]>([]);
   const [cmdSearch, setCmdSearch] = useState('');
   const [selectedGroupTplKey, setSelectedGroupTplKey] = useState<keyof GroupTemplates>('welcomeNew');
+  const [directMsgText, setDirectMsgText] = useState('');
+  const [directMsgTarget, setDirectMsgTarget] = useState('');
+  const [directMsgMentionAll, setDirectMsgMentionAll] = useState(false);
+  const [sendingDirectMsg, setSendingDirectMsg] = useState(false);
+  const [uploadingGroupPhoto, setUploadingGroupPhoto] = useState(false);
+  const [groupPresentations, setGroupPresentations] = useState<Array<any>>([]);
+  const [loadingPresentations, setLoadingPresentations] = useState(false);
+  const [introSimText, setIntroSimText] = useState(
+    'Olá pessoal! Me chamo Lucas, tenho 28 anos, moro em São Paulo e vim aprender e contribuir com a comunidade!'
+  );
+  const [sharingNativeHistory, setSharingNativeHistory] = useState(false);
 
   // Sincroniza rascunho quando o grupo selecionado ou abertura do modal mudar
   useEffect(() => {
     if (!open || !activeGroup) return;
-    const clonedConfig = JSON.parse(JSON.stringify(activeGroup.config)) as GroupConfig;
+    const clonedConfig = sanitizeDraftConfig(activeGroup.config);
     const commId = activeGroup.communityId || '';
     const instId = activeGroup.assignedInstanceId || '';
     const adminOv = activeGroup.adminGroupJidOverride || '';
@@ -168,6 +218,7 @@ export function GroupAdvancedModal({
     setGeneratedRules('');
     setJoinRequests([]);
     setRecentMessages([]);
+    setGroupPresentations([]);
     setStrikesList([]);
     setGroupSchedules([]);
     setTopActiveMembers([]);
@@ -202,7 +253,7 @@ export function GroupAdvancedModal({
       communityId: activeGroup.communityId || '',
       assignedInstanceId: activeGroup.assignedInstanceId || '',
       adminGroupJidOverride: activeGroup.adminGroupJidOverride || '',
-      config: activeGroup.config,
+      config: sanitizeDraftConfig(activeGroup.config),
     });
   }, [activeGroup]);
 
@@ -212,7 +263,7 @@ export function GroupAdvancedModal({
     if (activeGroupServerSig === initialSnapshot && !forceServerSyncRef.current) return;
 
     forceServerSyncRef.current = false;
-    const clonedConfig = JSON.parse(JSON.stringify(activeGroup.config)) as GroupConfig;
+    const clonedConfig = sanitizeDraftConfig(activeGroup.config);
     setDraftConfig(clonedConfig);
     setDraftCommunityId(activeGroup.communityId || '');
     setDraftInstanceId(activeGroup.assignedInstanceId || '');
@@ -226,6 +277,18 @@ export function GroupAdvancedModal({
       setPendingTargetId(null);
     }
   }, [isDirty, saveGuardBlocked]);
+
+  const loadGroupPresentations = async (groupJid: string) => {
+    setLoadingPresentations(true);
+    try {
+      const res = await apiFetch<{ members: any[] }>(
+        `/api/presentations?groupJid=${encodeURIComponent(groupJid)}`
+      ).catch(() => ({ members: [] }));
+      setGroupPresentations(res.members || []);
+    } finally {
+      setLoadingPresentations(false);
+    }
+  };
 
   const loadGroupRequestsAndHistory = async (groupId: string) => {
     setLoadingRequests(true);
@@ -266,6 +329,7 @@ export function GroupAdvancedModal({
 
   useEffect(() => {
     if (!open || !activeGroup) return;
+    if (section === 'intro') loadGroupPresentations(activeGroup.groupJid);
     if (section === 'requests') loadGroupRequestsAndHistory(activeGroup.id);
     if (section === 'engagement') loadGroupExtras(activeGroup);
     if (section === 'ops' && workspaceCommands.length === 0) {
@@ -1007,6 +1071,114 @@ export function GroupAdvancedModal({
                       </div>
                     )}
                   </div>
+
+                  {/* Envio de Mensagem Direta & Troca de Foto do Grupo pelo Painel */}
+                  <div className="pt-3 mt-3 border-t border-[var(--border)] grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
+                    <div className="p-3 rounded-xl bg-[var(--surface)] border border-[var(--border)] space-y-2">
+                      <div className="font-bold text-[var(--foreground)] flex items-center gap-1.5">
+                        <AnimatedIconsax name="send" size={14} className="text-[var(--accent)]" />
+                        <span>Enviar Mensagem Direta (Grupo ou Membro)</span>
+                      </div>
+                      <input
+                        type="text"
+                        value={directMsgTarget}
+                        onChange={(e) => setDirectMsgTarget(e.target.value)}
+                        placeholder="Vazio = Enviar no Grupo | Ou digite telefone/JID do membro"
+                        className="nwa-input text-xs"
+                      />
+                      <textarea
+                        rows={2}
+                        value={directMsgText}
+                        onChange={(e) => setDirectMsgText(e.target.value)}
+                        placeholder="Digite a mensagem para enviar pelo bot agora..."
+                        className="nwa-input text-xs"
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="flex items-center gap-1.5 text-[11px] text-[var(--muted)] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={directMsgMentionAll}
+                            onChange={(e) => setDirectMsgMentionAll(e.target.checked)}
+                            disabled={Boolean(directMsgTarget.trim())}
+                            className="accent-[var(--accent)]"
+                          />
+                          <span>Mencionar todos silenciosamente</span>
+                        </label>
+                        <RippleButton
+                          type="button"
+                          disabled={sendingDirectMsg || !directMsgText.trim()}
+                          onClick={async () => {
+                            if (!activeGroup || !directMsgText.trim()) return;
+                            setSendingDirectMsg(true);
+                            setFeedback(null);
+                            try {
+                              await apiFetch(`/api/groups/${activeGroup.id}/send-message`, {
+                                method: 'POST',
+                                body: JSON.stringify({
+                                  text: directMsgText.trim(),
+                                  targetJid: directMsgTarget.trim() || undefined,
+                                  mentionAll: directMsgMentionAll,
+                                }),
+                              });
+                              setDirectMsgText('');
+                              setFeedback({ type: 'ok', text: 'Mensagem enviada com sucesso pelo bot!' });
+                            } catch (err: any) {
+                              setFeedback({ type: 'err', text: err?.message || 'Erro ao enviar mensagem.' });
+                            } finally {
+                              setSendingDirectMsg(false);
+                            }
+                          }}
+                        >
+                          <AnimatedIconsax name="send" size={13} />
+                          <span>{sendingDirectMsg ? 'Enviando...' : 'Enviar Agora'}</span>
+                        </RippleButton>
+                      </div>
+                    </div>
+
+                    <div className="p-3 rounded-xl bg-[var(--surface)] border border-[var(--border)] space-y-2 flex flex-col justify-between">
+                      <div>
+                        <div className="font-bold text-[var(--foreground)] flex items-center gap-1.5">
+                          <AnimatedIconsax name="gallery" size={14} className="text-[var(--accent)]" />
+                          <span>Foto de Perfil do Grupo no WhatsApp</span>
+                        </div>
+                        <p className="text-[11px] text-[var(--muted)] mt-1">
+                          Envie uma imagem quadrada (JPG/PNG/WebP) para alterar a foto deste grupo diretamente pelo painel.
+                        </p>
+                      </div>
+                      <label className="inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl border border-[var(--border)] bg-[var(--surface-secondary)] hover:border-[var(--accent)] text-xs font-semibold cursor-pointer transition">
+                        <AnimatedIconsax name="upload" size={14} className="text-[var(--accent)]" />
+                        <span>{uploadingGroupPhoto ? 'Atualizando foto...' : 'Selecionar Nova Foto do Grupo'}</span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          className="hidden"
+                          disabled={uploadingGroupPhoto || !activeGroup.botIsAdmin}
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (!file || !activeGroup) return;
+                            const reader = new FileReader();
+                            reader.onload = async () => {
+                              setUploadingGroupPhoto(true);
+                              setFeedback(null);
+                              try {
+                                await apiFetch(`/api/groups/${activeGroup.id}/profile-picture`, {
+                                  method: 'POST',
+                                  body: JSON.stringify({ imageBase64: String(reader.result || '') }),
+                                });
+                                setFeedback({ type: 'ok', text: 'Foto do grupo atualizada no WhatsApp!' });
+                              } catch (err: any) {
+                                setFeedback({ type: 'err', text: err?.message || 'Erro ao atualizar foto do grupo.' });
+                              } finally {
+                                setUploadingGroupPhoto(false);
+                              }
+                            };
+                            reader.readAsDataURL(file);
+                            e.currentTarget.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </div>
                 </div>
 
                 {/* Comandos Granulares por Grupo (Sobrescrever / Desativar) */}
@@ -1092,35 +1264,207 @@ export function GroupAdvancedModal({
               </div>
             )}
 
-            {/* SEÇÃO 2: APRESENTAÇÃO & SAUDAÇÃO */}
+            {/* SEÇÃO 2: ESTÚDIO COMPLETO DE APRESENTAÇÃO & SAUDAÇÃO */}
             {section === 'intro' && (
               <div className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {/* Painel Ao Vivo da Fila de Apresentações deste Grupo */}
+                <div className="p-4 rounded-xl bg-[var(--surface-secondary)]/65 border border-[var(--border)] space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold text-[var(--foreground)] flex items-center gap-2">
+                      <AnimatedIconsax name="userTick" size={16} className="text-[var(--accent)]" />
+                      <span>Estúdio de Apresentações — Fila Ao Vivo de "{activeGroup.name}"</span>
+                    </div>
+                    <RippleButton
+                      type="button"
+                      variant="secondary"
+                      className="px-2.5 py-1"
+                      onClick={() => loadGroupPresentations(activeGroup.groupJid)}
+                      disabled={loadingPresentations}
+                    >
+                      <AnimatedIconsax name="refresh" size={13} spinning={loadingPresentations} />
+                      <span>Atualizar Fila</span>
+                    </RippleButton>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                    {[
+                      {
+                        label: 'Pendentes',
+                        count: groupPresentations.filter((m) => m.presentationStatus === 'PENDING').length,
+                        cls: 'border-amber-500/35 bg-amber-500/10 text-amber-300',
+                      },
+                      {
+                        label: 'Em Espera',
+                        count: groupPresentations.filter((m) => m.presentationStatus === 'ON_HOLD').length,
+                        cls: 'border-purple-500/35 bg-purple-500/10 text-purple-300',
+                      },
+                      {
+                        label: 'Aprovados',
+                        count: groupPresentations.filter((m) => m.presentationStatus === 'APPROVED').length,
+                        cls: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300',
+                      },
+                      {
+                        label: 'Isentos / Veteranos',
+                        count: groupPresentations.filter((m) => m.presentationStatus === 'EXEMPT').length,
+                        cls: 'border-cyan-500/35 bg-cyan-500/10 text-cyan-300',
+                      },
+                      {
+                        label: 'Rejeitados / Exp.',
+                        count: groupPresentations.filter((m) =>
+                          ['REJECTED', 'EXPIRED_WARNED', 'EXPIRED_REMOVED'].includes(m.presentationStatus)
+                        ).length,
+                        cls: 'border-rose-500/35 bg-rose-500/10 text-rose-300',
+                      },
+                    ].map((st) => (
+                      <div key={st.label} className={`p-2 rounded-lg border text-center ${st.cls}`}>
+                        <div className="text-base font-extrabold">{st.count}</div>
+                        <div className="text-[10px] opacity-90">{st.label}</div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {groupPresentations.length === 0 ? (
+                    <div className="p-3 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-[var(--muted)] text-[11px]">
+                      Nenhum membro na fila de apresentações deste grupo no momento. Quando novos integrantes entrarem com a apresentação exigida ativa, eles aparecerão aqui em tempo real.
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
+                      {groupPresentations.slice(0, 15).map((m) => {
+                        const isPendingOrHold = ['PENDING', 'ON_HOLD', 'REJECTED', 'EXPIRED_WARNED'].includes(
+                          m.presentationStatus
+                        );
+                        return (
+                          <div
+                            key={m.id}
+                            className="p-2.5 rounded-lg bg-[var(--surface)] border border-[var(--border)] flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2">
+                                <span className="font-bold text-[var(--foreground)] truncate">
+                                  {m.memberName || m.memberPhone || m.memberJid}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                    m.presentationStatus === 'APPROVED' || m.presentationStatus === 'EXEMPT'
+                                      ? 'bg-emerald-500/15 text-emerald-400'
+                                      : m.presentationStatus === 'PENDING'
+                                        ? 'bg-amber-500/15 text-amber-300'
+                                        : 'bg-rose-500/15 text-rose-300'
+                                  }`}
+                                >
+                                  {m.presentationStatus}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-[var(--muted)] truncate mt-0.5">
+                                {m.lastPresentationText || m.presentationText || 'Aguardando envio da apresentação no grupo...'}
+                              </div>
+                            </div>
+
+                            {isPendingOrHold && (
+                              <div className="flex flex-wrap items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await apiFetch(`/api/presentations/${m.id}/approve`, { method: 'POST' });
+                                    await loadGroupPresentations(activeGroup.groupJid);
+                                    setFeedback({ type: 'ok', text: `Apresentação de ${m.memberName} aprovada!` });
+                                  }}
+                                  className="px-2 py-1 rounded bg-emerald-500/20 text-emerald-300 font-semibold text-[10px] cursor-pointer hover:bg-emerald-500/30"
+                                >
+                                  Aprovar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await apiFetch(`/api/presentations/${m.id}/exempt`, { method: 'POST' });
+                                    await loadGroupPresentations(activeGroup.groupJid);
+                                    setFeedback({ type: 'ok', text: `${m.memberName} isento(a) de apresentação.` });
+                                  }}
+                                  className="px-2 py-1 rounded bg-cyan-500/20 text-cyan-300 font-semibold text-[10px] cursor-pointer hover:bg-cyan-500/30"
+                                >
+                                  Isentar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await apiFetch(`/api/presentations/${m.id}/extend`, {
+                                      method: 'POST',
+                                      body: JSON.stringify({ minutes: 60 }),
+                                    });
+                                    await loadGroupPresentations(activeGroup.groupJid);
+                                    setFeedback({ type: 'ok', text: `Prazo prorrogado em +60 min para ${m.memberName}.` });
+                                  }}
+                                  className="px-2 py-1 rounded bg-amber-500/20 text-amber-300 font-semibold text-[10px] cursor-pointer hover:bg-amber-500/30"
+                                >
+                                  +1h
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await apiFetch(`/api/presentations/${m.id}/kick`, { method: 'POST' });
+                                    await loadGroupPresentations(activeGroup.groupJid);
+                                    setFeedback({ type: 'ok', text: `${m.memberName} removido(a) do grupo.` });
+                                  }}
+                                  className="px-2 py-1 rounded bg-rose-500/20 text-rose-300 font-semibold text-[10px] cursor-pointer hover:bg-rose-500/30"
+                                >
+                                  Remover
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Chaves de Configuração da Apresentação */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <AnimatedSwitch
                     checked={draftConfig.presentationEnabled}
                     onCheckedChange={(v) => setDraftConfig({ ...draftConfig, presentationEnabled: v })}
                     label="Exigir apresentação neste grupo"
                   />
                   <AnimatedSwitch
+                    checked={Boolean(draftConfig.requireIntroFields)}
+                    onCheckedChange={(v) => setDraftConfig({ ...draftConfig, requireIntroFields: v })}
+                    label="Validar campos obrigatórios"
+                  />
+                  <AnimatedSwitch
                     checked={draftConfig.exemptVeteransFromCommunity}
                     onCheckedChange={(v) =>
                       setDraftConfig({ ...draftConfig, exemptVeteransFromCommunity: v })
                     }
-                    label="Dispensar veteranos já aprovados na comunidade"
+                    label="Dispensar veteranos da comunidade"
+                  />
+                  <AnimatedSwitch
+                    checked={draftConfig.welcomeBannerEnabled !== false}
+                    onCheckedChange={(v) => setDraftConfig({ ...draftConfig, welcomeBannerEnabled: v })}
+                    label="Enviar mensagem de boas-vindas"
                   />
                   <AnimatedSwitch
                     checked={draftConfig.pvWarningEnabled}
                     onCheckedChange={(v) => setDraftConfig({ ...draftConfig, pvWarningEnabled: v })}
-                    label="Enviar lembrete no PV antes do prazo"
+                    label="Aviso no PV antes do prazo"
+                  />
+                  <AnimatedSwitch
+                    checked={draftConfig.midwayReminderEnabled !== false}
+                    onCheckedChange={(v) => setDraftConfig({ ...draftConfig, midwayReminderEnabled: v })}
+                    label="Lembrete na metade do prazo"
+                  />
+                  <AnimatedSwitch
+                    checked={draftConfig.allowMediaPresentation !== false}
+                    onCheckedChange={(v) => setDraftConfig({ ...draftConfig, allowMediaPresentation: v })}
+                    label="Aceitar apresentação com foto/vídeo"
                   />
                   <AnimatedSwitch
                     checked={draftConfig.reactOnApproved !== false}
                     onCheckedChange={(v) => setDraftConfig({ ...draftConfig, reactOnApproved: v })}
-                    label="Reagir com ícone na mensagem aprovada"
+                    label="Reagir na mensagem aprovada"
                   />
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
                   <div>
                     <label className="block text-[var(--muted)] mb-1">Modo de Avaliação</label>
                     <select
@@ -1158,7 +1502,7 @@ export function GroupAdvancedModal({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[var(--muted)] mb-1">Prazo (minutos)</label>
+                    <label className="block text-[var(--muted)] mb-1">Prazo Total (minutos)</label>
                     <input
                       type="number"
                       min={5}
@@ -1181,43 +1525,316 @@ export function GroupAdvancedModal({
                       className="nwa-input"
                     />
                   </div>
+                  <div>
+                    <label className="block text-[var(--muted)] mb-1">Emoji ao Aprovar</label>
+                    <input
+                      type="text"
+                      maxLength={8}
+                      value={draftConfig.approvedEmoji || '✅'}
+                      onChange={(e) => setDraftConfig({ ...draftConfig, approvedEmoji: e.target.value })}
+                      placeholder="Ex: ✅, 🎉, 🔥"
+                      className="nwa-input"
+                    />
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  <div>
-                    <label className="block text-[var(--muted)] mb-1">
-                      Campos Obrigatórios (separados por vírgula)
-                    </label>
-                    <input
-                      type="text"
-                      value={(draftConfig.requireIntroFields || []).join(', ')}
-                      onChange={(e) =>
-                        setDraftConfig({
-                          ...draftConfig,
-                          requireIntroFields: e.target.value
-                            .split(',')
-                            .map((s) => s.trim())
-                            .filter(Boolean),
-                        })
-                      }
-                      placeholder="Ex: nome, idade, cidade, objetivo"
-                      className="nwa-input"
-                    />
+                {/* Seleção Rápida de Campos Obrigatórios por Chips + Input */}
+                <div className="p-3.5 rounded-xl bg-[var(--surface-secondary)]/45 border border-[var(--border)] space-y-2.5 text-xs">
+                  <div className="font-semibold text-[var(--foreground)]">
+                    Campos Exigidos na Apresentação (clique nos chips para ativar/desativar)
                   </div>
-                  <div>
-                    <label className="block text-[var(--muted)] mb-1">
-                      Critério / Instrução de Apresentação
-                    </label>
-                    <input
-                      type="text"
-                      value={draftConfig.introCriteriaPrompt || ''}
-                      onChange={(e) =>
-                        setDraftConfig({ ...draftConfig, introCriteriaPrompt: e.target.value })
-                      }
-                      placeholder="Ex: Informar nome, cidade e o que busca na comunidade"
-                      className="nwa-input"
-                    />
+                  <div className="flex flex-wrap gap-1.5">
+                    {QUICK_INTRO_FIELD_OPTIONS.map((fieldOpt) => {
+                      const currentFields = Array.isArray(draftConfig.welcomeRequiredFields)
+                        ? draftConfig.welcomeRequiredFields
+                        : [];
+                      const isSelected = currentFields.some(
+                        (f) => f.toLowerCase().trim() === fieldOpt.toLowerCase().trim()
+                      );
+                      return (
+                        <button
+                          key={fieldOpt}
+                          type="button"
+                          onClick={() => {
+                            const next = isSelected
+                              ? currentFields.filter(
+                                  (f) => f.toLowerCase().trim() !== fieldOpt.toLowerCase().trim()
+                                )
+                              : [...currentFields, fieldOpt];
+                            setDraftConfig({ ...draftConfig, welcomeRequiredFields: next });
+                          }}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition cursor-pointer ${
+                            isSelected
+                              ? 'bg-[var(--accent)]/20 border-[var(--accent)] text-[var(--accent)]'
+                              : 'bg-[var(--surface)] border-[var(--border)] text-[var(--muted)] hover:text-[var(--foreground)]'
+                          }`}
+                        >
+                          {isSelected ? `✓ ${fieldOpt}` : `+ ${fieldOpt}`}
+                        </button>
+                      );
+                    })}
                   </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <div>
+                      <label className="block text-[var(--muted)] mb-1">
+                        Lista de Campos Obrigatórios (separados por vírgula)
+                      </label>
+                      <input
+                        type="text"
+                        value={(
+                          Array.isArray(draftConfig.welcomeRequiredFields)
+                            ? draftConfig.welcomeRequiredFields
+                            : []
+                        ).join(', ')}
+                        onChange={(e) =>
+                          setDraftConfig({
+                            ...draftConfig,
+                            welcomeRequiredFields: e.target.value
+                              .split(',')
+                              .map((s) => s.trim())
+                              .filter(Boolean),
+                          })
+                        }
+                        placeholder="Ex: Nome, Idade, Cidade/Estado, Objetivo no grupo"
+                        className="nwa-input"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[var(--muted)] mb-1">
+                        Instrução / Critério Personalizado para a IA
+                      </label>
+                      <input
+                        type="text"
+                        value={draftConfig.introCriteriaPrompt || ''}
+                        onChange={(e) =>
+                          setDraftConfig({ ...draftConfig, introCriteriaPrompt: e.target.value })
+                        }
+                        placeholder="Ex: Informar nome, cidade e o que busca na comunidade"
+                        className="nwa-input"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Simulador Instantâneo de Apresentação (Teste no Próprio Estúdio) */}
+                <div className="p-3.5 rounded-xl bg-[var(--surface-secondary)]/50 border border-[var(--border)] space-y-2.5 text-xs">
+                  <div className="font-semibold text-[var(--foreground)] flex items-center gap-2">
+                    <AnimatedIconsax name="magic" size={15} className="text-[var(--accent)]" />
+                    <span>Simulador Instantâneo do Validador de Apresentações</span>
+                  </div>
+                  <input
+                    type="text"
+                    value={introSimText}
+                    onChange={(e) => setIntroSimText(e.target.value)}
+                    placeholder="Digite um exemplo de apresentação para testar a aprovação..."
+                    className="nwa-input"
+                  />
+                  {(() => {
+                    const txt = (introSimText || '').trim();
+                    const hasName = /(?:me chamo|meu nome|sou o|sou a|nome[:\s]+|\bsou\s+[A-ZÀ-Úa-zà-ú]{3,})/i.test(txt);
+                    const hasAge = /\b(?:tenho\s+)?(1[4-9]|[2-8][0-9])\s*(?:anos?|y|yo)\b/i.test(txt);
+                    const hasCity =
+                      /\b(?:moro\s+em|sou\s+d[eoa]|cidade|estado|sp|rj|mg|rs|ba|pr|sc|pe|ce|df|go|pa|am|es|mt|ms|s[aã]o\s+paulo|rio|curitiba|belo\s+horizonte|bras[ií]lia)\b/i.test(
+                        txt
+                      );
+                    const hasGoal =
+                      /\b(?:trabalho|profiss[aã]o|estudante|empreendedor|objetivo|busco|procuro|vim|aprender|contribuir|gosto|atuo|estudo|curto)\b/i.test(
+                        txt
+                      );
+                    const score =
+                      (hasName ? 2.2 : 0) + (hasAge ? 2.0 : 0) + (hasCity ? 1.5 : 0) + (hasGoal ? 1.5 : 0);
+                    const minScore = draftConfig.requireIntroFields ? 3.4 : 2.2;
+                    const wouldApprove = txt.length >= 12 && score >= minScore;
+
+                    return (
+                      <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-[var(--surface)] border border-[var(--border)]">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className={hasName ? 'text-emerald-400 font-semibold' : 'text-zinc-500'}>
+                            {hasName ? '✓ Nome' : '○ Nome'}
+                          </span>
+                          <span>•</span>
+                          <span className={hasAge ? 'text-emerald-400 font-semibold' : 'text-zinc-500'}>
+                            {hasAge ? '✓ Idade' : '○ Idade'}
+                          </span>
+                          <span>•</span>
+                          <span className={hasCity ? 'text-emerald-400 font-semibold' : 'text-zinc-500'}>
+                            {hasCity ? '✓ Cidade/UF' : '○ Cidade/UF'}
+                          </span>
+                          <span>•</span>
+                          <span className={hasGoal ? 'text-emerald-400 font-semibold' : 'text-zinc-500'}>
+                            {hasGoal ? '✓ Objetivo/Área' : '○ Objetivo/Área'}
+                          </span>
+                        </div>
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                            wouldApprove
+                              ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                              : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                          }`}
+                        >
+                          {wouldApprove
+                            ? '✓ Seria APROVADA automaticamente (0 Tokens)'
+                            : '⏳ Incompleta — Aguardaria mais dados ou IA'}
+                        </span>
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* Editor Visual de Boas-Vindas & Saída com Imagem */}
+                <div className="p-4 rounded-xl bg-[var(--surface-secondary)]/55 border border-[var(--border)] space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold text-[var(--foreground)] flex items-center gap-2">
+                      <AnimatedIconsax name="gallery" size={16} className="text-[var(--accent)]" />
+                      <span>Editor Visual de Boas-Vindas &amp; Saída (Cartão com Foto)</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <AnimatedSwitch
+                        checked={Boolean(draftConfig.welcomeCard?.enabled)}
+                        onCheckedChange={(v) =>
+                          setDraftConfig({
+                            ...draftConfig,
+                            welcomeCard: {
+                              enabled: v,
+                              goodbyeEnabled: Boolean(draftConfig.welcomeCard?.goodbyeEnabled),
+                              theme: draftConfig.welcomeCard?.theme || 'emerald',
+                              customBgUrl: draftConfig.welcomeCard?.customBgUrl || null,
+                              titleText: draftConfig.welcomeCard?.titleText || 'Bem-vindo(a) ao {grupo}!',
+                              subtitleText:
+                                draftConfig.welcomeCard?.subtitleText ||
+                                '{nome} entrou na comunidade ({total_membros} membros)',
+                              goodbyeText: draftConfig.welcomeCard?.goodbyeText || '{nome} saiu do grupo {grupo}.',
+                              autoDeleteSeconds: Number(draftConfig.welcomeCard?.autoDeleteSeconds || 0),
+                            },
+                          })
+                        }
+                        label="Cartão de Entrada"
+                      />
+                      <AnimatedSwitch
+                        checked={Boolean(draftConfig.welcomeCard?.goodbyeEnabled)}
+                        onCheckedChange={(v) =>
+                          setDraftConfig({
+                            ...draftConfig,
+                            welcomeCard: {
+                              enabled: Boolean(draftConfig.welcomeCard?.enabled),
+                              goodbyeEnabled: v,
+                              theme: draftConfig.welcomeCard?.theme || 'emerald',
+                              customBgUrl: draftConfig.welcomeCard?.customBgUrl || null,
+                              titleText: draftConfig.welcomeCard?.titleText || 'Bem-vindo(a) ao {grupo}!',
+                              subtitleText:
+                                draftConfig.welcomeCard?.subtitleText ||
+                                '{nome} entrou na comunidade ({total_membros} membros)',
+                              goodbyeText: draftConfig.welcomeCard?.goodbyeText || '{nome} saiu do grupo {grupo}.',
+                              autoDeleteSeconds: Number(draftConfig.welcomeCard?.autoDeleteSeconds || 0),
+                            },
+                          })
+                        }
+                        label="Cartão de Saída"
+                      />
+                    </div>
+                  </div>
+
+                  {(draftConfig.welcomeCard?.enabled || draftConfig.welcomeCard?.goodbyeEnabled) && (
+                    <div className="space-y-3 pt-1">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label className="block text-[var(--muted)] mb-1">Tema Visual do Cartão</label>
+                          <select
+                            value={draftConfig.welcomeCard?.theme || 'emerald'}
+                            onChange={(e) =>
+                              setDraftConfig({
+                                ...draftConfig,
+                                welcomeCard: {
+                                  ...(draftConfig.welcomeCard as any),
+                                  theme: e.target.value as any,
+                                },
+                              })
+                            }
+                            className="nwa-input nwa-select"
+                          >
+                            <option value="emerald">Esmeralda Neon (Padrão)</option>
+                            <option value="cyber">Cyber Azul &amp; Roxo</option>
+                            <option value="gold">Ouro VIP</option>
+                            <option value="minimal">Minimal Dark</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[var(--muted)] mb-1">Título de Entrada</label>
+                          <input
+                            type="text"
+                            value={draftConfig.welcomeCard?.titleText || 'Bem-vindo(a) ao {grupo}!'}
+                            onChange={(e) =>
+                              setDraftConfig({
+                                ...draftConfig,
+                                welcomeCard: {
+                                  ...(draftConfig.welcomeCard as any),
+                                  titleText: e.target.value,
+                                },
+                              })
+                            }
+                            className="nwa-input"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[var(--muted)] mb-1">Subtítulo / Legenda</label>
+                          <input
+                            type="text"
+                            value={
+                              draftConfig.welcomeCard?.subtitleText ||
+                              '{nome} entrou na comunidade ({total_membros} membros)'
+                            }
+                            onChange={(e) =>
+                              setDraftConfig({
+                                ...draftConfig,
+                                welcomeCard: {
+                                  ...(draftConfig.welcomeCard as any),
+                                  subtitleText: e.target.value,
+                                },
+                              })
+                            }
+                            className="nwa-input"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Prévia Visual Ao Vivo do Cartão */}
+                      <div
+                        className={`p-4 rounded-2xl border flex items-center gap-4 ${
+                          draftConfig.welcomeCard?.theme === 'cyber'
+                            ? 'bg-gradient-to-r from-indigo-950 to-slate-950 border-sky-400/50'
+                            : draftConfig.welcomeCard?.theme === 'gold'
+                              ? 'bg-gradient-to-r from-amber-950 to-stone-950 border-amber-400/50'
+                              : draftConfig.welcomeCard?.theme === 'minimal'
+                                ? 'bg-zinc-900 border-zinc-700'
+                                : 'bg-gradient-to-r from-emerald-950 to-slate-950 border-emerald-500/50'
+                        }`}
+                      >
+                        <div className="w-14 h-14 rounded-full bg-black/40 border-2 border-[var(--accent)] flex items-center justify-center font-bold text-base text-[var(--accent)] shrink-0">
+                          NV
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[10px] uppercase tracking-wider text-[var(--accent)] font-bold truncate">
+                            {activeGroup.name}
+                          </div>
+                          <div className="text-sm font-extrabold text-white truncate">
+                            {(draftConfig.welcomeCard?.titleText || 'Bem-vindo(a) ao {grupo}!')
+                              .replace(/\{grupo\}/gi, activeGroup.name)
+                              .replace(/\{nome\}/gi, 'Novo Membro')}
+                          </div>
+                          <div className="text-xs text-zinc-300 truncate">
+                            {(
+                              draftConfig.welcomeCard?.subtitleText ||
+                              '{nome} entrou na comunidade ({total_membros} membros)'
+                            )
+                              .replace(/\{grupo\}/gi, activeGroup.name)
+                              .replace(/\{nome\}/gi, 'Novo Membro')
+                              .replace(/\{total_membros\}/gi, String(activeGroup.participantsCount || 100))}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <GroupGreetingFields draftConfig={draftConfig} setDraftConfig={setDraftConfig} />
@@ -1247,36 +1864,39 @@ export function GroupAdvancedModal({
 
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap gap-1">
-                      {['{mencao}', '{nome}', '{grupo}', '{comunidade}', '{minutos}', '{regras}'].map((v) => (
-                        <button
-                          key={v}
-                          type="button"
-                          onClick={() => {
-                            const cur = String((draftConfig.templates as any)?.[selectedGroupTplKey] || '');
-                            setDraftConfig({
-                              ...draftConfig,
-                              templates: {
-                                ...draftConfig.templates,
-                                [selectedGroupTplKey]: `${cur}${cur ? ' ' : ''}${v}`,
-                              },
-                            });
-                          }}
-                          className="px-2 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] font-mono text-[10px] text-[var(--accent)] cursor-pointer"
-                        >
-                          +{v}
-                        </button>
-                      ))}
+                      {['{mencao}', '@{grupo}', '{nome}', '{grupo}', '{comunidade}', '{prazo}', '{restante}', '{regras}'].map(
+                        (v) => (
+                          <button
+                            key={v}
+                            type="button"
+                            onClick={() => {
+                              const cur = String((draftConfig.templates as any)?.[selectedGroupTplKey] || '');
+                              setDraftConfig({
+                                ...draftConfig,
+                                templates: {
+                                  ...draftConfig.templates,
+                                  [selectedGroupTplKey]: `${cur}${cur ? ' ' : ''}${v}`,
+                                },
+                              });
+                            }}
+                            className="px-2 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] font-mono text-[10px] text-[var(--accent)] cursor-pointer"
+                          >
+                            +{v}
+                          </button>
+                        )
+                      )}
                     </div>
                     <button
                       type="button"
                       onClick={() => {
                         const fallbackDefaults: Record<string, string> = {
-                          welcomeNew: 'Olá {mencao}! Seja bem-vindo(a) ao *{grupo}*!\nApresente-se em até {minutos} minutos.',
+                          welcomeNew:
+                            'Olá {mencao}! Seja bem-vindo(a) ao *{grupo}*!\nApresente-se em até {prazo} informando nome, idade, cidade e objetivo.',
                           welcomeVeteran: 'Olá {mencao}, bem-vindo(a) ao grupo *{grupo}* ({comunidade})!',
-                          pvWarningBeforeKick: 'Olá {nome}, conclua sua apresentação em *{grupo}* em até {minutos} min.',
-                          midwayReminder: 'Lembrete para {mencao}: envie sua apresentação neste grupo.',
+                          pvWarningBeforeKick: 'Olá {nome}, conclua sua apresentação em *{grupo}* em até {restante}.',
+                          midwayReminder: 'Lembrete para {mencao}: envie sua apresentação neste grupo (*{grupo}*).',
                           presentationApproved: 'Apresentação de {mencao} aprovada! Aproveite *{grupo}*.',
-                          presentationRemoved: '{mencao} foi removido(a) por falta de apresentação.',
+                          presentationRemoved: '{mencao} foi removido(a) do *{grupo}* por falta de apresentação.',
                           nightClosedMessage: 'Grupo *{grupo}* fechado para o modo noturno.',
                           nightOpenedMessage: 'Grupo *{grupo}* reaberto para mensagens!',
                         };
@@ -1313,9 +1933,12 @@ export function GroupAdvancedModal({
                   <div className="p-2.5 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-[11px] text-[var(--foreground)] whitespace-pre-wrap">
                     {String((draftConfig.templates as any)?.[selectedGroupTplKey] || '')
                       .replace(/\{mencao\}/gi, '@MembroNovo')
+                      .replace(/@\{grupo\}/gi, `@${activeGroup.name}`)
                       .replace(/\{nome\}/gi, 'Membro Novo')
                       .replace(/\{grupo\}/gi, activeGroup.name)
                       .replace(/\{comunidade\}/gi, activeGroup.communityName || 'Comunidade')
+                      .replace(/\{prazo\}/gi, `${draftConfig.presentationMinutes || 120} min`)
+                      .replace(/\{restante\}/gi, `${Math.round((draftConfig.presentationMinutes || 120) / 2)} min`)
                       .replace(/\{minutos\}/gi, String(draftConfig.presentationMinutes || 120))
                       .replace(/\{regras\}/gi, 'Leia a descrição oficial')}
                   </div>
@@ -1326,14 +1949,83 @@ export function GroupAdvancedModal({
             {/* SEÇÃO 3: ENTRADAS & HISTÓRICO NATIVO */}
             {section === 'requests' && (
               <div className="space-y-4 text-xs">
-                <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-start gap-3">
-                  <AnimatedIconsax name="message2" size={18} className="text-emerald-400 shrink-0 mt-0.5" />
-                  <div className="space-y-1">
-                    <div className="font-bold text-[var(--foreground)]">
-                      Histórico Nativo do WhatsApp Ativado (0 Tokens • Sem Envio no Privado)
+                <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/25 space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex items-start gap-3 max-w-xl">
+                      <AnimatedIconsax name="message2" size={18} className="text-emerald-400 shrink-0 mt-0.5" />
+                      <div className="space-y-1">
+                        <div className="font-bold text-[var(--foreground)]">
+                          Compartilhamento de Histórico Recente Nativo do WhatsApp (Sem Envio no Privado)
+                        </div>
+                        <div className="text-[11px] text-[var(--muted)] leading-relaxed">
+                          Quando um novo membro tem a entrada aceita ou entra no grupo, o bot envia automaticamente o pacote nativo de histórico do próprio WhatsApp (<code className="text-emerald-300">messageHistoryBundle</code>) dentro do grupo, sem enviar nenhuma mensagem no privado (PV).
+                        </div>
+                      </div>
                     </div>
-                    <div className="text-[11px] text-[var(--muted)] leading-relaxed">
-                      O envio de histórico no privado (PV) foi removido definitivamente para economizar banda, zerar riscos de bloqueio e evitar mensagens indesejadas. Novos integrantes visualizam o histórico pelo compartilhamento nativo do próprio WhatsApp no grupo.
+
+                    <RippleButton
+                      type="button"
+                      onClick={async () => {
+                        setSharingNativeHistory(true);
+                        setFeedback(null);
+                        try {
+                          const res = await apiFetch<{
+                            success: boolean;
+                            sentCount: number;
+                            message: string;
+                          }>(`/api/groups/${activeGroup.id}/send-history`, {
+                            method: 'POST',
+                            body: JSON.stringify({
+                              limit: draftConfig.historyMessagesCount || 25,
+                            }),
+                          });
+                          setFeedback({
+                            type: res.sentCount > 0 ? 'ok' : 'err',
+                            text: res.message || `Pacote nativo (${res.sentCount} msgs) compartilhado no grupo!`,
+                          });
+                        } catch (err: any) {
+                          setFeedback({
+                            type: 'err',
+                            text: err?.message || 'Erro ao compartilhar pacote de histórico nativo.',
+                          });
+                        } finally {
+                          setSharingNativeHistory(false);
+                        }
+                      }}
+                      disabled={sharingNativeHistory}
+                    >
+                      <AnimatedIconsax name="send" size={14} spinning={sharingNativeHistory} />
+                      <span>
+                        {sharingNativeHistory ? 'Compartilhando...' : 'Enviar Histórico Nativo Agora'}
+                      </span>
+                    </RippleButton>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-emerald-500/20 items-center">
+                    <AnimatedSwitch
+                      checked={draftConfig.autoSendHistoryOnJoin !== false}
+                      onCheckedChange={(v) =>
+                        setDraftConfig({ ...draftConfig, autoSendHistoryOnJoin: v })
+                      }
+                      label="Enviar Histórico Recente Nativo automaticamente ao aceitar/entrar"
+                    />
+                    <div className="flex items-center gap-2">
+                      <label className="text-[var(--muted)] shrink-0">Mensagens no pacote nativo:</label>
+                      <select
+                        value={draftConfig.historyMessagesCount || 25}
+                        onChange={(e) =>
+                          setDraftConfig({
+                            ...draftConfig,
+                            historyMessagesCount: Number(e.target.value) || 25,
+                          })
+                        }
+                        className="nwa-input nwa-select max-w-[140px]"
+                      >
+                        <option value={15}>Últimas 15 msgs</option>
+                        <option value={25}>Últimas 25 msgs</option>
+                        <option value={35}>Últimas 35 msgs</option>
+                        <option value={50}>Últimas 50 msgs</option>
+                      </select>
                     </div>
                   </div>
                 </div>

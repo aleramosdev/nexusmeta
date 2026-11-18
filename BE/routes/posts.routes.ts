@@ -3,6 +3,7 @@ import {
   analyzePostAiSchema,
   bulkImportSchema,
   createPostListSchema,
+  generateGroupPromosSchema,
   generatePostAiSchema,
   postsController,
   reorderItemsSchema,
@@ -20,6 +21,7 @@ const router = Router();
 router.use(requireAuth);
 
 router.get('/templates', postsController.listTemplates.bind(postsController));
+router.get('/promo-catalog', asyncHandler(postsController.getPromoCatalog.bind(postsController)));
 
 // Listas de Postagem (Playlists / Campanhas)
 router.get('/lists', asyncHandler(postsController.listLists.bind(postsController)));
@@ -71,6 +73,13 @@ router.post(
   validateUuidParam('id'),
   validateRequest({ body: bulkImportSchema }),
   asyncHandler(postsController.bulkImportItems.bind(postsController))
+);
+router.post(
+  '/lists/:id/generate-group-promos',
+  requireActiveSubscription,
+  validateUuidParam('id'),
+  validateRequest({ body: generateGroupPromosSchema }),
+  asyncHandler(postsController.generateGroupPromos.bind(postsController))
 );
 router.put(
   '/lists/:id/items/reorder',

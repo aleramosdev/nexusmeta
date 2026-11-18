@@ -4,6 +4,7 @@ import { logService } from '../audit/logService.js';
 import { realtimeHub } from '../audit/realtimeHub.js';
 import { tenantService } from '../tenantService.js';
 import {
+  formatMentionTag,
   getGroupRecord,
   mergeGroupConfig,
   notifyCommunityStaff,
@@ -240,13 +241,24 @@ class GroupScheduler {
           const kicked = await moderationEngine.kickMemberSafely(conn.sock, group.groupJid, member.member_jid);
           await exec(`UPDATE community_members SET presentation_status = 'EXPIRED_REMOVED' WHERE id = ?`, [member.id]);
           if (kicked) {
+            const mentionTag = formatMentionTag(member.member_jid, member.member_name || 'Membro');
             const removedMsg = renderGroupTemplate(group.config.templates.presentationRemoved, {
+              mentionTag,
+              senderJid: member.member_jid,
               name: member.member_name || member.member_phone || 'Membro',
+              groupJid: group.groupJid,
               groupName: group.name,
               communityName: group.communityName || group.name,
+              totalMinutes,
+              remainingMinutes: 0,
+              participantsCount: group.participantsCount,
+              timezone: group.config.nightTimezone || 'America/Sao_Paulo',
             });
             if (removedMsg.trim()) {
               await sendQueue.sendHumanizedText(conn.instanceId, conn.sock, group.groupJid, removedMsg, {
+                mentions: [member.member_jid],
+                groupName: group.name,
+                communityName: group.communityName,
                 simulateTyping: true,
               });
             }
@@ -439,6 +451,12 @@ class GroupScheduler {
       );
 
       try {
+        const renderedScheduledText = renderGroupTemplate(String(row.message_text || row.title), {
+          groupJid: row.group_jid,
+          groupName: row.group_name || 'Grupo',
+          communityName: row.group_name || 'Comunidade',
+          timezone: row.timezone || 'America/Sao_Paulo',
+        });
         if (row.message_type === 'poll') {
           let options: string[] = [];
           try {
@@ -447,14 +465,16 @@ class GroupScheduler {
           if (options.length >= 2) {
             await conn.sock.sendMessage(row.group_jid, {
               poll: {
-                name: String(row.message_text || row.title),
+                name: renderedScheduledText,
                 values: options.slice(0, 12),
                 selectableCount: Math.max(1, Math.min(options.length, Number(row.poll_selectable_count || 1))),
               },
             });
           }
         } else {
-          await sendQueue.sendHumanizedText(conn.instanceId, conn.sock, row.group_jid, String(row.message_text), {
+          await sendQueue.sendHumanizedText(conn.instanceId, conn.sock, row.group_jid, renderedScheduledText, {
+            groupName: row.group_name || undefined,
+            timezone: row.timezone || 'America/Sao_Paulo',
             simulateTyping: true,
           });
         }

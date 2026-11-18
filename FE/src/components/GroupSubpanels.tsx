@@ -228,6 +228,11 @@ export function GroupShieldPanel({
         <div className="space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
             <AnimatedSwitch
+              checked={Boolean(draftConfig.blockImage)}
+              onCheckedChange={(v) => setDraftConfig({ ...draftConfig, blockImage: v })}
+              label="Bloquear Imagens / Fotos"
+            />
+            <AnimatedSwitch
               checked={draftConfig.blockAudio}
               onCheckedChange={(v) => setDraftConfig({ ...draftConfig, blockAudio: v })}
               label="Bloquear Áudios (PTT/Música)"
@@ -341,6 +346,11 @@ export function GroupShieldPanel({
               checked={draftConfig.commandsEnabled}
               onCheckedChange={(v) => setDraftConfig({ ...draftConfig, commandsEnabled: v })}
               label="Comandos WhatsApp (!)"
+            />
+            <AnimatedSwitch
+              checked={Boolean(draftConfig.adminOnlyCommands)}
+              onCheckedChange={(v) => setDraftConfig({ ...draftConfig, adminOnlyCommands: v })}
+              label="Só Administradores Usam o Bot"
             />
             <AnimatedSwitch
               checked={draftConfig.deleteCommandMessages}

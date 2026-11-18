@@ -121,7 +121,7 @@ export const DEFAULT_SYSTEM_COMMANDS: DefaultCommandSeed[] = [
   // =========================================================================
   { commandKey: 'forca', triggerName: 'forca', aliases: [], prefix: '!', permission: 'ALL', description: 'Inicia ou joga uma rodada de Jogo da Forca no chat', category: 'jogos', moduleKey: 'fun_games' },
   { commandKey: 'termo', triggerName: 'termo', aliases: ['wordle'], prefix: '!', permission: 'ALL', description: 'Jogo diário de adivinhar palavras de 5 letras (!termo livro)', category: 'jogos', moduleKey: 'fun_games' },
-  { commandKey: 'gartic', triggerName: 'gartic', aliases: ['adivinha'], prefix: '!', permission: 'ALL', description: 'Adivinhe a palavra a partir da dica temática (!gartic palpite)', category: 'jogos', moduleKey: 'fun_games' },
+  { commandKey: 'gartic', triggerName: 'gartic', aliases: ['desenho', 'dica'], prefix: '!', permission: 'ALL', description: 'Adivinhe a palavra a partir da dica temática (!gartic palpite)', category: 'jogos', moduleKey: 'fun_games' },
   { commandKey: 'anagrama', triggerName: 'anagrama', aliases: [], prefix: '!', permission: 'ALL', description: 'Desembaralhe as letras para descobrir a palavra oculta', category: 'jogos', moduleKey: 'fun_games' },
   { commandKey: 'quiz', triggerName: 'quiz', aliases: ['perguntaquiz'], prefix: '!', permission: 'ALL', description: 'Perguntas e respostas rápidas no chat do grupo', category: 'jogos', moduleKey: 'fun_games' },
   { commandKey: 'eununca', triggerName: 'eununca', aliases: ['eujaeununca'], prefix: '!', permission: 'ALL', description: 'Sorteia uma rodada clássica de "Eu Nunca..." para o grupo', category: 'jogos', moduleKey: 'fun_games' },
@@ -177,6 +177,66 @@ export const DEFAULT_SYSTEM_COMMANDS: DefaultCommandSeed[] = [
   { commandKey: 'fazenda', triggerName: 'fazenda', aliases: ['plantacao'], prefix: '!', permission: 'ALL', description: 'Mostra o status atual da sua horta e sementes disponíveis', category: 'rpg', moduleKey: 'economy_rpg' },
   { commandKey: 'dungeon', triggerName: 'dungeon', aliases: ['masmorra'], prefix: '!', permission: 'ALL', description: 'Enfrenta andares de dungeon com seu herói para ganhar Gold e ATK', category: 'rpg', moduleKey: 'economy_rpg' },
   { commandKey: 'arena', triggerName: 'arena', aliases: ['pvp', 'duelar'], prefix: '!', permission: 'ALL', description: 'Duelo PvP contra outro membro valendo ELO e moedas Gold', category: 'rpg', moduleKey: 'economy_rpg' },
+  { commandKey: 'rpg', triggerName: 'rpg', aliases: ['heroi', 'classe', 'skins'], prefix: '!', permission: 'ALL', description: 'Abre sua ficha de RPG, escolhe classe, habilidades e equipamentos', category: 'rpg', moduleKey: 'economy_rpg' },
+  { commandKey: 'pet', triggerName: 'pet', aliases: ['mascote'], prefix: '!', permission: 'ALL', description: 'Adota, alimenta e treina seu mascote de batalha no RPG', category: 'rpg', moduleKey: 'economy_rpg' },
+  { commandKey: 'torre', triggerName: 'torre', aliases: ['torreinfinita'], prefix: '!', permission: 'ALL', description: 'Escala andares da Torre Infinita com recompensas progressivas', category: 'rpg', moduleKey: 'economy_rpg' },
+  { commandKey: 'boss', triggerName: 'boss', aliases: ['chefe', 'raid'], prefix: '!', permission: 'ALL', description: 'Ataca o Chefe diário do grupo em raid cooperativa valendo Gold', category: 'rpg', moduleKey: 'economy_rpg' },
+
+  // =========================================================================
+  // 12. SUBMÓDULOS AVANÇADOS GOLD & CASSINO EXTRA (16)
+  // =========================================================================
+  { commandKey: 'cofre', triggerName: 'cofre', aliases: ['pote'], prefix: '!', permission: 'ALL', description: 'Consulta ou doa moedas para o Cofre Comunitário do grupo', category: 'economia', moduleKey: 'economy_core' },
+  { commandKey: 'loteria', triggerName: 'loteria', aliases: ['bilhete'], prefix: '!', permission: 'ALL', description: 'Compra bilhete ou realiza o sorteio da Loteria do grupo', category: 'economia', moduleKey: 'economy_core' },
+  { commandKey: 'chuva', triggerName: 'chuva', aliases: ['chuvagold', 'rain'], prefix: '!', permission: 'ALL', description: 'Faz chover moedas Gold para os membros ativos no chat', category: 'economia', moduleKey: 'economy_core' },
+  { commandKey: 'conquistas', triggerName: 'conquistas', aliases: ['medalhas', 'trofeus'], prefix: '!', permission: 'ALL', description: 'Exibe suas medalhas e conquistas desbloqueadas no grupo', category: 'economia', moduleKey: 'economy_core' },
+  { commandKey: 'energia', triggerName: 'energia', aliases: ['stamina'], prefix: '!', permission: 'ALL', description: 'Mostra sua energia atual para ações de trabalho e RPG', category: 'economia', moduleKey: 'economy_core' },
+  { commandKey: 'emprestimo', triggerName: 'emprestimo', aliases: ['credito', 'emprestar'], prefix: '!', permission: 'ALL', description: 'Solicita ou quita empréstimo no banco do grupo', category: 'economia', moduleKey: 'economy_core' },
+  { commandKey: 'investir', triggerName: 'investir', aliases: ['aplicar', 'rendimento'], prefix: '!', permission: 'ALL', description: 'Aplica ou resgata moedas com rendimento automático', category: 'economia', moduleKey: 'economy_core' },
+  { commandKey: 'craft', triggerName: 'craft', aliases: ['forjar', 'forja'], prefix: '!', permission: 'ALL', description: 'Transforma recursos e moedas em equipamentos na Forja', category: 'economia', moduleKey: 'economy_rpg' },
+  { commandKey: 'mercado', triggerName: 'mercado', aliases: ['market', 'vender'], prefix: '!', permission: 'ALL', description: 'Compra e vende itens entre membros do grupo (!mercado)', category: 'economia', moduleKey: 'economy_core' },
+  { commandKey: 'duelo', triggerName: 'duelo', aliases: ['apostar', 'x1'], prefix: '!', permission: 'ALL', description: 'Desafio 1 contra 1 apostando moedas Gold (!duelo @membro 50)', category: 'economia', moduleKey: 'economy_core' },
+  { commandKey: 'vinganca', triggerName: 'vinganca', aliases: ['revanche'], prefix: '!', permission: 'ALL', description: 'Dá o troco contra o último membro que assaltou sua carteira', category: 'economia', moduleKey: 'economy_core' },
+  { commandKey: 'missoes', triggerName: 'missoes', aliases: ['quests', 'tarefas'], prefix: '!', permission: 'ALL', description: 'Exibe o progresso das suas missões diárias no grupo', category: 'economia', moduleKey: 'economy_core' },
+  { commandKey: 'blackjack', triggerName: 'blackjack', aliases: ['21', 'vinteeum'], prefix: '!', permission: 'ALL', description: 'Joga Blackjack 21 contra a banca valendo Gold (!blackjack 50)', category: 'cassino', moduleKey: 'economy_casino' },
+  { commandKey: 'jackpot', triggerName: 'jackpot', aliases: ['acumulado'], prefix: '!', permission: 'ALL', description: 'Gira o Mega Jackpot acumulado do grupo (!jackpot 50)', category: 'cassino', moduleKey: 'economy_casino' },
+  { commandKey: 'bicho', triggerName: 'bicho', aliases: ['jogodobicho'], prefix: '!', permission: 'ALL', description: 'Aposta nos 25 animais do Jogo do Bicho (!bicho leao 50)', category: 'cassino', moduleKey: 'economy_casino' },
+  { commandKey: 'bingo', triggerName: 'bingo', aliases: ['cartela'], prefix: '!', permission: 'ALL', description: 'Sorteia cartela rápida de Bingo valendo Gold (!bingo 50)', category: 'cassino', moduleKey: 'economy_casino' },
+
+  // =========================================================================
+  // 13. JOGOS EXTRAS, TABULEIRO & BRINCADEIRAS SOCIAIS (9)
+  // =========================================================================
+  { commandKey: 'akinator', triggerName: 'akinator', aliases: ['genio'], prefix: '!', permission: 'ALL', description: 'O gênio tenta adivinhar o personagem em que você está pensando', category: 'jogos', moduleKey: 'fun_games' },
+  { commandKey: 'velha', triggerName: 'velha', aliases: ['jogodavelha'], prefix: '!', permission: 'ALL', description: 'Partida de Jogo da Velha contra um amigo no chat (!velha @membro)', category: 'jogos', moduleKey: 'fun_games' },
+  { commandKey: 'damas', triggerName: 'damas', aliases: ['tabuleiro'], prefix: '!', permission: 'ALL', description: 'Desafio rápido de Damas contra outro membro (!damas @membro)', category: 'jogos', moduleKey: 'fun_games' },
+  { commandKey: 'charada', triggerName: 'charada', aliases: ['enigma'], prefix: '!', permission: 'ALL', description: 'Lança ou responde uma charada no grupo valendo prêmio', category: 'jogos', moduleKey: 'fun_games' },
+  { commandKey: 'adivinha', triggerName: 'adivinha', aliases: ['numero'], prefix: '!', permission: 'ALL', description: 'Adivinhe o número secreto de 1 a 10 (!adivinha 7)', category: 'jogos', moduleKey: 'fun_games' },
+  { commandKey: 'printfake', triggerName: 'printfake', aliases: ['fakemsg', 'citacao'], prefix: '!', permission: 'ALL', description: 'Cria uma citação/print falso divertido (!printfake @membro | frase)', category: 'diversao', moduleKey: 'fun_social' },
+  { commandKey: 'casal', triggerName: 'casal', aliases: ['ship', 'shippar'], prefix: '!', permission: 'ALL', description: 'Calcula afinidade de casal entre dois membros do grupo', category: 'diversao', moduleKey: 'fun_social' },
+  { commandKey: 'top5', triggerName: 'top5', aliases: ['top3', 'rankzueiro'], prefix: '!', permission: 'ALL', description: 'Monta um Top 5 aleatório engraçado no grupo (!top5 mais ricos)', category: 'diversao', moduleKey: 'fun_social' },
+  { commandKey: 'tapa', triggerName: 'tapa', aliases: ['chute', 'cafune', 'dancar'], prefix: '!', permission: 'ALL', description: 'Interação animada de brincadeira mencionando @membro', category: 'diversao', moduleKey: 'fun_social' },
+
+  // =========================================================================
+  // 14. MÍDIA, FIGURINHAS (!s, !ttp, !brat), EFEITOS, ÁUDIO & PESQUISA (9)
+  // =========================================================================
+  { commandKey: 'sticker', triggerName: 's', aliases: ['f', 'fig', 'sticker', 'figurinha'], prefix: '!', permission: 'ALL', description: 'Transforma imagem ou vídeo enviado/respondido em figurinha', category: 'midia', moduleKey: 'auto_sticker' },
+  { commandKey: 'ttp', triggerName: 'ttp', aliases: ['attp'], prefix: '!', permission: 'ALL', description: 'Cria figurinha estilizada a partir de qualquer texto (!ttp Olá)', category: 'midia', moduleKey: 'auto_sticker' },
+  { commandKey: 'brat', triggerName: 'brat', aliases: ['figbrat'], prefix: '!', permission: 'ALL', description: 'Cria figurinha estilo Brat verde neon com seu texto (!brat texto)', category: 'midia', moduleKey: 'auto_sticker' },
+  { commandKey: 'figpronta', triggerName: 'figmeme', aliases: ['figanime', 'figemoji', 'figdesenho', 'figraiva', 'figpronta'], prefix: '!', permission: 'ALL', description: 'Envia figurinhas prontas por categoria (anime, meme, emoji, desenho, raiva)', category: 'midia', moduleKey: 'auto_sticker' },
+  { commandKey: 'efeito', triggerName: 'efeito', aliases: ['filtro', 'meme'], prefix: '!', permission: 'ALL', description: 'Aplica filtros (cinza, sepia, inverter, blur, espelhar, meme) na imagem', category: 'midia', moduleKey: 'auto_sticker' },
+  { commandKey: 'play', triggerName: 'play', aliases: ['baixar', 'musica', 'download', 'yt', 'tiktok'], prefix: '!', permission: 'ALL', description: 'Busca e envia link/mídia de música ou vídeo (!play nome ou link)', category: 'midia', moduleKey: 'auto_sticker' },
+  { commandKey: 'voz', triggerName: 'voz', aliases: ['tts', 'efeitoaudio', 'falar'], prefix: '!', permission: 'ALL', description: 'Converte texto ou aplica efeito de áudio no grupo (!voz texto)', category: 'midia', moduleKey: 'auto_sticker' },
+  { commandKey: 'letra', triggerName: 'letra', aliases: ['lyrics'], prefix: '!', permission: 'ALL', description: 'Pesquisa a letra ou informações de uma música (!letra artista - música)', category: 'midia', moduleKey: 'auto_sticker' },
+  { commandKey: 'pesquisar', triggerName: 'pesquisar', aliases: ['busca', 'google', 'imagem'], prefix: '!', permission: 'ALL', description: 'Pesquisa rápida de conteúdo ou enciclopédia no chat (!pesquisar tema)', category: 'midia', moduleKey: 'auto_sticker' },
+
+  // =========================================================================
+  // 15. GESTÃO DO DONO, ALUGUEL PIX, DIAGNÓSTICO, FUSO & CHANGELOGS (6)
+  // =========================================================================
+  { commandKey: 'aluguel', triggerName: 'aluguel', aliases: ['vencimento', 'assinaturagrupo'], prefix: '!', permission: 'ADMINS', description: 'Mostra o vencimento e status do aluguel deste grupo', category: 'gestao', moduleKey: 'core' },
+  { commandKey: 'renovar', triggerName: 'renovar', aliases: ['pixaluguel', 'pagaraluguel'], prefix: '!', permission: 'ADMINS', description: 'Gera QR Code / Copia e Cola PIX para renovar o aluguel do grupo', category: 'gestao', moduleKey: 'core' },
+  { commandKey: 'divulgar', triggerName: 'divulgar', aliases: ['transmissao', 'aviso_geral'], prefix: '!', permission: 'OWNER', description: 'Envia aviso/divulgação para os grupos administrados pelo bot', category: 'gestao', moduleKey: 'core' },
+  { commandKey: 'diagnostico', triggerName: 'diagnostico', aliases: ['saude', 'checkup', 'diag'], prefix: '!', permission: 'ADMINS', description: 'Mostra a saúde do bot, fuso horário e recursos ligados no grupo', category: 'gestao', moduleKey: 'core' },
+  { commandKey: 'fuso', triggerName: 'fuso', aliases: ['horario', 'hora', 'timezone'], prefix: '!', permission: 'ALL', description: 'Mostra ou altera o fuso horário sincronizado do bot (!fuso America/Sao_Paulo)', category: 'gestao', moduleKey: 'core' },
+  { commandKey: 'changelogs', triggerName: 'changelogs', aliases: ['novidades', 'versao', 'atualizacoes'], prefix: '!', permission: 'ALL', description: 'Exibe o que mudou nas últimas versões do NexusWA Bot', category: 'geral', moduleKey: 'core' },
 ];
 
 const LEGACY_ENGLISH_TRIGGERS = new Set([

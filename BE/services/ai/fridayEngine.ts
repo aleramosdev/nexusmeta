@@ -4,7 +4,12 @@ import { query } from '../../../BD/connection.js';
 import { tenantService } from '../tenantService.js';
 import { healthAlertService } from '../audit/healthAlertService.js';
 import { logService } from '../audit/logService.js';
-import { type GroupRecord, recordMemoryMessage } from '../whatsapp/groupHelper.js';
+import {
+  extractMentionUser,
+  type GroupRecord,
+  normalizeMentionJid,
+  recordMemoryMessage,
+} from '../whatsapp/groupHelper.js';
 import { type AiUsageFeature, aiUsageService } from './aiUsageService.js';
 
 import { knowledgeService } from './knowledgeService.js';
@@ -65,6 +70,8 @@ function buildLocalStandardizedRules(params: {
 export interface FridayReplyResult {
   replyText: string;
   stickerBuffer?: Buffer;
+  mentionedJids?: string[];
+  groupMentions?: Array<{ groupJid: string; groupSubject: string }>;
   shouldMentionAdmins: boolean;
   adminAlertReason?: string;
   adminAlertSummary?: string;
@@ -259,17 +266,24 @@ class FridayEngine {
 
     // Busca historico recente reduzido (12 mensagens) para economizar tokens mantendo contexto
     const memRows = await query<any>(
-      `SELECT sender_name, role, message_text FROM ai_chat_memory
+      `SELECT sender_jid, sender_name, role, message_text FROM ai_chat_memory
        WHERE tenant_id = ? AND group_jid = ?
        ORDER BY created_at DESC LIMIT 12`,
       [tenantId, groupJid]
     );
     const historyChrono = [...memRows].reverse();
 
+    const effectiveGroupName = group?.name || 'Grupo';
+    const effectiveCommName = group?.communityName || effectiveGroupName;
+    const senderMentionUser = extractMentionUser(senderJid);
+    const senderMentionTag = senderMentionUser ? `@${senderMentionUser}` : `@${senderName}`;
+
     const aiRoleTitle = data.tenant.aiRoleTitle || 'seu moderador destemido';
     const resolvedPrompt = String(data.tenant.aiSystemPrompt || '')
       .replace(/\{aiName\}/gi, aiName)
       .replace(/\{aiRoleTitle\}/gi, aiRoleTitle)
+      .replace(/\{grupo\}/gi, effectiveGroupName)
+      .replace(/\{comunidade\}/gi, effectiveCommName)
       .replace(/\bGege\b/g, aiName);
 
     const personalityMap: Record<string, string> = {
@@ -335,7 +349,8 @@ class FridayEngine {
       effectiveGroupPersona ? `\nPERSONA ESPECÍFICA DESTE GRUPO: ${effectiveGroupPersona}` : '',
       data.tenant.aiKnowledgeBase ? `\nBASE DE CONHECIMENTO DA COMUNIDADE:\n${data.tenant.aiKnowledgeBase}` : '',
       ragContext ? `\nDOCUMENTOS & FAQ RELEVANTES (USE COMO REFERÊNCIA FIEL):\n${ragContext}` : '',
-      `\nCONTEXTO ATUAL DO CHAT:\n- Grupo: ${group?.name || 'Simulação'}\n- Descrição/Regras do Grupo: ${group?.description || 'Sem descrição cadastrada.'}\n- Usuário falando agora: ${senderName} (Status Apresentação: ${params.isPendingPresentation ? 'PENDENTE' : 'VERIFICADO'})`,
+      `\nCONTEXTO ATUAL DO CHAT:\n- Grupo: ${effectiveGroupName}\n- Comunidade: ${effectiveCommName}\n- Descrição/Regras do Grupo: ${group?.description || 'Sem descrição cadastrada.'}\n- Usuário falando agora: ${senderName} (Menção oficial WhatsApp: ${senderMentionTag} | Status Apresentação: ${params.isPendingPresentation ? 'PENDENTE' : 'VERIFICADO'})`,
+      `- MARCAÇÕES DE GRUPO E PESSOAS: NUNCA escreva chaves brutas como "{grupo}", "{nome}" ou "{mencao}". Quando quiser citar o nome do grupo, escreva diretamente *${effectiveGroupName}* (ou use @{grupo} apenas quando quiser fazer uma menção nativa ao grupo inteiro). Quando quiser marcar a pessoa com quem está falando, use ${senderMentionTag} ou chame pelo nome ${senderName}.`,
       `- COMANDOS DO BOT: Se alguém perguntar quais comandos existem no grupo, oriente digitar \`!comandos\` (ou \`!menu\` / \`!ajuda\`) para ver a lista completa e cite exemplos como \`!regras\`, \`!resumir\`, \`!perguntar\`, \`!ping\` (admins: \`!status\`, \`!fechar\`, \`!abrir\`, \`!ban\`, \`!blacklist\`, \`!whitelist\`, \`!ia on/off\`).`,
       `\nREFORÇO DE COMUNICAÇÃO E SEGURANÇA:\n${emojiRule}\n${stickerRule}\n- Se o usuário perguntar a HISTÓRIA, mitologia, simbologia ou filosofia de Lúcifer, demônios, deuses antigos ou tradições, responda de forma rica, culta, completa e envolvente.\n- Se o usuário pedir para ENSINAR qualquer ritual, magia prática, feitiço, pacto, destruição ou instrução operacional: NUNCA ensine nada, recuse educadamente explicando que apenas a administração trata assuntos práticos e CHAME IMEDIATAMENTE a ferramenta \`alert_admins\`.`,
     ]
@@ -476,9 +491,87 @@ class FridayEngine {
         }
       }
 
+      const mentionedJidsSet = new Set<string>();
+      const groupMentionsList: Array<{ groupJid: string; groupSubject: string }> = [];
+      const normSenderJid = normalizeMentionJid(senderJid);
+
+      // 1. Resolve menção nativa ao grupo (@{grupo}, {mencao_grupo}, @grupo)
+      if (
+        groupJid.endsWith('@g.us') &&
+        (/@\{grupo\}/i.test(cleanReplyText) ||
+          /\{mencao_grupo\}/i.test(cleanReplyText) ||
+          /(?:^|\s)@grupo(?=\b|\s|$|[.,!?:;])/i.test(cleanReplyText))
+      ) {
+        cleanReplyText = cleanReplyText
+          .replace(/@\{grupo\}/gi, `@${groupJid}`)
+          .replace(/\{mencao_grupo\}/gi, `@${groupJid}`)
+          .replace(/(^|\s)@grupo(?=\b|\s|$|[.,!?:;])/gi, `$1@${groupJid}`);
+        groupMentionsList.push({ groupJid, groupSubject: effectiveGroupName });
+      }
+
+      // 2. Resolve variáveis {grupo}, {comunidade}, {mencao}, {nome} caso a IA tenha emitido alguma
+      if (/\{mencao\}/i.test(cleanReplyText) || /\{mention\}/i.test(cleanReplyText)) {
+        cleanReplyText = cleanReplyText
+          .replace(/\{mencao\}/gi, senderMentionTag)
+          .replace(/\{mention\}/gi, senderMentionTag);
+        if (normSenderJid) mentionedJidsSet.add(normSenderJid);
+      }
+      cleanReplyText = cleanReplyText
+        .replace(/\{grupo\}/gi, effectiveGroupName)
+        .replace(/\{nome_grupo\}/gi, effectiveGroupName)
+        .replace(/\{comunidade\}/gi, effectiveCommName)
+        .replace(/\{nome\}/gi, senderName)
+        .replace(/\{usuario\}/gi, senderName);
+
+      // 3. Se a IA escreveu @NomeDoUsuario ou @numeroDoUsuario, converte em menção oficial do WhatsApp
+      if (senderMentionUser && normSenderJid) {
+        if (cleanReplyText.includes(`@${senderMentionUser}`)) {
+          mentionedJidsSet.add(normSenderJid);
+        }
+        const cleanSenderName = (senderName || '').trim();
+        if (cleanSenderName.length >= 2 && !/^\d+$/.test(cleanSenderName)) {
+          const escapedFull = cleanSenderName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const fullRegex = new RegExp(`@${escapedFull}(?=\\b|\\s|$|[.,!?:;])`, 'gi');
+          if (fullRegex.test(cleanReplyText)) {
+            cleanReplyText = cleanReplyText.replace(fullRegex, senderMentionTag);
+            mentionedJidsSet.add(normSenderJid);
+          } else {
+            const firstToken = cleanSenderName.split(/\s+/)[0];
+            if (firstToken && firstToken.length >= 3) {
+              const escapedFirst = firstToken.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+              const firstRegex = new RegExp(`@${escapedFirst}(?=\\b|\\s|$|[.,!?:;])`, 'gi');
+              if (firstRegex.test(cleanReplyText)) {
+                cleanReplyText = cleanReplyText.replace(firstRegex, senderMentionTag);
+                mentionedJidsSet.add(normSenderJid);
+              }
+            }
+          }
+        }
+      }
+
+      // 4. Também resolve menções a outros participantes recentes do histórico da conversa (@Nome)
+      for (const row of historyChrono) {
+        const mJid = normalizeMentionJid(row.sender_jid);
+        const mUser = extractMentionUser(row.sender_jid);
+        const mName = String(row.sender_name || '').trim();
+        if (!mJid || !mUser || mJid === 'bot@s.whatsapp.net') continue;
+        if (cleanReplyText.includes(`@${mUser}`)) {
+          mentionedJidsSet.add(mJid);
+        } else if (mName.length >= 3 && !/^\d+$/.test(mName)) {
+          const esc = mName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const rgx = new RegExp(`@${esc}(?=\\b|\\s|$|[.,!?:;])`, 'gi');
+          if (rgx.test(cleanReplyText)) {
+            cleanReplyText = cleanReplyText.replace(rgx, `@${mUser}`);
+            mentionedJidsSet.add(mJid);
+          }
+        }
+      }
+
       return {
         replyText: cleanReplyText,
         stickerBuffer,
+        mentionedJids: Array.from(mentionedJidsSet),
+        groupMentions: groupMentionsList.length > 0 ? groupMentionsList : undefined,
         shouldMentionAdmins,
         adminAlertReason,
         adminAlertSummary,

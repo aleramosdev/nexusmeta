@@ -6,6 +6,7 @@ import { GradientText } from '@/components/animate-ui/text/AnimatedText';
 import { AnimatedIconsax } from '@/components/icons/AnimatedIconsax';
 import { SectionGuideBanner } from '@/components/SectionGuideBanner';
 import { AuthenticatedMediaPreview } from '@/components/posts/AuthenticatedMediaPreview';
+import { GroupPromoGeneratorModal } from '@/components/posts/GroupPromoGeneratorModal';
 import { PostAnalyticsAndLogsPanel } from '@/components/posts/PostAnalyticsAndLogsPanel';
 import { PostListSettingsModal } from '@/components/posts/PostListSettingsModal';
 import { PostWhatsappPreview } from '@/components/posts/PostWhatsappPreview';
@@ -114,6 +115,7 @@ export function PostsTab() {
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [templatesCatalog, setTemplatesCatalog] = useState<PostTemplatePreset[]>([]);
   const [bulkImportOpen, setBulkImportOpen] = useState(false);
+  const [promoModalOpen, setPromoModalOpen] = useState(false);
   const [bulkRawText, setBulkRawText] = useState('');
   const [bulkUseAi, setBulkUseAi] = useState(true);
   const [bulkAppendUtm, setBulkAppendUtm] = useState(true);
@@ -951,6 +953,10 @@ export function PostsTab() {
                     <strong className="text-[var(--foreground)]">{targetSummary.groupsCount}</strong> grupo(s) ({targetSummary.adminGroupsCount} admin)
                   </span>
                 )}
+                <RippleButton size="sm" variant="primary" onClick={() => setPromoModalOpen(true)}>
+                  <AnimatedIconsax name="share" size={14} />
+                  <span>Divulgar Meus Grupos &amp; Comunidades (IA)</span>
+                </RippleButton>
                 <RippleButton size="sm" variant="secondary" onClick={() => setTemplatesOpen(true)}>
                   <AnimatedIconsax name="note" size={14} />
                   <span>Templates ({templatesCatalog.length})</span>
@@ -1750,6 +1756,21 @@ export function PostsTab() {
           </div>
         </div>
       </AnimatedSheet>
+
+      <GroupPromoGeneratorModal
+        open={promoModalOpen}
+        activeList={selectedList || null}
+        onClose={() => setPromoModalOpen(false)}
+        onGenerated={async (res) => {
+          setItems(res.items || []);
+          if (res.items?.length) {
+            setSelectedItemId(res.items[0].id);
+            hydrateComposerFromItem(res.items[0]);
+          }
+          await loadBaseData();
+        }}
+        onFeedback={(fb) => showMsg(fb.type, fb.text)}
+      />
     </div>
   );
 }

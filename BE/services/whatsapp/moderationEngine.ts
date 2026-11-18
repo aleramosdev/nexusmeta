@@ -367,6 +367,9 @@ class ModerationEngine {
     }
 
     // 4. Filtros de Mídia seletivos
+    if (cfg.blockImage && (messageContent.imageMessage || messageContent.viewOnceMessage?.message?.imageMessage || messageContent.viewOnceMessageV2?.message?.imageMessage)) {
+      return await this.applyViolation({ ...params, reason: 'Envio de imagens bloqueado neste grupo.', penalty: cfg.extraProtections?.extraPenalty || 'delete_warn' });
+    }
     if (cfg.blockAudio && messageContent.audioMessage) {
       return await this.applyViolation({ ...params, reason: 'Envio de áudios bloqueado neste grupo.', penalty: 'delete_warn' });
     }

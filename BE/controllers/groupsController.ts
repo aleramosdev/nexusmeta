@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import sharp from 'sharp';
 import { v4 as uuidv4 } from 'uuid';
 import { ForbiddenError, NotFoundError, ValidationError } from '../middlewares/http.middleware.js';
 import { deepMergePlain, groupsRepository } from '../repositories/groupsRepository.js';
@@ -435,6 +436,20 @@ class GroupsController {
 
     const result = await (conn.sock as any).groupRequestParticipantsUpdate(row.group_jid, participantJids, action);
 
+    if (action === 'approve' && cfg.autoSendHistoryOnJoin !== false) {
+      for (const pJid of participantJids) {
+        sessionManager
+          .sendRecentGroupHistoryToMember({
+            tenantId,
+            instanceId: conn.instanceId,
+            groupJid: row.group_jid,
+            targetJid: String(pJid),
+            limit: Number(cfg.historyMessagesCount || 25),
+          })
+          .catch(() => {});
+      }
+    }
+
     await logService.record({
       tenantId,
       instanceId: conn.instanceId,
@@ -459,12 +474,41 @@ class GroupsController {
     res.json({ success: true, messages: msgs.reverse() });
   }
 
-  public async sendHistory(_req: Request, res: Response): Promise<void> {
-    res.status(410).json({
-      success: false,
-      deprecated: true,
-      sentCount: 0,
-      message: 'Envio de historico no PV foi removido. Utilize o Historico Recente Nativo direto no grupo do WhatsApp.',
+  public async sendHistory(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const row = await groupsRepository.findGroupById(tenantId, String(req.params.id));
+    if (!row) throw new NotFoundError('Grupo não encontrado.');
+
+    let cfg: any = {};
+    try {
+      cfg = mergeGroupConfig(JSON.parse(row.config_json || '{}'));
+    } catch {
+      cfg = mergeGroupConfig({});
+    }
+
+    const conn = sessionManager.resolveSocketForGroup(tenantId, row.group_jid, row.assigned_instance_id);
+    if (!conn) throw new ValidationError('Nenhum chip WhatsApp conectado para compartilhar o histórico nativo.');
+
+    const targetJid = req.body?.targetJid ? String(req.body.targetJid).trim() : row.group_jid;
+    const limit = Math.max(5, Math.min(50, Number(req.body?.limit || cfg.historyMessagesCount || 25)));
+
+    const sentCount = await sessionManager.sendRecentGroupHistoryToMember({
+      tenantId,
+      instanceId: conn.instanceId,
+      groupJid: row.group_jid,
+      targetJid,
+      limit,
+      force: true,
+    });
+
+    res.json({
+      success: true,
+      sentCount,
+      mode: 'whatsapp_native_bundle',
+      message:
+        sentCount > 0
+          ? `Pacote de Histórico Recente Nativo (${sentCount} mensagens) compartilhado diretamente no grupo!`
+          : 'Ainda não há mensagens recentes armazenadas neste grupo para compartilhar.',
     });
   }
 
@@ -875,6 +919,103 @@ class GroupsController {
       sections,
       skippedNoSourceGroups,
     });
+  }
+
+  public async sendGroupMessage(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const group = await groupsRepository.findGroupById(tenantId, String(req.params.id));
+    if (!group) throw new NotFoundError('Grupo não encontrado.');
+
+    const text = String(req.body?.text || '').trim();
+    if (!text) throw new ValidationError('Informe o texto da mensagem para enviar.');
+
+    const targetJidRaw = String(req.body?.targetJid || '').trim();
+    const mentionAll = Boolean(req.body?.mentionAll);
+    const conn = sessionManager.resolveSocketForGroup(
+      tenantId,
+      group.group_jid,
+      group.assigned_instance_id || null
+    );
+    if (!conn) {
+      throw new ValidationError('Nenhum chip conectado disponível para enviar mensagem neste grupo.');
+    }
+
+    const destinationJid = targetJidRaw
+      ? targetJidRaw.includes('@')
+        ? targetJidRaw
+        : `${targetJidRaw.replace(/\D/g, '')}@s.whatsapp.net`
+      : group.group_jid;
+
+    let mentions: string[] | undefined;
+    if (!targetJidRaw && mentionAll) {
+      try {
+        const meta = await conn.sock.groupMetadata?.(group.group_jid);
+        mentions = (meta?.participants || []).map((p: any) => String(p.id || '')).filter(Boolean);
+      } catch {}
+    } else if (targetJidRaw && destinationJid === group.group_jid) {
+      mentions = [targetJidRaw];
+    }
+
+    await sendQueue.sendHumanizedText(conn.instanceId, conn.sock, destinationJid, text, {
+      simulateTyping: true,
+      mentions,
+    });
+
+    await logService.record({
+      tenantId,
+      instanceId: conn.instanceId,
+      category: 'system',
+      severity: 'action',
+      groupJid: group.group_jid,
+      groupName: group.name,
+      actorName: req.user!.username,
+      title: `Mensagem enviada pelo painel para ${targetJidRaw ? destinationJid : group.name}`,
+      actionTaken: 'panel_send_group_message',
+      details: { destinationJid, mentionAll },
+    });
+
+    res.json({ success: true, destinationJid });
+  }
+
+  public async updateGroupProfilePicture(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const group = await groupsRepository.findGroupById(tenantId, String(req.params.id));
+    if (!group) throw new NotFoundError('Grupo não encontrado.');
+
+    const rawBase64 = String(req.body?.imageBase64 || '').trim();
+    if (!rawBase64) throw new ValidationError('Envie a imagem em Base64 para atualizar a foto do grupo.');
+
+    const conn = sessionManager.resolveSocketForGroup(
+      tenantId,
+      group.group_jid,
+      group.assigned_instance_id || null
+    );
+    if (!conn) {
+      throw new ValidationError('Nenhum chip conectado disponível neste grupo.');
+    }
+
+    const cleanB64 = rawBase64.replace(/^data:image\/[^;]+;base64,/i, '');
+    const imgBuf = await sharp(Buffer.from(cleanB64, 'base64'))
+      .rotate()
+      .resize(640, 640, { fit: 'cover' })
+      .jpeg({ quality: 88 })
+      .toBuffer();
+
+    await conn.sock.updateProfilePicture(group.group_jid, imgBuf);
+
+    await logService.record({
+      tenantId,
+      instanceId: conn.instanceId,
+      category: 'system',
+      severity: 'action',
+      groupJid: group.group_jid,
+      groupName: group.name,
+      actorName: req.user!.username,
+      title: `Foto do grupo "${group.name}" atualizada pelo painel`,
+      actionTaken: 'group_profile_picture_updated',
+    });
+
+    res.json({ success: true });
   }
 }
 

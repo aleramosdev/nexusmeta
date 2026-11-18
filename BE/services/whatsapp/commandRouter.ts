@@ -49,6 +49,9 @@ class CommandRouter {
     if (!ctx.group.config.commandsEnabled) {
       return false;
     }
+    if (ctx.group.config.adminOnlyCommands && !ctx.isAdmin) {
+      return false;
+    }
 
     const rawTrimmed = (ctx.text || '').trim();
     if (!rawTrimmed) return false;

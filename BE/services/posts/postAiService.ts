@@ -857,6 +857,375 @@ class PostAiService {
       };
     });
   }
+
+  /**
+   * Analisa se um grupo de destino permite divulgação de links segundo sua configuração e descrição/regras.
+   */
+  public evaluateDestinationGroupCompliance(groupRow: any): {
+    groupJid: string;
+    groupName: string;
+    botIsAdmin: boolean;
+    botRole: string;
+    antiLinkMode: string;
+    compatibility: 'safe' | 'caution_admin_only' | 'blocked_by_rules';
+    allowsInviteLinks: boolean;
+    warnings: string[];
+  } {
+    let cfg = mergeGroupConfig({});
+    try {
+      cfg = mergeGroupConfig(JSON.parse(groupRow.config_json || '{}'));
+    } catch {}
+    const botIsAdmin = Boolean(groupRow.bot_is_admin || groupRow.bot_role === 'OWNER');
+    const desc = String(groupRow.description || '').toLowerCase();
+    const warnings: string[] = [];
+
+    const hasExplicitNoLinkRule =
+      /(proibido\s+(enviar\s+)?links?|sem\s+links?|proibido\s+divulga(ç|c)(ã|a)o|n(ã|a)o\s+divulgue)/i.test(desc);
+
+    if (cfg.antiLinkMode === 'block_all' || cfg.antiLinkMode === 'whatsapp_groups_only') {
+      if (!botIsAdmin) {
+        warnings.push(
+          `Anti-Link (${cfg.antiLinkMode}) está ativo neste grupo e seu chip não é Admin — postar links aqui pode causar remoção.`
+        );
+        return {
+          groupJid: String(groupRow.group_jid),
+          groupName: String(groupRow.name || groupRow.group_jid),
+          botIsAdmin,
+          botRole: String(groupRow.bot_role || 'MEMBER'),
+          antiLinkMode: cfg.antiLinkMode,
+          compatibility: 'blocked_by_rules',
+          allowsInviteLinks: false,
+          warnings,
+        };
+      }
+      warnings.push(
+        `Anti-Link (${cfg.antiLinkMode}) ativo, porém seu chip é Admin no grupo (envio permitido para a administração).`
+      );
+    }
+
+    if (hasExplicitNoLinkRule) {
+      warnings.push('A descrição/regras deste grupo menciona restrição a links ou divulgações.');
+      if (!botIsAdmin) {
+        return {
+          groupJid: String(groupRow.group_jid),
+          groupName: String(groupRow.name || groupRow.group_jid),
+          botIsAdmin,
+          botRole: String(groupRow.bot_role || 'MEMBER'),
+          antiLinkMode: cfg.antiLinkMode,
+          compatibility: 'blocked_by_rules',
+          allowsInviteLinks: false,
+          warnings,
+        };
+      }
+      return {
+        groupJid: String(groupRow.group_jid),
+        groupName: String(groupRow.name || groupRow.group_jid),
+        botIsAdmin,
+        botRole: String(groupRow.bot_role || 'MEMBER'),
+        antiLinkMode: cfg.antiLinkMode,
+        compatibility: 'caution_admin_only',
+        allowsInviteLinks: true,
+        warnings,
+      };
+    }
+
+    return {
+      groupJid: String(groupRow.group_jid),
+      groupName: String(groupRow.name || groupRow.group_jid),
+      botIsAdmin,
+      botRole: String(groupRow.bot_role || 'MEMBER'),
+      antiLinkMode: cfg.antiLinkMode,
+      compatibility: warnings.length > 0 ? 'caution_admin_only' : 'safe',
+      allowsInviteLinks: true,
+      warnings,
+    };
+  }
+
+  /**
+   * Retorna separadamente as Comunidades e os Grupos onde o usuário é Admin/Dono para divulgação,
+   * além do diagnóstico de conformidade de todos os grupos de destino.
+   */
+  public async getPromoCatalog(tenantId: string): Promise<{
+    communities: Array<{
+      id: string;
+      name: string;
+      description: string;
+      groupsCount: number;
+      totalParticipants: number;
+      inviteUrl: string | null;
+      linkedGroups: Array<{ id: string; groupJid: string; name: string; inviteUrl: string | null; participantsCount: number }>;
+    }>;
+    adminGroups: Array<{
+      id: string;
+      groupJid: string;
+      name: string;
+      description: string;
+      communityId: string | null;
+      communityName: string | null;
+      botRole: string;
+      participantsCount: number;
+      inviteUrl: string | null;
+    }>;
+    destinationCompliance: Array<{
+      groupJid: string;
+      groupName: string;
+      botIsAdmin: boolean;
+      botRole: string;
+      antiLinkMode: string;
+      compatibility: 'safe' | 'caution_admin_only' | 'blocked_by_rules';
+      allowsInviteLinks: boolean;
+      warnings: string[];
+    }>;
+  }> {
+    const [commRows, groupRows] = await Promise.all([
+      query<any>(`SELECT * FROM communities WHERE tenant_id = ? ORDER BY name ASC`, [tenantId]).catch(() => []),
+      query<any>(
+        `SELECT g.*, c.name AS community_name
+         FROM whatsapp_groups g
+         LEFT JOIN communities c ON c.id = g.community_id
+         WHERE g.tenant_id = ?
+         ORDER BY g.bot_is_admin DESC, g.name ASC`,
+        [tenantId]
+      ).catch(() => []),
+    ]);
+
+    const adminGroups = groupRows
+      .filter((g) => Boolean(g.bot_is_admin || g.bot_role === 'OWNER'))
+      .map((g) => ({
+        id: String(g.id),
+        groupJid: String(g.group_jid),
+        name: String(g.name || g.group_jid),
+        description: String(g.description || ''),
+        communityId: g.community_id ? String(g.community_id) : null,
+        communityName: g.community_name ? String(g.community_name) : null,
+        botRole: String(g.bot_role || (g.bot_is_admin ? 'ADMIN' : 'MEMBER')),
+        participantsCount: Number(g.participants_count || 0),
+        inviteUrl: g.invite_url ? String(g.invite_url) : null,
+      }));
+
+    const communities = commRows.map((c) => {
+      const linked = adminGroups.filter((g) => g.communityId === String(c.id));
+      const primaryInvite = linked.find((g) => g.inviteUrl)?.inviteUrl || null;
+      const totalParticipants = linked.reduce((acc, g) => acc + g.participantsCount, 0);
+      return {
+        id: String(c.id),
+        name: String(c.name),
+        description: String(c.description || ''),
+        groupsCount: linked.length,
+        totalParticipants,
+        inviteUrl: primaryInvite,
+        linkedGroups: linked.map((l) => ({
+          id: l.id,
+          groupJid: l.groupJid,
+          name: l.name,
+          inviteUrl: l.inviteUrl,
+          participantsCount: l.participantsCount,
+        })),
+      };
+    });
+
+    const destinationCompliance = groupRows.map((g) => this.evaluateDestinationGroupCompliance(g));
+
+    return { communities, adminGroups, destinationCompliance };
+  }
+
+  /**
+   * Gera itens de postagem para divulgar Comunidades e Grupos (Admin/Dono) selecionados,
+   * respeitando diretrizes anti-spam da Meta (Spintax, 1 link por vez opcional, texto IA ou somente link).
+   */
+  public async generateGroupPromoItems(params: {
+    tenantId: string;
+    communityIds: string[];
+    groupIds: string[];
+    formatMode: 'ai_copy' | 'structured_template' | 'link_only';
+    granularity?: 'one_per_item' | 'grouped_by_community';
+    tone?: PostTone;
+    customHook?: string;
+    includeMemberCount?: boolean;
+    includeDescriptionExcerpt?: boolean;
+  }): Promise<
+    Array<{
+      title: string;
+      contentType: PostContentType;
+      textBody: string;
+      links: PostLinkItem[];
+      aiMode: 'inherit' | PostAiMode;
+      spintaxEnabled: boolean;
+    }>
+  > {
+    const catalog = await this.getPromoCatalog(params.tenantId);
+    const selectedComms = catalog.communities.filter((c) => params.communityIds.includes(c.id));
+    const selectedGroups = catalog.adminGroups.filter((g) => params.groupIds.includes(g.id));
+
+    interface PromoTarget {
+      kind: 'community' | 'group';
+      name: string;
+      communityName?: string | null;
+      description: string;
+      participantsCount: number;
+      links: Array<{ label: string; url: string }>;
+    }
+
+    const targets: PromoTarget[] = [];
+
+    for (const comm of selectedComms) {
+      const linksWithUrl = comm.linkedGroups
+        .filter((lg) => lg.inviteUrl)
+        .map((lg) => ({ label: lg.name, url: lg.inviteUrl! }));
+      if (params.granularity === 'grouped_by_community' && linksWithUrl.length > 0) {
+        targets.push({
+          kind: 'community',
+          name: comm.name,
+          description: comm.description,
+          participantsCount: comm.totalParticipants,
+          links: linksWithUrl,
+        });
+      } else if (linksWithUrl.length > 0) {
+        for (const lg of comm.linkedGroups.filter((x) => x.inviteUrl)) {
+          targets.push({
+            kind: 'group',
+            name: lg.name,
+            communityName: comm.name,
+            description: comm.description,
+            participantsCount: lg.participantsCount,
+            links: [{ label: lg.name, url: lg.inviteUrl! }],
+          });
+        }
+      }
+    }
+
+    const alreadyIncludedUrls = new Set(targets.flatMap((t) => t.links.map((l) => l.url)));
+    for (const grp of selectedGroups) {
+      if (!grp.inviteUrl || alreadyIncludedUrls.has(grp.inviteUrl)) continue;
+      targets.push({
+        kind: 'group',
+        name: grp.name,
+        communityName: grp.communityName,
+        description: grp.description,
+        participantsCount: grp.participantsCount,
+        links: [{ label: grp.name, url: grp.inviteUrl }],
+      });
+      alreadyIncludedUrls.add(grp.inviteUrl);
+    }
+
+    if (!targets.length) return [];
+
+    // Modo 1: Somente o Link (limpo e direto)
+    if (params.formatMode === 'link_only') {
+      return targets.map((t) => ({
+        title: `Link — ${t.name}`.slice(0, 150),
+        contentType: 'link' as const,
+        textBody: t.links.map((l) => l.url).join('\n'),
+        links: t.links.map((l) => ({ url: l.url, label: l.label, appendUtm: false })),
+        aiMode: 'none' as const,
+        spintaxEnabled: false,
+      }));
+    }
+
+    // Modo 2: IA analisa cada grupo/comunidade e cria copy personalizada anti-spam
+    if (params.formatMode === 'ai_copy') {
+      try {
+        const prompt = [
+          `Crie textos de divulgação atrativos, naturais e 100% em conformidade com as diretrizes anti-spam da Meta/WhatsApp para os ${targets.length} grupos/comunidades abaixo.`,
+          `Tom desejado: ${POST_TONE_LABELS[params.tone || 'animador']}.`,
+          params.customHook ? `Destaque/Gancho adicional: ${params.customHook}` : '',
+          `Regras obrigatórias: use abertura com Spintax (ex: {Olá pessoal|Passando para convidar vocês|Quem curte esse tema}), NÃO use CAIXA ALTA exagerada, preserve os links oficiais e personalize conforme a descrição de cada grupo.`,
+          '',
+          targets
+            .map(
+              (t, idx) =>
+                `ALVO ${idx + 1}: Nome="${t.name}" | Comunidade="${t.communityName || '-'}" | Membros=${t.participantsCount} | Descrição="${t.description.slice(0, 260)}" | Links=${t.links.map((l) => l.url).join(', ')}`
+            )
+            .join('\n'),
+          '',
+          `Retorne EXCLUSIVAMENTE JSON válido: {"items": [{"title": "...", "textBody": "..."}]}`,
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        const aiRes = await aiRouterService.executeGeneration({
+          tenantId: params.tenantId,
+          prompt,
+          systemInstruction: 'Especialista em copywriting ético e anti-spam para comunidades no WhatsApp. Responda apenas JSON válido.',
+          temperature: 0.6,
+          maxOutputTokens: 1800,
+          requireJson: true,
+          requireModality: 'json',
+        });
+
+        await aiUsageService.recordEvent({
+          tenantId: params.tenantId,
+          feature: 'postagem_ia',
+          provider: aiRes.provider,
+          routeId: aiRes.routeId,
+          modelUsed: aiRes.modelUsed,
+          keySource: aiRes.keySource,
+          isFreeTier: aiRes.isFreeTier,
+          promptChars: prompt.length,
+          replyChars: aiRes.text.length,
+        });
+
+        const parsed = parseAiJson(aiRes.text);
+        if (parsed && Array.isArray(parsed.items) && parsed.items.length > 0) {
+          return targets.map((t, idx) => {
+            const gen = parsed.items[idx] || {};
+            let body = String(gen.textBody || '').trim();
+            for (const l of t.links) {
+              if (!body.includes(l.url)) {
+                body = `${body}\n\n🔗 *${l.label}:*\n${l.url}`.trim();
+              }
+            }
+            return {
+              title: String(gen.title || `Divulgação — ${t.name}`).slice(0, 150),
+              contentType: 'link' as const,
+              textBody: body,
+              links: t.links.map((l) => ({ url: l.url, label: l.label, appendUtm: false })),
+              aiMode: 'audit_only' as const,
+              spintaxEnabled: true,
+            };
+          });
+        }
+      } catch {
+        // Fallback determinístico rico abaixo se sem chave de IA
+      }
+    }
+
+    // Modo 3 (ou fallback 0-tokens): Template Estruturado Rico com Spintax Anti-Spam
+    return targets.map((t) => {
+      const cleanDesc = t.description
+        .replace(/https?:\/\/[^\s]+/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 180);
+      const hookLine = params.customHook
+        ? `\n✨ ${params.customHook.trim()}\n`
+        : '\n{Participe das conversas|Venha trocar ideia com a gente|Ambiente organizado e moderado}!\n';
+      const descLine =
+        params.includeDescriptionExcerpt !== false && cleanDesc ? `\n📌 _${cleanDesc}_\n` : '';
+      const membersLine =
+        params.includeMemberCount !== false && t.participantsCount > 0
+          ? `\n👥 Já somos *${t.participantsCount} participantes* ativos!`
+          : '';
+      const commBadge = t.communityName ? ` (${t.communityName})` : '';
+      const linksBlock = t.links.map((l) => `🔗 *${l.label}:*\n${l.url}`).join('\n\n');
+
+      const textBody =
+        `*{saudacao}, pessoal! {Conheçam|Venham participar d}o grupo ${t.name}${commBadge}!*` +
+        descLine +
+        membersLine +
+        hookLine +
+        `\n${linksBlock}`;
+
+      return {
+        title: `Divulgação — ${t.name}`.slice(0, 150),
+        contentType: 'link' as const,
+        textBody,
+        links: t.links.map((l) => ({ url: l.url, label: l.label, appendUtm: false })),
+        aiMode: 'audit_only' as const,
+        spintaxEnabled: true,
+      };
+    });
+  }
 }
 
 export const postAiService = new PostAiService();

@@ -5,9 +5,14 @@ import { exec, query } from '../../BD/connection.js';
 import { ForbiddenError, NotFoundError, ValidationError } from '../middlewares/http.middleware.js';
 import { AI_PROVIDER_CATALOG, CURATED_AI_MODELS, aiRouterService } from '../services/ai/aiRouterService.js';
 import {
+  type AiImageEngine,
+  type AiStickerGenerationMode,
+  type AiVisualStyle,
   generateAiAvatarImage,
   generateExpressionStickerPack,
+  generateSingleCustomSticker,
   parseAiCustomization,
+  type StickerExpression,
 } from '../services/ai/aiAvatarService.js';
 import { aiUsageService } from '../services/ai/aiUsageService.js';
 import { ADVISOR_TONES, configAdvisorService, isAdvisorTone } from '../services/ai/configAdvisorService.js';
@@ -493,11 +498,16 @@ class AiController {
     const data = await tenantService.getById(tenantId);
     const aiName = String(req.body?.aiName || data?.tenant.aiName || 'IA').trim();
     const appearanceDescription = String(req.body?.appearanceDescription || '').trim();
+    const imageEngine = (req.body?.imageEngine || 'auto_best') as AiImageEngine;
+    const visualStyle = (req.body?.visualStyle || 'realistic_photo') as AiVisualStyle;
     if (!appearanceDescription) {
       throw new ValidationError('Descreva a aparência da Inteligência Artificial para gerar a imagem.');
     }
 
-    const generated = await generateAiAvatarImage(tenantId, aiName, appearanceDescription);
+    const generated = await generateAiAvatarImage(tenantId, aiName, appearanceDescription, {
+      imageEngine,
+      visualStyle,
+    });
     const gsRows = await query<any>(`SELECT global_settings_json FROM tenants WHERE id = ? LIMIT 1`, [tenantId]).catch(
       () => []
     );
@@ -511,10 +521,18 @@ class AiController {
         ...parseAiCustomization(gsRows[0]?.global_settings_json),
         avatarDataUrl: generated.dataUrl,
         appearanceDescription,
+        imageEngine,
+        visualStyle,
       },
     };
     await exec(`UPDATE tenants SET global_settings_json = ? WHERE id = ?`, [JSON.stringify(merged), tenantId]);
-    res.json({ success: true, avatarDataUrl: generated.dataUrl, source: generated.source });
+    res.json({
+      success: true,
+      avatarDataUrl: generated.dataUrl,
+      source: generated.source,
+      modelUsed: generated.modelUsed,
+      styleUsed: generated.styleUsed,
+    });
   }
 
   public async generateStickers(req: Request, res: Response): Promise<void> {
@@ -529,8 +547,17 @@ class AiController {
     const appearanceDescription = String(
       req.body?.appearanceDescription || current.appearanceDescription || ''
     ).trim();
+    const stickerMode = (req.body?.stickerMode || current.stickerMode || 'photo_badge_studio') as AiStickerGenerationMode;
 
-    const stickerPack = await generateExpressionStickerPack(avatarDataUrl, aiName, appearanceDescription);
+    const { stickerPack, visualAnalysis } = await generateExpressionStickerPack(
+      avatarDataUrl,
+      aiName,
+      appearanceDescription,
+      {
+        tenantId,
+        stickerMode,
+      }
+    );
     let existingSettings: Record<string, any> = {};
     try {
       existingSettings = gsRows[0]?.global_settings_json ? JSON.parse(gsRows[0].global_settings_json) : {};
@@ -541,12 +568,58 @@ class AiController {
         ...current,
         ...(avatarDataUrl ? { avatarDataUrl } : {}),
         ...(appearanceDescription ? { appearanceDescription } : {}),
+        stickerMode,
+        visualAnalysis,
         useStickers: true,
         stickerPack,
       },
     };
     await exec(`UPDATE tenants SET global_settings_json = ? WHERE id = ?`, [JSON.stringify(merged), tenantId]);
-    res.json({ success: true, stickerPack });
+    res.json({ success: true, stickerPack, visualAnalysis });
+  }
+
+  public async generateCustomSticker(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const data = await tenantService.getById(tenantId);
+    const gsRows = await query<any>(`SELECT global_settings_json FROM tenants WHERE id = ? LIMIT 1`, [tenantId]).catch(
+      () => []
+    );
+    const current = parseAiCustomization(gsRows[0]?.global_settings_json);
+    const aiName = String(req.body?.aiName || data?.tenant.aiName || 'IA').trim();
+    const avatarDataUrl = req.body?.avatarDataUrl ? String(req.body.avatarDataUrl) : current.avatarDataUrl;
+    const appearanceDescription = String(
+      req.body?.appearanceDescription || current.appearanceDescription || ''
+    ).trim();
+    const expression = (req.body?.expression || 'top') as StickerExpression;
+    const customTag = String(req.body?.customTag || 'TOP!').trim();
+    const stickerMode = (req.body?.stickerMode || current.stickerMode || 'photo_badge_studio') as AiStickerGenerationMode;
+
+    const sticker = await generateSingleCustomSticker({
+      tenantId,
+      avatarDataUrl,
+      aiName,
+      appearanceDescription,
+      expression,
+      customTag,
+      stickerMode,
+    });
+
+    const nextPack = [sticker, ...(current.stickerPack || [])].slice(0, 16);
+    let existingSettings: Record<string, any> = {};
+    try {
+      existingSettings = gsRows[0]?.global_settings_json ? JSON.parse(gsRows[0].global_settings_json) : {};
+    } catch {}
+    const merged = {
+      ...existingSettings,
+      aiCustomization: {
+        ...current,
+        ...(avatarDataUrl ? { avatarDataUrl } : {}),
+        useStickers: true,
+        stickerPack: nextPack,
+      },
+    };
+    await exec(`UPDATE tenants SET global_settings_json = ? WHERE id = ?`, [JSON.stringify(merged), tenantId]);
+    res.json({ success: true, sticker, stickerPack: nextPack });
   }
 }
 

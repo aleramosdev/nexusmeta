@@ -28,6 +28,8 @@ router.get('/:id/join-requests', asyncHandler(groupsController.listJoinRequests.
 router.post('/:id/join-requests/action', requireActiveSubscription, asyncHandler(groupsController.decideJoinRequests.bind(groupsController)));
 router.get('/:id/recent-messages', asyncHandler(groupsController.listRecentMessages.bind(groupsController)));
 router.post('/:id/send-history', requireActiveSubscription, asyncHandler(groupsController.sendHistory.bind(groupsController)));
+router.post('/:id/send-message', requireActiveSubscription, asyncHandler(groupsController.sendGroupMessage.bind(groupsController)));
+router.post('/:id/profile-picture', requireActiveSubscription, asyncHandler(groupsController.updateGroupProfilePicture.bind(groupsController)));
 
 router.get('/scheduled-messages', asyncHandler(groupsController.listScheduledMessages.bind(groupsController)));
 router.post('/scheduled-messages', requireActiveSubscription, asyncHandler(groupsController.createScheduledMessage.bind(groupsController)));

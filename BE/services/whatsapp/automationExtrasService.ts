@@ -3,7 +3,7 @@ import path from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
 import { exec, query } from '../../../BD/connection.js';
 import { tenantService } from '../tenantService.js';
-import type { GroupRecord } from './groupHelper.js';
+import { formatMentionTag, type GroupRecord, renderGroupTemplate } from './groupHelper.js';
 import { sendQueue } from './sendQueue.js';
 
 interface PresetAutoReply {
@@ -95,17 +95,29 @@ class AutomationExtrasService {
     if (Date.now() - last < cooldownMs) return false;
     this.greetingCooldown.set(key, Date.now());
 
-    const mentionTag = `@${senderJid.split('@')[0].split(':')[0]}`;
+    const mentionTag = formatMentionTag(senderJid);
     const tpl =
       kind === 'morning'
         ? gr.morningMessage
         : kind === 'afternoon'
         ? gr.afternoonMessage
         : gr.nightMessage;
-    const reply = (tpl || 'Olá, {mencao}!').replace(/\{mencao\}/gi, mentionTag);
+    const reply = renderGroupTemplate(tpl || 'Olá, {mencao}!', {
+      mentionTag,
+      senderJid,
+      name: params.senderName || 'Membro',
+      groupJid: group.groupJid,
+      groupName: group.name,
+      communityName: group.communityName || group.name,
+      participantsCount: group.participantsCount,
+      timezone: group.config.nightTimezone || 'America/Sao_Paulo',
+    });
 
     await sendQueue.sendHumanizedText(instanceId, sock, group.groupJid, reply, {
       mentions: [senderJid],
+      groupName: group.name,
+      communityName: group.communityName,
+      senderName: params.senderName,
       simulateTyping: true,
     });
     return true;
@@ -120,20 +132,36 @@ class AutomationExtrasService {
     sock: any;
     group: GroupRecord;
     senderJid: string;
+    senderName?: string;
     text: string;
     botName?: string;
   }): Promise<boolean> {
-    const { tenantId, instanceId, sock, group, text, botName } = params;
+    const { tenantId, instanceId, sock, group, senderJid, text, botName } = params;
     const ar = group.config.autoResponse;
-    if (!ar?.enabled || !text) return false;
+    const simiOn = Boolean(group.config.fun?.simiEnabled);
+    if ((!ar?.enabled && !simiOn) || !text) return false;
 
     const now = Date.now();
-    const cdMs = Math.max(1, ar.cooldownSeconds || 10) * 1000;
+    const cdMs = Math.max(1, ar?.cooldownSeconds || 10) * 1000;
     const last = this.autoRespCooldown.get(group.groupJid) || 0;
     if (now - last < cdMs) return false;
 
     const lower = text.trim().toLowerCase();
     const botLabel = (botName || 'Bot').toLowerCase();
+
+    if (!ar?.enabled && simiOn) {
+      this.autoRespCooldown.set(group.groupJid, now);
+      const simiReplies = [
+        'Kkkk verdade, concordo demais!',
+        'Rapaz, isso aí dá pano pra manga hein!',
+        'Tô só de olho nessa conversa de vocês!',
+        'Falou tudo! Assino embaixo.',
+        'Sei não hein, acho que tem história aí kkk',
+      ];
+      const pick = simiReplies[Math.floor(Math.random() * simiReplies.length)];
+      await sendQueue.sendHumanizedText(instanceId, sock, group.groupJid, pick, { simulateTyping: true });
+      return true;
+    }
 
     // 1. Regras customizadas do banco
     const customRules = await query<any>(
@@ -143,6 +171,7 @@ class AutomationExtrasService {
       [tenantId, group.groupJid]
     );
 
+    const mentionTag = formatMentionTag(senderJid);
     for (const rule of customRules) {
       let triggers: string[] = [];
       try {
@@ -159,7 +188,23 @@ class AutomationExtrasService {
         this.autoRespCooldown.set(group.groupJid, now);
         await exec(`UPDATE group_auto_responses SET hit_count = hit_count + 1 WHERE id = ?`, [rule.id]);
         if (rule.reply_type === 'text') {
-          await sendQueue.sendHumanizedText(instanceId, sock, group.groupJid, String(rule.reply_payload), {
+          const rawReply = String(rule.reply_payload || '');
+          const hasSenderMention = /\{mencao\}|\{mention\}/i.test(rawReply);
+          const renderedReply = renderGroupTemplate(rawReply, {
+            mentionTag,
+            senderJid,
+            name: params.senderName || 'Membro',
+            groupJid: group.groupJid,
+            groupName: group.name,
+            communityName: group.communityName || group.name,
+            participantsCount: group.participantsCount,
+            timezone: group.config.nightTimezone || 'America/Sao_Paulo',
+          });
+          await sendQueue.sendHumanizedText(instanceId, sock, group.groupJid, renderedReply, {
+            mentions: hasSenderMention ? [senderJid] : undefined,
+            groupName: group.name,
+            communityName: group.communityName,
+            senderName: params.senderName,
             simulateTyping: true,
           });
           return true;
@@ -192,7 +237,24 @@ class AutomationExtrasService {
             return true;
           }
           if (p.replyType === 'text') {
-            await sendQueue.sendHumanizedText(instanceId, sock, group.groupJid, chosen, { simulateTyping: true });
+            const hasSenderMention = /\{mencao\}|\{mention\}/i.test(chosen);
+            const renderedPreset = renderGroupTemplate(chosen, {
+              mentionTag,
+              senderJid,
+              name: params.senderName || 'Membro',
+              groupJid: group.groupJid,
+              groupName: group.name,
+              communityName: group.communityName || group.name,
+              participantsCount: group.participantsCount,
+              timezone: group.config.nightTimezone || 'America/Sao_Paulo',
+            });
+            await sendQueue.sendHumanizedText(instanceId, sock, group.groupJid, renderedPreset, {
+              mentions: hasSenderMention ? [senderJid] : undefined,
+              groupName: group.name,
+              communityName: group.communityName,
+              senderName: params.senderName,
+              simulateTyping: true,
+            });
             return true;
           }
         }

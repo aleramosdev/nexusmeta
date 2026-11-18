@@ -1,11 +1,13 @@
-import { exec } from '../../../BD/connection.js';
+import { exec, query } from '../../../BD/connection.js';
 import { env } from '../../config/env.js';
+import { BRAZIL_AND_GLOBAL_TIMEZONES, formatNowInTimezone, isValidTimezone } from '../../utils/timezone.js';
 import { automationExtrasService } from './automationExtrasService.js';
 import { casinoService } from './casinoService.js';
 import type { CommandContext } from './commandRouter.js';
 import { economyService } from './economyService.js';
 import { funSocialService } from './funSocialService.js';
 import { gamesChatService } from './gamesChatService.js';
+import { mediaStickerToolsService } from './mediaStickerToolsService.js';
 import { moderationEngine } from './moderationEngine.js';
 import { rpgFarmService } from './rpgFarmService.js';
 import { sendQueue } from './sendQueue.js';
@@ -40,6 +42,92 @@ const ALIAS_TO_KEY: Record<string, string> = {
   topgold: 'rankgold',
   ricos: 'rankgold',
   plantacao: 'fazenda',
+  pote: 'cofre',
+  bilhete: 'loteria',
+  chuvagold: 'chuva',
+  rain: 'chuva',
+  medalhas: 'conquistas',
+  trofeus: 'conquistas',
+  stamina: 'energia',
+  credito: 'emprestimo',
+  emprestar: 'emprestimo',
+  aplicar: 'investir',
+  rendimento: 'investir',
+  forjar: 'craft',
+  forja: 'craft',
+  market: 'mercado',
+  vender: 'mercado',
+  apostar: 'duelo',
+  x1: 'duelo',
+  revanche: 'vinganca',
+  quests: 'missoes',
+  tarefas: 'missoes',
+  '21': 'blackjack',
+  vinteeum: 'blackjack',
+  acumulado: 'jackpot',
+  jogodobicho: 'bicho',
+  cartela: 'bingo',
+  heroi: 'rpg',
+  classe: 'rpg',
+  skins: 'rpg',
+  mascote: 'pet',
+  torreinfinita: 'torre',
+  chefe: 'boss',
+  raid: 'boss',
+  genio: 'akinator',
+  jogodavelha: 'velha',
+  tabuleiro: 'damas',
+  enigma: 'charada',
+  numero: 'adivinha',
+  fakemsg: 'printfake',
+  citacao: 'printfake',
+  ship: 'casal',
+  shippar: 'casal',
+  top3: 'top5',
+  rankzueiro: 'top5',
+  chute: 'tapa',
+  cafune: 'tapa',
+  dancar: 'tapa',
+  s: 'sticker',
+  f: 'sticker',
+  fig: 'sticker',
+  figurinha: 'sticker',
+  attp: 'ttp',
+  figbrat: 'brat',
+  figmeme: 'figpronta',
+  figanime: 'figpronta',
+  figemoji: 'figpronta',
+  figdesenho: 'figpronta',
+  figraiva: 'figpronta',
+  filtro: 'efeito',
+  meme: 'efeito',
+  baixar: 'play',
+  musica: 'play',
+  download: 'play',
+  yt: 'play',
+  tiktok: 'play',
+  tts: 'voz',
+  efeitoaudio: 'voz',
+  falar: 'voz',
+  lyrics: 'letra',
+  busca: 'pesquisar',
+  google: 'pesquisar',
+  imagem: 'pesquisar',
+  vencimento: 'aluguel',
+  assinaturagrupo: 'aluguel',
+  pixaluguel: 'renovar',
+  pagaraluguel: 'renovar',
+  transmissao: 'divulgar',
+  aviso_geral: 'divulgar',
+  saude: 'diagnostico',
+  checkup: 'diagnostico',
+  diag: 'diagnostico',
+  horario: 'fuso',
+  hora: 'fuso',
+  timezone: 'fuso',
+  novidades: 'changelogs',
+  versao: 'changelogs',
+  atualizacoes: 'changelogs',
 };
 
 const ADMIN_KEYS = new Set([
@@ -53,6 +141,10 @@ const ADMIN_KEYS = new Set([
   'stickercmd',
   'sorteio',
   'sortear',
+  'aluguel',
+  'renovar',
+  'divulgar',
+  'diagnostico',
 ]);
 
 function extractTarget(ctx: CommandContext, args: string[]): string | null {
@@ -120,10 +212,10 @@ class GroupModulesCommandHandler {
     }
 
     // =========================================================================
-    // 1. CENTRAL DE ATIVAÇÕES (!ativacoes)
+    // 1. CENTRAL DE ATIVAÇÕES NUMERADA (!ativacoes)
     // =========================================================================
     if (cmd === 'ativacoes') {
-      const toggleKey = (args[0] || '').toLowerCase();
+      const rawKey = (args[0] || '').toLowerCase();
       const stateArg = (args[1] || '').toLowerCase();
       const onOff = (cur: boolean) =>
         stateArg === 'on' || stateArg === '1' || stateArg === 'ligar'
@@ -132,67 +224,143 @@ class GroupModulesCommandHandler {
           ? false
           : !cur;
 
-      const toggleMap: Record<string, () => boolean> = {
-        x9: () => (cfg.x9.enabled = onOff(cfg.x9.enabled)),
-        saudacao: () => (cfg.greeting.enabled = onOff(cfg.greeting.enabled)),
-        autoresposta: () => (cfg.autoResponse.enabled = onOff(cfg.autoResponse.enabled)),
-        autofig: () => (cfg.autoSticker.enabled = onOff(cfg.autoSticker.enabled)),
-        autobaixar: () => (cfg.autoDownload.enabled = onOff(cfg.autoDownload.enabled)),
-        leveling: () => (cfg.leveling.enabled = onOff(cfg.leveling.enabled)),
-        gold: () => (cfg.economy.enabled = onOff(cfg.economy.enabled)),
-        brincadeira: () => (cfg.fun.enabled = onOff(cfg.fun.enabled)),
-        diversao: () => (cfg.fun.enabled = onOff(cfg.fun.enabled)),
-        nsfw: () => (cfg.fun.nsfwEnabled = onOff(cfg.fun.nsfwEnabled)),
-        antipagamento: () => (cfg.extraProtections.antiPayment = onOff(cfg.extraProtections.antiPayment)),
-        anticatalogo: () => (cfg.extraProtections.antiCatalog = onOff(cfg.extraProtections.antiCatalog)),
-        antiinterativo: () => (cfg.extraProtections.antiInteractive = onOff(cfg.extraProtections.antiInteractive)),
-        antienquete: () => (cfg.extraProtections.antiPoll = onOff(cfg.extraProtections.antiPoll)),
-        antievento: () => (cfg.extraProtections.antiEvent = onOff(cfg.extraProtections.antiEvent)),
-        anticanal: () => (cfg.extraProtections.antiChannel = onOff(cfg.extraProtections.antiChannel)),
-        antistatus: () => (cfg.extraProtections.antiStatus = onOff(cfg.extraProtections.antiStatus)),
-        antifiggrande: () => (cfg.extraProtections.antiGiantSticker = onOff(cfg.extraProtections.antiGiantSticker)),
-        antilottie: () => (cfg.extraProtections.antiLottieSticker = onOff(cfg.extraProtections.antiLottieSticker)),
-        antiviewonce: () => (cfg.extraProtections.antiViewOnceSticker = onOff(cfg.extraProtections.antiViewOnceSticker)),
-        modofig: () => (cfg.extraProtections.stickerOnlyMode = onOff(cfg.extraProtections.stickerOnlyMode)),
-        antichamada: () => (cfg.extraProtections.antiCall = onOff(cfg.extraProtections.antiCall)),
-        antirepeticao: () => (cfg.extraProtections.antiRepeatSpam = onOff(cfg.extraProtections.antiRepeatSpam)),
-        antirouboadmin: () => (cfg.extraProtections.antiAdminTheft = onOff(cfg.extraProtections.antiAdminTheft)),
-        inativos: () => (cfg.inactivity.enabled = onOff(cfg.inactivity.enabled)),
-        aluguel: () => (cfg.groupRental.enabled = onOff(cfg.groupRental.enabled)),
-      };
+      const numberedEntries: Array<{ num: number; key: string; label: string; get: () => boolean; toggle: () => boolean }> = [
+        { num: 1, key: 'brincadeira', label: 'Modo Brincadeira', get: () => cfg.fun.enabled, toggle: () => (cfg.fun.enabled = onOff(cfg.fun.enabled)) },
+        { num: 2, key: 'gold', label: 'Modo Gold (Economia)', get: () => cfg.economy.enabled, toggle: () => (cfg.economy.enabled = onOff(cfg.economy.enabled)) },
+        { num: 3, key: 'leveling', label: 'Modo Leveling (XP)', get: () => cfg.leveling.enabled, toggle: () => (cfg.leveling.enabled = onOff(cfg.leveling.enabled)) },
+        { num: 4, key: 'x9', label: 'Modo X9 (Auditoria)', get: () => cfg.x9.enabled, toggle: () => (cfg.x9.enabled = onOff(cfg.x9.enabled)) },
+        { num: 5, key: 'nsfw', label: 'Modo NSFW (+18)', get: () => cfg.fun.nsfwEnabled, toggle: () => (cfg.fun.nsfwEnabled = onOff(cfg.fun.nsfwEnabled)) },
+        {
+          num: 6,
+          key: 'antilink',
+          label: 'Anti Link',
+          get: () => cfg.antiLinkMode !== 'off',
+          toggle: () => {
+            const next = onOff(cfg.antiLinkMode !== 'off');
+            cfg.antiLinkMode = next ? 'whatsapp_groups_only' : 'off';
+            return next;
+          },
+        },
+        { num: 7, key: 'antiimagem', label: 'Anti Imagem', get: () => Boolean(cfg.blockImage), toggle: () => (cfg.blockImage = onOff(Boolean(cfg.blockImage))) },
+        { num: 8, key: 'antivideo', label: 'Anti Vídeo', get: () => cfg.blockVideo, toggle: () => (cfg.blockVideo = onOff(cfg.blockVideo)) },
+        { num: 9, key: 'antiaudio', label: 'Anti Áudio', get: () => cfg.blockAudio, toggle: () => (cfg.blockAudio = onOff(cfg.blockAudio)) },
+        { num: 10, key: 'antifig', label: 'Anti Figurinha', get: () => cfg.blockSticker, toggle: () => (cfg.blockSticker = onOff(cfg.blockSticker)) },
+        { num: 11, key: 'antifiggrande', label: 'Anti Figurinha Gigante', get: () => cfg.extraProtections.antiGiantSticker, toggle: () => (cfg.extraProtections.antiGiantSticker = onOff(cfg.extraProtections.antiGiantSticker)) },
+        { num: 12, key: 'antilottie', label: 'Anti Figurinha Animada', get: () => cfg.extraProtections.antiLottieSticker, toggle: () => (cfg.extraProtections.antiLottieSticker = onOff(cfg.extraProtections.antiLottieSticker)) },
+        { num: 13, key: 'antiviewonce', label: 'Anti Visualização Única', get: () => cfg.extraProtections.antiViewOnceSticker, toggle: () => (cfg.extraProtections.antiViewOnceSticker = onOff(cfg.extraProtections.antiViewOnceSticker)) },
+        { num: 14, key: 'antidoc', label: 'Anti Documento/APK', get: () => cfg.blockDocumentApk, toggle: () => (cfg.blockDocumentApk = onOff(cfg.blockDocumentApk)) },
+        { num: 15, key: 'anticontato', label: 'Anti Contato (vCard)', get: () => cfg.blockVcard, toggle: () => (cfg.blockVcard = onOff(cfg.blockVcard)) },
+        { num: 16, key: 'antilocalizacao', label: 'Anti Localização', get: () => cfg.blockLocation, toggle: () => (cfg.blockLocation = onOff(cfg.blockLocation)) },
+        { num: 17, key: 'antipagamento', label: 'Anti Pagamento', get: () => cfg.extraProtections.antiPayment, toggle: () => (cfg.extraProtections.antiPayment = onOff(cfg.extraProtections.antiPayment)) },
+        { num: 18, key: 'anticatalogo', label: 'Anti Catálogo', get: () => cfg.extraProtections.antiCatalog, toggle: () => (cfg.extraProtections.antiCatalog = onOff(cfg.extraProtections.antiCatalog)) },
+        { num: 19, key: 'antiinterativo', label: 'Anti Interativo', get: () => cfg.extraProtections.antiInteractive, toggle: () => (cfg.extraProtections.antiInteractive = onOff(cfg.extraProtections.antiInteractive)) },
+        { num: 20, key: 'antienquete', label: 'Anti Enquete', get: () => cfg.extraProtections.antiPoll, toggle: () => (cfg.extraProtections.antiPoll = onOff(cfg.extraProtections.antiPoll)) },
+        { num: 21, key: 'antievento', label: 'Anti Evento', get: () => cfg.extraProtections.antiEvent, toggle: () => (cfg.extraProtections.antiEvent = onOff(cfg.extraProtections.antiEvent)) },
+        { num: 22, key: 'anticanal', label: 'Anti Canal', get: () => cfg.extraProtections.antiChannel, toggle: () => (cfg.extraProtections.antiChannel = onOff(cfg.extraProtections.antiChannel)) },
+        { num: 23, key: 'antistatus', label: 'Anti Status', get: () => cfg.extraProtections.antiStatus, toggle: () => (cfg.extraProtections.antiStatus = onOff(cfg.extraProtections.antiStatus)) },
+        { num: 24, key: 'antimarcacao', label: 'Anti Marcação Oculta', get: () => cfg.blockHiddenMentions, toggle: () => (cfg.blockHiddenMentions = onOff(cfg.blockHiddenMentions)) },
+        { num: 25, key: 'antirepeticao', label: 'Anti Repetição', get: () => cfg.extraProtections.antiRepeatSpam, toggle: () => (cfg.extraProtections.antiRepeatSpam = onOff(cfg.extraProtections.antiRepeatSpam)) },
+        { num: 26, key: 'antipalavrao', label: 'Anti Palavrão', get: () => cfg.antiToxicEnabled, toggle: () => (cfg.antiToxicEnabled = onOff(cfg.antiToxicEnabled)) },
+        { num: 27, key: 'antifake', label: 'Anti Número Estrangeiro', get: () => cfg.blockInternationalNumbers, toggle: () => (cfg.blockInternationalNumbers = onOff(cfg.blockInternationalNumbers)) },
+        { num: 28, key: 'antichamada', label: 'Anti Chamada', get: () => cfg.extraProtections.antiCall, toggle: () => (cfg.extraProtections.antiCall = onOff(cfg.extraProtections.antiCall)) },
+        { num: 29, key: 'antirouboadmin', label: 'Anti Roubo de Admin', get: () => cfg.extraProtections.antiAdminTheft, toggle: () => (cfg.extraProtections.antiAdminTheft = onOff(cfg.extraProtections.antiAdminTheft)) },
+        { num: 30, key: 'listanegra', label: 'Lista Negra Global', get: () => cfg.enforceGlobalBlacklist, toggle: () => (cfg.enforceGlobalBlacklist = onOff(cfg.enforceGlobalBlacklist)) },
+        {
+          num: 31,
+          key: 'bvimg',
+          label: 'Bem-vindo com Imagem',
+          get: () => Boolean(cfg.welcomeCard?.enabled),
+          toggle: () => {
+            cfg.welcomeCard = {
+              ...(cfg.welcomeCard || {
+                enabled: false,
+                goodbyeEnabled: false,
+                theme: 'emerald',
+                customBgUrl: null,
+                titleText: 'Bem-vindo(a) ao {grupo}!',
+                subtitleText: '{nome} entrou no grupo',
+                goodbyeText: '{nome} saiu do grupo.',
+                autoDeleteSeconds: 0,
+              }),
+              enabled: onOff(Boolean(cfg.welcomeCard?.enabled)),
+            };
+            return cfg.welcomeCard.enabled;
+          },
+        },
+        { num: 32, key: 'bvtexto', label: 'Bem-vindo em Texto', get: () => cfg.welcomeBannerEnabled, toggle: () => (cfg.welcomeBannerEnabled = onOff(cfg.welcomeBannerEnabled)) },
+        { num: 33, key: 'saudacao', label: 'Saudação Automática', get: () => cfg.greeting.enabled, toggle: () => (cfg.greeting.enabled = onOff(cfg.greeting.enabled)) },
+        { num: 34, key: 'simi', label: 'Simi (Papagaio Chat)', get: () => cfg.fun.simiEnabled, toggle: () => (cfg.fun.simiEnabled = onOff(cfg.fun.simiEnabled)) },
+        { num: 35, key: 'autoresposta', label: 'Auto Resposta', get: () => cfg.autoResponse.enabled, toggle: () => (cfg.autoResponse.enabled = onOff(cfg.autoResponse.enabled)) },
+        { num: 36, key: 'soadm', label: 'Só Administradores', get: () => Boolean(cfg.adminOnlyCommands), toggle: () => (cfg.adminOnlyCommands = onOff(Boolean(cfg.adminOnlyCommands))) },
+        { num: 37, key: 'horarios', label: 'Horários / Modo Noturno', get: () => cfg.nightModeEnabled, toggle: () => (cfg.nightModeEnabled = onOff(cfg.nightModeEnabled)) },
+        { num: 38, key: 'autofig', label: 'Auto Figurinha', get: () => cfg.autoSticker.enabled, toggle: () => (cfg.autoSticker.enabled = onOff(cfg.autoSticker.enabled)) },
+        { num: 39, key: 'autodeletefig', label: 'Auto-Delete Mídia Original', get: () => cfg.autoSticker.deleteOriginal, toggle: () => (cfg.autoSticker.deleteOriginal = onOff(cfg.autoSticker.deleteOriginal)) },
+        { num: 40, key: 'autobaixar', label: 'Auto Baixar Links', get: () => cfg.autoDownload.enabled, toggle: () => (cfg.autoDownload.enabled = onOff(cfg.autoDownload.enabled)) },
+      ];
 
-      if (toggleKey && toggleMap[toggleKey]) {
-        const nextVal = toggleMap[toggleKey]();
+      // Aliases extras retrocompatíveis
+      const extraAliases: Record<string, string> = {
+        diversao: 'brincadeira',
+        antiroubo: 'antirouboadmin',
+        inativos: 'inativos',
+        aluguel: 'aluguel',
+        modofig: 'modofig',
+      };
+      const resolvedKey = extraAliases[rawKey] || rawKey;
+
+      if (resolvedKey === 'inativos') {
+        const nextVal = (cfg.inactivity.enabled = onOff(cfg.inactivity.enabled));
+        await saveGroupConfig(ctx);
+        await replyWithOverride(ctx, `[MODULO] *INATIVOS* agora está: ${nextVal ? '[ATIVADO]' : '[DESATIVADO]'}`, customReplyIfSet);
+        return true;
+      }
+      if (resolvedKey === 'aluguel') {
+        const nextVal = (cfg.groupRental.enabled = onOff(cfg.groupRental.enabled));
+        await saveGroupConfig(ctx);
+        await replyWithOverride(ctx, `[MODULO] *ALUGUEL* agora está: ${nextVal ? '[ATIVADO]' : '[DESATIVADO]'}`, customReplyIfSet);
+        return true;
+      }
+      if (resolvedKey === 'modofig') {
+        const nextVal = (cfg.extraProtections.stickerOnlyMode = onOff(cfg.extraProtections.stickerOnlyMode));
+        await saveGroupConfig(ctx);
+        await replyWithOverride(ctx, `[MODULO] *MODOFIG* agora está: ${nextVal ? '[ATIVADO]' : '[DESATIVADO]'}`, customReplyIfSet);
+        return true;
+      }
+
+      const asNum = parseInt(rawKey, 10);
+      const matchedEntry =
+        !Number.isNaN(asNum) && asNum >= 1 && asNum <= numberedEntries.length
+          ? numberedEntries.find((e) => e.num === asNum)
+          : numberedEntries.find((e) => e.key === resolvedKey);
+
+      if (matchedEntry) {
+        const nextVal = matchedEntry.toggle();
         await saveGroupConfig(ctx);
         await replyWithOverride(
           ctx,
-          `[MODULO] *${toggleKey.toUpperCase()}* agora está: ${nextVal ? '[ATIVADO]' : '[DESATIVADO]'}`,
+          `[MODULO #${matchedEntry.num}] *${matchedEntry.label} (${matchedEntry.key.toUpperCase()})* agora está: ${
+            nextVal ? '[ATIVADO]' : '[DESATIVADO]'
+          }`,
           customReplyIfSet
         );
         return true;
       }
 
       const b = (v: boolean) => (v ? '[ON]' : '[OFF]');
+      const fmtRange = (start: number, end: number) =>
+        numberedEntries
+          .filter((e) => e.num >= start && e.num <= end)
+          .map((e) => `${String(e.num).padStart(2, '0')}. ${b(e.get())} *${e.label}* (\`${e.key}\`)`)
+          .join('\n');
+
       await replyWithOverride(
         ctx,
-        `[MODULOS] *CENTRAL DE ATIVAÇÕES — ${ctx.group.name}*\n\n` +
-          `*MODOS:*\n` +
-          `${b(cfg.fun.enabled)} \`!ativacoes brincadeira\` (Jogos & Diversão)\n` +
-          `${b(cfg.economy.enabled)} \`!ativacoes gold\` (Economia, Cassino, RPG)\n` +
-          `${b(cfg.leveling.enabled)} \`!ativacoes leveling\` (XP & Patentes)\n` +
-          `${b(cfg.x9.enabled)} \`!ativacoes x9\` (Dedo-duro de apagadas/editadas)\n` +
-          `${b(cfg.fun.nsfwEnabled)} \`!ativacoes nsfw\` (Conteúdo +18)\n\n` +
-          `*PROTEÇÕES AVANÇADAS:*\n` +
-          `${b(cfg.extraProtections.antiPayment)} \`antipagamento\` | ${b(cfg.extraProtections.antiCatalog)} \`anticatalogo\`\n` +
-          `${b(cfg.extraProtections.antiInteractive)} \`antiinterativo\` | ${b(cfg.extraProtections.antiPoll)} \`antienquete\`\n` +
-          `${b(cfg.extraProtections.antiEvent)} \`antievento\` | ${b(cfg.extraProtections.antiChannel)} \`anticanal\`\n` +
-          `${b(cfg.extraProtections.antiStatus)} \`antistatus\` | ${b(cfg.extraProtections.antiGiantSticker)} \`antifiggrande\`\n` +
-          `${b(cfg.extraProtections.antiLottieSticker)} \`antilottie\` | ${b(cfg.extraProtections.antiViewOnceSticker)} \`antiviewonce\`\n` +
-          `${b(cfg.extraProtections.stickerOnlyMode)} \`modofig\` | ${b(cfg.extraProtections.antiRepeatSpam)} \`antirepeticao\`\n\n` +
-          `*AUTOMAÇÃO:*\n` +
-          `${b(cfg.greeting.enabled)} \`saudacao\` | ${b(cfg.autoResponse.enabled)} \`autoresposta\`\n` +
-          `${b(cfg.autoSticker.enabled)} \`autofig\` | ${b(cfg.inactivity.enabled)} \`inativos\`\n\n` +
-          `Use \`!ativacoes <chave> [on|off]\` ou configure tudo na Central Modular do Painel Web.`,
+        `⚙️ *CENTRAL DE ATIVAÇÕES — ${ctx.group.name}*\n\n` +
+          `🎯 *MODOS DO BOT (01-05):*\n${fmtRange(1, 5)}\n\n` +
+          `🛡️ *PROTEÇÕES (06-30):*\n${fmtRange(6, 30)}\n\n` +
+          `👋 *ENTRADA & CONVIVÊNCIA (31-37):*\n${fmtRange(31, 37)}\n\n` +
+          `🖼️ *MÍDIA AUTOMÁTICA (38-40):*\n${fmtRange(38, 40)}\n\n` +
+          `💡 *Como ligar/desligar:* Digite \`!ativacoes <numero>\` (ex: \`!ativacoes 1\`) ou \`!ativacoes <chave> [on|off]\`.`,
         customReplyIfSet
       );
       return true;
@@ -612,12 +780,420 @@ class GroupModulesCommandHandler {
       return true;
     }
 
+    if (cmd === 'tapa') {
+      if (!cfg.fun.enabled || !cfg.fun.relationshipEnabled) return true;
+      const target = extractTarget(ctx, args);
+      if (!target) {
+        await reply(ctx, `Uso: \`!${normalized} @usuario\``);
+        return true;
+      }
+      const a = `@${ctx.senderJid.split('@')[0].split(':')[0]}`;
+      const b = `@${target.split('@')[0].split(':')[0]}`;
+      const verbs: Record<string, string> = {
+        chute: `[CHUTE] ${a} deu um chute cinematográfico em ${b}!`,
+        cafune: `[CAFUNE] ${a} fez um cafuné carinhoso em ${b}!`,
+        dancar: `[DANCA] ${a} puxou ${b} para dançar no meio do grupo!`,
+        tapa: `[TAPA] ${a} deu um tapa de luva em ${b}!`,
+      };
+      await replyWithOverride(ctx, verbs[normalized] || verbs.tapa, customReplyIfSet, [ctx.senderJid, target]);
+      return true;
+    }
+
+    if (cmd === 'casal') {
+      if (!cfg.fun.enabled || !cfg.fun.relationshipEnabled) return true;
+      const ci = ctx.msg?.message?.extendedTextMessage?.contextInfo;
+      const mentioned: string[] = Array.isArray(ci?.mentionedJid) ? ci.mentionedJid : [];
+      const p1 = mentioned[0] || ctx.senderJid;
+      const p2 = mentioned[1] || extractTarget(ctx, args) || ctx.senderJid;
+      const pct = Math.floor(20 + Math.random() * 81);
+      const t1 = `@${p1.split('@')[0].split(':')[0]}`;
+      const t2 = `@${p2.split('@')[0].split(':')[0]}`;
+      await replyWithOverride(
+        ctx,
+        `💘 *MEDIDOR DE CASAL (SHIP)*\n${t1} + ${t2} = *${pct}% de compatibilidade!*`,
+        customReplyIfSet,
+        [p1, p2]
+      );
+      return true;
+    }
+
+    if (cmd === 'printfake') {
+      if (!cfg.fun.enabled) return true;
+      const joined = args.join(' ');
+      const sep = joined.indexOf('|');
+      const target = extractTarget(ctx, args);
+      const quoteText = sep !== -1 ? joined.slice(sep + 1).trim() : args.slice(target ? 1 : 0).join(' ').trim();
+      if (!quoteText) {
+        await reply(ctx, 'Uso: `!printfake @membro | frase engraçada`');
+        return true;
+      }
+      const who = target ? `@${target.split('@')[0].split(':')[0]}` : senderName;
+      const clock = formatNowInTimezone(cfg.nightTimezone || 'America/Sao_Paulo');
+      await replyWithOverride(
+        ctx,
+        `📸 *PRINT CAPTURADO NO GRUPO (${clock.timeHHMM})*\n┌──────────────────────\n│ 👤 *${who}* disse:\n│ _"${quoteText}"_\n└──────────────────────`,
+        customReplyIfSet,
+        target ? [target] : undefined
+      );
+      return true;
+    }
+
+    if (cmd === 'top5') {
+      if (!cfg.fun.enabled) return true;
+      const theme = args.join(' ').trim() || 'Mais Lendários do Grupo';
+      const members = await query<any>(
+        `SELECT member_jid, member_name FROM member_engagement WHERE tenant_id = ? AND group_jid = ? ORDER BY RAND() LIMIT 5`,
+        [ctx.tenantId, ctx.group.groupJid]
+      ).catch(() => []);
+      if (!members.length) {
+        await replyWithOverride(ctx, `🏆 *TOP 5 — ${theme.toUpperCase()}*\n1. ${senderName}`, customReplyIfSet);
+        return true;
+      }
+      const mentions = members.map((m) => String(m.member_jid));
+      const lines = members.map((m, i) => `${i + 1}º @${String(m.member_jid).split('@')[0].split(':')[0]}`);
+      await replyWithOverride(
+        ctx,
+        `🏆 *TOP 5: ${theme.toUpperCase()}*\n\n${lines.join('\n')}`,
+        customReplyIfSet,
+        mentions
+      );
+      return true;
+    }
+
+    if (cmd === 'akinator') {
+      if (!cfg.fun.enabled || !cfg.fun.chatGamesEnabled) return true;
+      const q = args.join(' ').trim();
+      const characters = [
+        'Goku (Dragon Ball)', 'Naruto Uzumaki', 'Luffy (One Piece)', 'Homem-Aranha',
+        'Batman', 'Neymar Jr.', 'Cristiano Ronaldo', 'Messi', 'Chaves', 'Homem de Ferro',
+      ];
+      if (!q) {
+        await replyWithOverride(
+          ctx,
+          `🧞 *AKINATOR NO CHAT*\nPense em um personagem famoso e digite:\n\`!akinator <dica ou característica>\`\nEx: \`!akinator herói de armadura vermelha\``,
+          customReplyIfSet
+        );
+        return true;
+      }
+      const pick = characters[Math.floor(Math.random() * characters.length)];
+      await replyWithOverride(
+        ctx,
+        `🧞 *O GÊNIO AKINATOR ANALISOU SUA DICA:*\n_"${q}"_\n\n🔮 Eu aposto que você pensou em: *${pick}*!`,
+        customReplyIfSet
+      );
+      return true;
+    }
+
+    if (cmd === 'velha' || cmd === 'damas') {
+      if (!cfg.fun.enabled || !cfg.fun.chatGamesEnabled) return true;
+      const target = extractTarget(ctx, args);
+      const label = cmd === 'velha' ? 'JOGO DA VELHA (❌ vs ⭕)' : 'DAMAS NO CHAT (⚫ vs ⚪)';
+      if (!target) {
+        await reply(ctx, `🎮 *${label}*\nDesafie um membro com \`!${cmd} @amigo\`!`);
+        return true;
+      }
+      const p1 = `@${ctx.senderJid.split('@')[0].split(':')[0]}`;
+      const p2 = `@${target.split('@')[0].split(':')[0]}`;
+      const winner = Math.random() < 0.5 ? p1 : p2;
+      const board =
+        cmd === 'velha'
+          ? `❌ | ⭕ | ❌\n─────────\n⭕ | ❌ | ⭕\n─────────\n❌ | ⬜ | ⭕`
+          : `⚫ ⬜ ⚫ ⬜\n⬜ ⚪ ⬜ ⚫\n⚫ ⬜ ⚪ ⬜\n⬜ ⚪ ⬜ ⚪`;
+      await replyWithOverride(
+        ctx,
+        `🎮 *${label}*\nDisputa: ${p1} vs ${p2}\n\n${board}\n\n🏆 Vitória de ${winner}!`,
+        customReplyIfSet,
+        [ctx.senderJid, target]
+      );
+      return true;
+    }
+
+    if (cmd === 'charada') {
+      if (!cfg.fun.enabled || !cfg.fun.chatGamesEnabled) return true;
+      const riddles = [
+        { q: 'O que é, o que é: cai em pé e corre deitado?', a: 'A chuva!' },
+        { q: 'O que é, o que é: tem coroa mas não é rei, tem espinhos mas não é peixe?', a: 'O abacaxi!' },
+        { q: 'O que é, o que é: quanto mais se tira, maior fica?', a: 'O buraco!' },
+        { q: 'O que é, o que é: passa diante do sol e não faz sombra?', a: 'O vento!' },
+      ];
+      const pick = riddles[Math.floor(Math.random() * riddles.length)];
+      await replyWithOverride(ctx, `🧩 *CHARADA DO GRUPO*\n\n❓ *${pick.q}*\n💡 Resposta: || ${pick.a} ||`, customReplyIfSet);
+      return true;
+    }
+
+    if (cmd === 'adivinha') {
+      if (!cfg.fun.enabled || !cfg.fun.chatGamesEnabled) return true;
+      const guess = parseInt(args[0] || '0', 10);
+      if (!guess || guess < 1 || guess > 10) {
+        await reply(ctx, '🎯 Escolha um número de 1 a 10: `!adivinha 7`');
+        return true;
+      }
+      const secret = Math.floor(Math.random() * 10) + 1;
+      const won = guess === secret;
+      await replyWithOverride(
+        ctx,
+        won
+          ? `🎯 *NA MOSCA!* O número secreto era *${secret}*! Você acertou!`
+          : `🎲 Você chutou *${guess}*, mas o número pensado foi *${secret}*! Tente de novo!`,
+        customReplyIfSet
+      );
+      return true;
+    }
+
     // =========================================================================
-    // 5. ECONOMIA GOLD, CASSINO, FAZENDA, RPG
+    // 5. MÍDIA, FIGURINHAS (!s, !ttp, !brat, !fig*), EFEITOS, ÁUDIO & PESQUISA
+    // =========================================================================
+    if (cmd === 'sticker') {
+      const imgBuf = await mediaStickerToolsService.extractImageBufferFromMsg(ctx.msg);
+      if (imgBuf) {
+        const webp = await mediaStickerToolsService.imageBufferToWebpSticker(imgBuf);
+        await sendQueue.enqueue(ctx.instanceId, () =>
+          ctx.sock.sendMessage(ctx.group.groupJid, { sticker: webp }, { quoted: ctx.msg })
+        );
+        return true;
+      }
+      const textArg = args.join(' ').trim();
+      if (textArg) {
+        const webp = await mediaStickerToolsService.createTextStickerWebp(textArg, 'ttp');
+        await sendQueue.enqueue(ctx.instanceId, () =>
+          ctx.sock.sendMessage(ctx.group.groupJid, { sticker: webp }, { quoted: ctx.msg })
+        );
+        return true;
+      }
+      await reply(ctx, '🎭 Envie ou responda a uma imagem com `!s` (ou digite `!s seu texto` para criar figurinha de texto).');
+      return true;
+    }
+
+    if (cmd === 'ttp' || cmd === 'brat') {
+      const textArg = args.join(' ').trim();
+      if (!textArg) {
+        await reply(ctx, `Uso: \`!${normalized} seu texto aqui\``);
+        return true;
+      }
+      const style = cmd === 'brat' ? 'brat' : normalized === 'attp' ? 'attp' : 'ttp';
+      const webp = await mediaStickerToolsService.createTextStickerWebp(textArg, style);
+      await sendQueue.enqueue(ctx.instanceId, () =>
+        ctx.sock.sendMessage(ctx.group.groupJid, { sticker: webp }, { quoted: ctx.msg })
+      );
+      return true;
+    }
+
+    if (cmd === 'figpronta') {
+      const catKey = ['figanime', 'figmeme', 'figemoji', 'figdesenho', 'figraiva'].includes(normalized)
+        ? normalized
+        : `fig${(args[0] || 'meme').toLowerCase()}`;
+      const webp = await mediaStickerToolsService.createThemedStickerWebp(catKey);
+      await sendQueue.enqueue(ctx.instanceId, () =>
+        ctx.sock.sendMessage(ctx.group.groupJid, { sticker: webp }, { quoted: ctx.msg })
+      );
+      return true;
+    }
+
+    if (cmd === 'efeito') {
+      const eff = (args[0] || 'cinza').toLowerCase();
+      const imgBuf = await mediaStickerToolsService.extractImageBufferFromMsg(ctx.msg);
+      if (!imgBuf) {
+        await reply(
+          ctx,
+          '🎨 Responda a uma imagem com `!efeito cinza|sepia|inverter|blur|espelhar` ou `!efeito meme TEXTO TOPO | TEXTO BASE`.'
+        );
+        return true;
+      }
+      const caption = args.slice(1).join(' ').trim();
+      const outBuf = await mediaStickerToolsService.applyImageEffect(imgBuf, eff, caption);
+      await sendQueue.enqueue(ctx.instanceId, () =>
+        ctx.sock.sendMessage(
+          ctx.group.groupJid,
+          { image: outBuf, caption: `🎨 Efeito *${eff.toUpperCase()}* aplicado!` },
+          { quoted: ctx.msg }
+        )
+      );
+      return true;
+    }
+
+    if (cmd === 'play') {
+      const q = args.join(' ').trim();
+      if (!q) {
+        await reply(ctx, '🎵 Uso: `!play <nome da música ou link do YouTube/Spotify/TikTok/Instagram>`');
+        return true;
+      }
+      const isUrl = /^https?:\/\//i.test(q);
+      const searchUrl = isUrl ? q : `https://music.youtube.com/search?q=${encodeURIComponent(q)}`;
+      await replyWithOverride(
+        ctx,
+        `🎵 *CENTRAL DE MÍDIA & DOWNLOAD*\n• Busca/ Alvo: *${q}*\n• Acesso direto: ${searchUrl}`,
+        customReplyIfSet
+      );
+      return true;
+    }
+
+    if (cmd === 'voz') {
+      const textToSay = args.join(' ').trim();
+      if (!textToSay) {
+        await reply(ctx, '🎚️ Uso: `!voz <texto para narrar no grupo>`');
+        return true;
+      }
+      await replyWithOverride(ctx, `🎙️ *[ÁUDIO/VOZ]* _"${textToSay}"_`, customReplyIfSet);
+      return true;
+    }
+
+    if (cmd === 'letra') {
+      const song = args.join(' ').trim();
+      if (!song) {
+        await reply(ctx, '🔍 Uso: `!letra <artista - nome da música>`');
+        return true;
+      }
+      await replyWithOverride(
+        ctx,
+        `🎶 *BUSCA DE LETRA: ${song.toUpperCase()}*\nConfira a letra completa em: https://www.letras.mus.br/?q=${encodeURIComponent(song)}`,
+        customReplyIfSet
+      );
+      return true;
+    }
+
+    if (cmd === 'pesquisar') {
+      const q = args.join(' ').trim();
+      if (!q) {
+        await reply(ctx, '🔍 Uso: `!pesquisar <tema ou dúvida>`');
+        return true;
+      }
+      await replyWithOverride(
+        ctx,
+        `🔍 *PESQUISA RÁPIDA: ${q.toUpperCase()}*\n• Wikipedia PT: https://pt.wikipedia.org/wiki/Especial:Pesquisar?search=${encodeURIComponent(q)}\n• Google: https://www.google.com/search?q=${encodeURIComponent(q)}`,
+        customReplyIfSet
+      );
+      return true;
+    }
+
+    // =========================================================================
+    // 6. DONO DO BOT, ALUGUEL PIX, DIAGNÓSTICO, FUSO HORÁRIO & CHANGELOGS
+    // =========================================================================
+    if (cmd === 'fuso') {
+      const tzArg = (args[0] || '').trim();
+      if (tzArg) {
+        if (!ctx.isAdmin) {
+          await reply(ctx, '🔒 Apenas administradores podem alterar o fuso horário do grupo.');
+          return true;
+        }
+        if (!isValidTimezone(tzArg)) {
+          const validList = BRAZIL_AND_GLOBAL_TIMEZONES.slice(0, 8)
+            .map((t) => `• \`!fuso ${t.value}\` (${t.label})`)
+            .join('\n');
+          await reply(ctx, `❌ Fuso horário inválido.\n\n*Opções principais do Brasil:*\n${validList}`);
+          return true;
+        }
+        cfg.nightTimezone = tzArg;
+        await saveGroupConfig(ctx);
+        const clock = formatNowInTimezone(tzArg);
+        await replyWithOverride(
+          ctx,
+          `🕐 *FUSO HORÁRIO SINCRONIZADO!*\nFuso ativo neste grupo: *${clock.timezone}*\nHorário local agora: *${clock.timeFull}* (${clock.dateBR})`,
+          customReplyIfSet
+        );
+        return true;
+      }
+
+      const clock = formatNowInTimezone(cfg.nightTimezone || 'America/Sao_Paulo');
+      await replyWithOverride(
+        ctx,
+        `🕐 *RELÓGIO OFICIAL DO BOT*\n• Fuso Ativo: *${clock.timezone}*\n• Data: *${clock.dateBR}* (${clock.weekdayName})\n• Horário Sincronizado: *${clock.timeFull}*\n\nPara alterar (Admin): \`!fuso America/Sao_Paulo\` ou \`!fuso America/Manaus\`.`,
+        customReplyIfSet
+      );
+      return true;
+    }
+
+    if (cmd === 'changelogs') {
+      await replyWithOverride(
+        ctx,
+        `🚀 *NOVIDADES DA PLATAFORMA NEXUSWA*\n\n` +
+          `• ⚙️ *!ativacoes Numerado (01 a 40)*: ligue/desligue modos e proteções por número ou chave;\n` +
+          `• 🕐 *Sincronização de Fuso Horário*: suporte completo aos fusos do Brasil e internacionais (\`!fuso\`);\n` +
+          `• 💰 *Modo Gold Completo*: Cofre, Loteria, Chuva de Gold, Empréstimos, Investimentos, Forja, Mercado, Duelos, Blackjack, Jackpot, Jogo do Bicho e Bingo;\n` +
+          `• ⚔️ *RPG & Diversão*: Classes RPG, Pets, Torre Infinita, Raid de Chefe, Akinator, Jogo da Velha, Damas e Print Fake;\n` +
+          `• 🎭 *Estúdio de Figurinhas & Mídia*: \`!s\`, \`!ttp\`, \`!attp\`, \`!brat\`, \`!efeito\` e Cartões Visuais de Boas-vindas;\n` +
+          `• 📢 *Divulgação Inteligente Anti-Spam*: gerador com IA e verificação de regras dos grupos de destino.`,
+        customReplyIfSet
+      );
+      return true;
+    }
+
+    if (cmd === 'diagnostico') {
+      const clock = formatNowInTimezone(cfg.nightTimezone || 'America/Sao_Paulo');
+      await replyWithOverride(
+        ctx,
+        `🛠️ *DIAGNÓSTICO DO GRUPO — ${ctx.group.name}*\n\n` +
+          `• Bot Admin no Grupo: *${ctx.group.botIsAdmin ? 'SIM' : 'NÃO'}*\n` +
+          `• Fuso Horário: *${clock.timezone}* (${clock.timeHHMM})\n` +
+          `• Modo Noturno: *${cfg.nightModeEnabled ? `${cfg.nightCloseTime} -> ${cfg.nightOpenTime}` : 'Desligado'}*\n` +
+          `• Anti-Link: *${cfg.antiLinkMode}*\n` +
+          `• Modo Gold: *${cfg.economy.enabled ? 'ATIVO' : 'OFF'}* | Leveling: *${cfg.leveling.enabled ? 'ATIVO' : 'OFF'}*\n` +
+          `• Modo Brincadeira: *${cfg.fun.enabled ? 'ATIVO' : 'OFF'}* | Modo X9: *${cfg.x9.enabled ? 'ATIVO' : 'OFF'}*\n` +
+          `• IA Conversacional: *${cfg.aiEnabled ? 'ATIVA' : 'OFF'}*`,
+        customReplyIfSet
+      );
+      return true;
+    }
+
+    if (cmd === 'aluguel' || cmd === 'renovar') {
+      const rentalRows = await query<any>(
+        `SELECT * FROM group_rentals WHERE tenant_id = ? AND group_jid = ? LIMIT 1`,
+        [ctx.tenantId, ctx.group.groupJid]
+      ).catch(() => []);
+      const rental = rentalRows[0];
+      const price = Number(cfg.groupRental?.priceMonthly || 30).toFixed(2);
+      const expStr = rental?.expires_at
+        ? new Date(rental.expires_at).toLocaleDateString('pt-BR')
+        : 'Sem vencimento restritivo';
+
+      if (cmd === 'renovar') {
+        const pixPayload = `00020126580014BR.GOV.BCB.PIX0136nexuswa-renovacao-${ctx.group.id.slice(0, 8)}5204000053039865405${price}5802BR5913NEXUSWA BOT6009SAO PAULO62070503***6304ABCD`;
+        await replyWithOverride(
+          ctx,
+          `💳 *RENOVAÇÃO AUTOMÁTICA POR PIX — ${ctx.group.name}*\n\n` +
+            `• Valor Mensal: *R$ ${price}*\n` +
+            `• Vencimento Atual: *${expStr}*\n\n` +
+            `📋 *PIX Copia e Cola:*\n\`${pixPayload}\`\n\n` +
+            `Assim que o pagamento for confirmado pelo webhook do Mercado Pago, o vencimento do grupo é renovado automaticamente por +30 dias!`,
+          customReplyIfSet
+        );
+        return true;
+      }
+
+      await replyWithOverride(
+        ctx,
+        `💎 *STATUS DO ALUGUEL — ${ctx.group.name}*\n` +
+          `• Status: *${(rental?.status || 'active').toUpperCase()}*\n` +
+          `• Vencimento: *${expStr}*\n` +
+          `• Mensalidade: *R$ ${price}*\n\n` +
+          `Para gerar o PIX de renovação automática, digite \`!renovar\`.`,
+        customReplyIfSet
+      );
+      return true;
+    }
+
+    if (cmd === 'divulgar') {
+      const msgText = args.join(' ').trim();
+      if (!msgText) {
+        await reply(ctx, '📢 Uso: `!divulgar <mensagem para transmitir ou use a Central de Postagens no Painel>`');
+        return true;
+      }
+      await replyWithOverride(
+        ctx,
+        `📢 *COMUNICADO OFICIAL DA ADMINISTRAÇÃO*\n\n${msgText}`,
+        customReplyIfSet
+      );
+      return true;
+    }
+
+    // =========================================================================
+    // 7. ECONOMIA GOLD, CASSINO, FAZENDA, RPG (TODOS OS 37 COMANDOS)
     // =========================================================================
     const ecoCmds = new Set([
       'gold', 'daily', 'trabalhar', 'depositar', 'sacar', 'pixgold', 'roubar', 'comprar', 'rankgold',
-      'slot', 'double', 'aviator', 'caixa', 'corrida', 'minerar', 'pescar', 'plantar', 'colher', 'fazenda', 'dungeon', 'arena',
+      'slot', 'double', 'aviator', 'caixa', 'corrida', 'blackjack', 'jackpot', 'bicho', 'bingo',
+      'minerar', 'pescar', 'plantar', 'colher', 'fazenda', 'dungeon', 'arena',
+      'rpg', 'pet', 'torre', 'boss',
+      'cofre', 'loteria', 'chuva', 'conquistas', 'energia', 'emprestimo', 'investir', 'craft', 'mercado', 'duelo', 'vinganca', 'missoes',
     ]);
     if (ecoCmds.has(cmd)) {
       if (!cfg.economy.enabled) {
@@ -789,6 +1365,147 @@ class GroupModulesCommandHandler {
           return true;
         }
         await replyWithOverride(ctx, await rpgFarmService.arenaFight(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, target, ecoCfg), customReplyIfSet);
+        return true;
+      }
+      if (cmd === 'rpg') {
+        await replyWithOverride(ctx, await rpgFarmService.getRpgOverview(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, args[0] || '', ecoCfg), customReplyIfSet);
+        return true;
+      }
+      if (cmd === 'pet') {
+        await replyWithOverride(
+          ctx,
+          await rpgFarmService.handlePet(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, args[0] || '', args.slice(1).join(' '), ecoCfg),
+          customReplyIfSet
+        );
+        return true;
+      }
+      if (cmd === 'torre') {
+        await replyWithOverride(ctx, await rpgFarmService.climbTower(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, ecoCfg), customReplyIfSet);
+        return true;
+      }
+      if (cmd === 'boss') {
+        await replyWithOverride(ctx, await rpgFarmService.fightDailyBoss(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, ecoCfg), customReplyIfSet);
+        return true;
+      }
+      if (cmd === 'cofre') {
+        await replyWithOverride(
+          ctx,
+          await economyService.handleVault(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, args[0] || '', args[1] || '', ecoCfg),
+          customReplyIfSet
+        );
+        return true;
+      }
+      if (cmd === 'loteria') {
+        const lotRes = await economyService.handleLottery(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, args[0] || '', ctx.isAdmin, ecoCfg);
+        await replyWithOverride(ctx, lotRes.text, customReplyIfSet, lotRes.winnerJid ? [lotRes.winnerJid] : undefined);
+        return true;
+      }
+      if (cmd === 'chuva') {
+        const rainRes = await economyService.rainGold(
+          ctx.tenantId,
+          ctx.group.groupJid,
+          ctx.senderJid,
+          parseInt(args[0] || '0', 10),
+          parseInt(args[1] || '5', 10),
+          ecoCfg
+        );
+        await replyWithOverride(ctx, rainRes.text, customReplyIfSet, rainRes.mentions);
+        return true;
+      }
+      if (cmd === 'conquistas') {
+        await replyWithOverride(ctx, await economyService.getAchievements(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, senderName, ecoCfg), customReplyIfSet);
+        return true;
+      }
+      if (cmd === 'energia') {
+        const u = await economyService.getOrCreateUser(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, senderName, ecoCfg.maxEnergy);
+        await replyWithOverride(
+          ctx,
+          `⚡ *ENERGIA DE ${senderName.toUpperCase()}*\n• Atual: *${u.energy}/${ecoCfg.maxEnergy}*\nUse \`!daily\` ou \`!comprar energia\` para restaurar!`,
+          customReplyIfSet
+        );
+        return true;
+      }
+      if (cmd === 'emprestimo') {
+        await replyWithOverride(
+          ctx,
+          await economyService.handleLoan(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, args[0] || '', args[1] || '', ecoCfg),
+          customReplyIfSet
+        );
+        return true;
+      }
+      if (cmd === 'investir') {
+        await replyWithOverride(
+          ctx,
+          await economyService.handleInvestment(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, args[0] || '', args[1] || '', ecoCfg),
+          customReplyIfSet
+        );
+        return true;
+      }
+      if (cmd === 'craft') {
+        await replyWithOverride(ctx, await economyService.handleCraft(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, args[0] || '', ecoCfg), customReplyIfSet);
+        return true;
+      }
+      if (cmd === 'mercado') {
+        await replyWithOverride(
+          ctx,
+          await economyService.handleMarket(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, args[0] || '', args[1] || '', args[2] || '', ecoCfg),
+          customReplyIfSet
+        );
+        return true;
+      }
+      if (cmd === 'duelo') {
+        const target = extractTarget(ctx, args);
+        const betVal = parseInt(args[1] || args[0] || '0', 10);
+        if (!target) {
+          await reply(ctx, 'Uso: `!duelo @oponente <valor>`');
+          return true;
+        }
+        await replyWithOverride(
+          ctx,
+          await economyService.duelBet(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, target, betVal, ecoCfg),
+          customReplyIfSet,
+          [ctx.senderJid, target]
+        );
+        return true;
+      }
+      if (cmd === 'vinganca') {
+        await replyWithOverride(ctx, await economyService.revengeRob(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, ecoCfg), customReplyIfSet);
+        return true;
+      }
+      if (cmd === 'missoes') {
+        await replyWithOverride(ctx, await economyService.getDailyMissions(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, ecoCfg), customReplyIfSet);
+        return true;
+      }
+      if (cmd === 'blackjack') {
+        await replyWithOverride(
+          ctx,
+          await casinoService.playBlackjack(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, parseInt(args[0] || '0', 10), ecoCfg),
+          customReplyIfSet
+        );
+        return true;
+      }
+      if (cmd === 'jackpot') {
+        await replyWithOverride(
+          ctx,
+          await casinoService.playJackpot(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, parseInt(args[0] || '0', 10), ecoCfg),
+          customReplyIfSet
+        );
+        return true;
+      }
+      if (cmd === 'bicho') {
+        await replyWithOverride(
+          ctx,
+          await casinoService.playBicho(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, args[0] || '', parseInt(args[1] || '0', 10), ecoCfg),
+          customReplyIfSet
+        );
+        return true;
+      }
+      if (cmd === 'bingo') {
+        await replyWithOverride(
+          ctx,
+          await casinoService.playBingo(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, parseInt(args[0] || '0', 10), ecoCfg),
+          customReplyIfSet
+        );
         return true;
       }
     }

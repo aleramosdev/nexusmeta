@@ -1,5 +1,15 @@
+import { v4 as uuidv4 } from 'uuid';
+import { exec, query } from '../../../BD/connection.js';
 import type { GroupConfig } from '../../types/index.js';
 import { economyService } from './economyService.js';
+
+const BICHO_ANIMALS = [
+  'Avestruz', 'Águia', 'Burro', 'Borboleta', 'Cachorro',
+  'Cabra', 'Carneiro', 'Camelo', 'Cobra', 'Coelho',
+  'Cavalo', 'Elefante', 'Galo', 'Gato', 'Jacaré',
+  'Leão', 'Macaco', 'Porco', 'Pavão', 'Peru',
+  'Touro', 'Tigre', 'Urso', 'Veado', 'Vaca',
+];
 
 class CasinoService {
   private validateBet(bet: number, wallet: number, cfg: GroupConfig['economy']): string | null {
@@ -153,6 +163,184 @@ class CasinoService {
       `Seu cavalo: *${horses[pick - 1]}*\n` +
       `🏆 Vencedor: *${horses[winner - 1]}*\n\n` +
       (won ? `🎉 *GANHOU +${net} ${cfg.currencyEmoji}* (4x)!` : `😢 Perdeu *${bet} ${cfg.currencyEmoji}*.`) +
+      `\n💰 Carteira: *${res.newWallet}*`
+    );
+  }
+
+  public async playBlackjack(
+    tenantId: string,
+    groupJid: string,
+    memberJid: string,
+    bet: number,
+    cfg: GroupConfig['economy']
+  ): Promise<string> {
+    const user = await economyService.getOrCreateUser(tenantId, groupJid, memberJid, undefined, cfg.maxEnergy);
+    const err = this.validateBet(bet, user.wallet, cfg);
+    if (err) return err;
+
+    const drawCard = () => Math.floor(Math.random() * 10) + 2;
+    const playerCards = [drawCard(), drawCard()];
+    let playerTotal = playerCards[0] + playerCards[1];
+    if (playerTotal < 16 && Math.random() < 0.7) {
+      const third = drawCard();
+      playerCards.push(third);
+      playerTotal += third;
+    }
+
+    const dealerCards = [drawCard(), drawCard()];
+    let dealerTotal = dealerCards[0] + dealerCards[1];
+    while (dealerTotal < 17) {
+      const c = drawCard();
+      dealerCards.push(c);
+      dealerTotal += c;
+    }
+
+    let net = 0;
+    let outcome = '';
+    if (playerTotal > 21) {
+      net = -bet;
+      outcome = `💥 *ESTOUROU (${playerTotal})!* Você perdeu *${bet} ${cfg.currencyEmoji}*.`;
+    } else if (playerTotal === 21 && playerCards.length === 2) {
+      net = Math.round(bet * 1.5);
+      outcome = `🃏 *BLACKJACK 21 NATURAL!* Ganhou *+${net} ${cfg.currencyEmoji}*!`;
+    } else if (dealerTotal > 21 || playerTotal > dealerTotal) {
+      net = bet;
+      outcome = `🎉 *VOCÊ VENCEU A BANCA!* Ganhou *+${net} ${cfg.currencyEmoji}*!`;
+    } else if (playerTotal === dealerTotal) {
+      net = 0;
+      outcome = `🤝 *EMPATE (PUSH)!* Sua aposta foi devolvida.`;
+    } else {
+      net = -bet;
+      outcome = `💸 *A BANCA VENCEU!* Você perdeu *${bet} ${cfg.currencyEmoji}*.`;
+    }
+
+    const res =
+      net !== 0
+        ? await economyService.addWallet(tenantId, groupJid, memberJid, net, 'casino_blackjack', `Blackjack ${playerTotal}x${dealerTotal}`, cfg)
+        : { newWallet: user.wallet };
+
+    return (
+      `🃏 *BLACKJACK 21*\n` +
+      `Suas cartas: [${playerCards.join(' + ')}] = *${playerTotal}*\n` +
+      `Banca: [${dealerCards.join(' + ')}] = *${dealerTotal}*\n\n` +
+      `${outcome}\n💰 Carteira: *${res.newWallet}*`
+    );
+  }
+
+  public async playJackpot(
+    tenantId: string,
+    groupJid: string,
+    memberJid: string,
+    bet: number,
+    cfg: GroupConfig['economy']
+  ): Promise<string> {
+    const user = await economyService.getOrCreateUser(tenantId, groupJid, memberJid, undefined, cfg.maxEnergy);
+    const err = this.validateBet(bet, user.wallet, cfg);
+    if (err) return err;
+
+    await exec(
+      `INSERT INTO group_economy_vault (id, tenant_id, group_jid, vault_balance, jackpot_balance, lottery_pot)
+       VALUES (?, ?, ?, 0, ?, 0)
+       ON DUPLICATE KEY UPDATE jackpot_balance = jackpot_balance + ?`,
+      [uuidv4(), tenantId, groupJid, Math.max(100, bet), bet]
+    );
+    const rows = await query<any>(
+      `SELECT jackpot_balance FROM group_economy_vault WHERE tenant_id = ? AND group_jid = ? LIMIT 1`,
+      [tenantId, groupJid]
+    );
+    const currentPot = Number(rows[0]?.jackpot_balance || bet * 5);
+
+    const hitJackpot = Math.random() < 0.06;
+    if (hitJackpot) {
+      const prize = Math.max(bet * 5, currentPot);
+      await exec(`UPDATE group_economy_vault SET jackpot_balance = 100 WHERE tenant_id = ? AND group_jid = ?`, [
+        tenantId,
+        groupJid,
+      ]);
+      const res = await economyService.addWallet(tenantId, groupJid, memberJid, prize, 'casino_jackpot', 'Mega Jackpot!', cfg);
+      return `🎰 *MEGA JACKPOT ACUMULADO!*\n🌟 *7️⃣ | 7️⃣ | 7️⃣*\n🏆 Você levou o pote acumulado de *+${prize} ${cfg.currencyEmoji}*!\n💰 Carteira: *${res.newWallet}*`;
+    }
+
+    const res = await economyService.addWallet(tenantId, groupJid, memberJid, -bet, 'casino_jackpot_spin', 'Giro Jackpot', cfg);
+    return `🎰 *JACKPOT ACUMULADO*\nNão foi dessa vez! Sua aposta aumentou o pote acumulado do grupo para *${currentPot} ${cfg.currencyEmoji}*!\n💰 Carteira: *${res.newWallet}*`;
+  }
+
+  public async playBicho(
+    tenantId: string,
+    groupJid: string,
+    memberJid: string,
+    pickRaw: string,
+    bet: number,
+    cfg: GroupConfig['economy']
+  ): Promise<string> {
+    if (!pickRaw) {
+      const list = BICHO_ANIMALS.map((a, i) => `${i + 1}.${a}`).join(', ');
+      return `🦌 *JOGO DO BICHO*\nEscolha o número (1 a 25) ou nome do bicho:\n${list}\n\nUso: \`!bicho 16 50\` ou \`!bicho leao 50\``;
+    }
+    const user = await economyService.getOrCreateUser(tenantId, groupJid, memberJid, undefined, cfg.maxEnergy);
+    const err = this.validateBet(bet, user.wallet, cfg);
+    if (err) return err;
+
+    const clean = pickRaw
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+    let pickIdx = parseInt(clean, 10) - 1;
+    if (Number.isNaN(pickIdx) || pickIdx < 0 || pickIdx >= 25) {
+      pickIdx = BICHO_ANIMALS.findIndex(
+        (a) =>
+          a
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase() === clean
+      );
+    }
+    if (pickIdx < 0 || pickIdx >= 25) {
+      return `❌ Bicho inválido! Informe de 1 a 25 (ex: \`!bicho 16 50\`).`;
+    }
+
+    const drawnIdx = Math.floor(Math.random() * 25);
+    const milhar = String(1000 + Math.floor(Math.random() * 9000));
+    const won = pickIdx === drawnIdx;
+    const net = won ? bet * 12 : -bet;
+    const res = await economyService.addWallet(tenantId, groupJid, memberJid, net, 'casino_bicho', `Bicho ${BICHO_ANIMALS[pickIdx]}`, cfg);
+
+    return (
+      `🦌 *RESULTADO DO JOGO DO BICHO*\n` +
+      `Sua aposta: *#${pickIdx + 1} ${BICHO_ANIMALS[pickIdx]}*\n` +
+      `Sorteado: *Milhar ${milhar} — #${drawnIdx + 1} ${BICHO_ANIMALS[drawnIdx]}*\n\n` +
+      (won ? `🎉 *DEU NA CABEÇA! +${net} ${cfg.currencyEmoji}* (12x)!` : `💸 Não deu seu bicho! Perdeu *${bet} ${cfg.currencyEmoji}*.`) +
+      `\n💰 Carteira: *${res.newWallet}*`
+    );
+  }
+
+  public async playBingo(
+    tenantId: string,
+    groupJid: string,
+    memberJid: string,
+    bet: number,
+    cfg: GroupConfig['economy']
+  ): Promise<string> {
+    const user = await economyService.getOrCreateUser(tenantId, groupJid, memberJid, undefined, cfg.maxEnergy);
+    const err = this.validateBet(bet, user.wallet, cfg);
+    if (err) return err;
+
+    const myCard = Array.from({ length: 5 }, () => Math.floor(Math.random() * 30) + 1);
+    const drawn = Array.from({ length: 10 }, () => Math.floor(Math.random() * 30) + 1);
+    const drawnSet = new Set(drawn);
+    const hits = myCard.filter((n) => drawnSet.has(n)).length;
+
+    const mult = hits >= 4 ? 8 : hits === 3 ? 3 : hits === 2 ? 1.5 : 0;
+    const net = mult > 0 ? Math.round(bet * mult) - bet : -bet;
+    const res = await economyService.addWallet(tenantId, groupJid, memberJid, net, 'casino_bingo', `Bingo (${hits} acertos)`, cfg);
+
+    return (
+      `🎱 *BINGO RÁPIDO*\n` +
+      `Sua Cartela: [ ${myCard.join(' - ')} ]\n` +
+      `Bolas Sorteadas: ${drawn.join(', ')}\n` +
+      `Acertos: *${hits}/5*\n\n` +
+      (net > 0 ? `🎉 *BINGO! +${net} ${cfg.currencyEmoji}*!` : `😢 Perdeu *${bet} ${cfg.currencyEmoji}*.`) +
       `\n💰 Carteira: *${res.newWallet}*`
     );
   }

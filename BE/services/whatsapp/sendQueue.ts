@@ -1,6 +1,73 @@
 import { v4 as uuidv4 } from 'uuid';
-import { exec } from '../../../BD/connection.js';
+import { exec, query } from '../../../BD/connection.js';
 import type { InstanceQueueTelemetry } from '../../types/index.js';
+import { formatNowInTimezone } from '../../utils/timezone.js';
+
+interface GroupLookupCacheEntry {
+  name: string;
+  communityName: string | null;
+  participantsCount: number;
+  expiresAt: number;
+}
+
+const groupMetaCache = new Map<string, GroupLookupCacheEntry>();
+
+function normalizeJidForMentions(jid?: string | null): string {
+  if (!jid) return '';
+  const raw = String(jid).trim();
+  if (!raw) return '';
+  const [userPart, domainPart] = raw.split('@');
+  const cleanUser = (userPart || '').split(':')[0].trim();
+  if (!cleanUser) return '';
+  const domain = (domainPart || 's.whatsapp.net').trim().toLowerCase();
+  if (domain === 'g.us' || domain === 'lid' || domain === 's.whatsapp.net') {
+    return `${cleanUser}@${domain}`;
+  }
+  return `${cleanUser}@s.whatsapp.net`;
+}
+
+async function resolveGroupQuickMeta(groupJid: string, sock?: any): Promise<GroupLookupCacheEntry> {
+  const now = Date.now();
+  const cached = groupMetaCache.get(groupJid);
+  if (cached && cached.expiresAt > now) return cached;
+
+  let name = '';
+  let communityName: string | null = null;
+  let participantsCount = 0;
+
+  try {
+    const rows = await query<any>(
+      `SELECT g.name, g.participants_count, c.name AS community_name
+       FROM whatsapp_groups g
+       LEFT JOIN communities c ON g.community_id = c.id
+       WHERE g.group_jid = ?
+       ORDER BY g.synced_at DESC LIMIT 1`,
+      [groupJid]
+    );
+    if (rows.length > 0) {
+      name = String(rows[0].name || '').trim();
+      communityName = rows[0].community_name ? String(rows[0].community_name).trim() : null;
+      participantsCount = Number(rows[0].participants_count || 0);
+    }
+  } catch {}
+
+  if (!name && typeof sock?.groupMetadata === 'function') {
+    try {
+      const meta = await sock.groupMetadata(groupJid);
+      if (meta?.subject) name = String(meta.subject).trim();
+      if (Array.isArray(meta?.participants)) participantsCount = meta.participants.length;
+    } catch {}
+  }
+
+  const entry: GroupLookupCacheEntry = {
+    name: name || 'Grupo',
+    communityName,
+    participantsCount,
+    expiresAt: now + 60_000,
+  };
+  groupMetaCache.set(groupJid, entry);
+  return entry;
+}
 
 interface PacingWindow {
   minDelayMs: number;
@@ -184,17 +251,119 @@ class SendQueueManager {
     text: string,
     options?: {
       mentions?: string[];
+      groupMentions?: Array<{ groupJid: string; groupSubject: string }>;
       quoted?: any;
       simulateTyping?: boolean;
       splitLongMessages?: boolean;
       readKey?: any;
+      groupName?: string;
+      communityName?: string | null;
+      senderName?: string;
+      timezone?: string;
     }
   ): Promise<any> {
     if (!sock || !jid || !text?.trim()) return null;
 
-    const clean = text.trim();
+    const isGroupChat = jid.endsWith('@g.us');
+    let workingText = text.trim();
+
+    const normalizedMentions = Array.from(
+      new Set((options?.mentions || []).map((m) => normalizeJidForMentions(m)).filter(Boolean))
+    );
+    const groupMentionsList: Array<{ groupJid: string; groupSubject: string }> = Array.isArray(options?.groupMentions)
+      ? [...options!.groupMentions!]
+      : [];
+
+    const hasTemplateOrGroupTag =
+      /\{(?:grupo|nome_grupo|comunidade|total_membros|mencao|mention|nome|usuario|hora|data|mencao_grupo)\}/i.test(
+        workingText
+      ) ||
+      /@\{grupo\}/i.test(workingText) ||
+      /(?:^|\s)@grupo(?=\b|\s|$|[.,!?:;])/i.test(workingText) ||
+      (isGroupChat && workingText.includes(`@${jid}`));
+
+    if (hasTemplateOrGroupTag) {
+      const grpMeta = isGroupChat
+        ? await resolveGroupQuickMeta(jid, sock)
+        : {
+            name: options?.groupName || 'Grupo',
+            communityName: options?.communityName || null,
+            participantsCount: 0,
+            expiresAt: 0,
+          };
+      const effectiveGroupName = options?.groupName || grpMeta.name || 'Grupo';
+      const effectiveCommName = options?.communityName || grpMeta.communityName || effectiveGroupName;
+      const clock = formatNowInTimezone(options?.timezone || 'America/Sao_Paulo');
+
+      // Se o texto usar @{grupo}, {mencao_grupo}, @grupo ou @<groupJid>, converte em Menção Nativa de Grupo do WhatsApp (groupMentions)
+      const wantsNativeGroupMention =
+        isGroupChat &&
+        (/@\{grupo\}/i.test(workingText) ||
+          /\{mencao_grupo\}/i.test(workingText) ||
+          /(?:^|\s)@grupo(?=\b|\s|$|[.,!?:;])/i.test(workingText) ||
+          workingText.includes(`@${jid}`));
+
+      if (wantsNativeGroupMention) {
+        workingText = workingText
+          .replace(/@\{grupo\}/gi, `@${jid}`)
+          .replace(/\{mencao_grupo\}/gi, `@${jid}`)
+          .replace(/(^|\s)@grupo(?=\b|\s|$|[.,!?:;])/gi, `$1@${jid}`);
+        if (!groupMentionsList.some((gm) => gm.groupJid === jid)) {
+          groupMentionsList.push({ groupJid: jid, groupSubject: effectiveGroupName });
+        }
+      }
+
+      const firstMentionUser = normalizedMentions[0] ? normalizedMentions[0].split('@')[0] : '';
+      const fallbackMentionTag = firstMentionUser
+        ? `@${firstMentionUser}`
+        : options?.senderName
+          ? `@${options.senderName}`
+          : '@membro';
+
+      workingText = workingText
+        .replace(/\{grupo\}/gi, effectiveGroupName)
+        .replace(/\{nome_grupo\}/gi, effectiveGroupName)
+        .replace(/\{comunidade\}/gi, effectiveCommName)
+        .replace(/\{total_membros\}/gi, String(grpMeta.participantsCount || 0))
+        .replace(/\{mencao\}/gi, fallbackMentionTag)
+        .replace(/\{mention\}/gi, fallbackMentionTag)
+        .replace(/\{nome\}/gi, options?.senderName || 'Membro')
+        .replace(/\{usuario\}/gi, options?.senderName || 'Membro')
+        .replace(/\{hora\}/gi, clock.timeHHMM)
+        .replace(/\{data\}/gi, clock.dateBR);
+    }
+
+    // Auto-detecta tags numéricas @5511999999999 ou @12345678901234 no texto que ainda não estejam em normalizedMentions
+    const inlineNumberMatches = workingText.match(/@(\d{8,20})(?!@)/g) || [];
+    if (inlineNumberMatches.length > 0) {
+      let groupParticipants: any[] = [];
+      if (isGroupChat && typeof sock?.groupMetadata === 'function') {
+        try {
+          const meta = await sock.groupMetadata(jid);
+          groupParticipants = Array.isArray(meta?.participants) ? meta.participants : [];
+        } catch {}
+      }
+      for (const rawTag of inlineNumberMatches) {
+        const digits = rawTag.slice(1);
+        const alreadyIncluded = normalizedMentions.some((m) => m.split('@')[0] === digits);
+        if (alreadyIncluded) continue;
+        const matchedPart = groupParticipants.find((p: any) => {
+          const pUser = String(p?.id || '').split('@')[0].split(':')[0];
+          const pPhone = String(p?.phoneNumber || '').replace(/\D/g, '');
+          return pUser === digits || pPhone === digits;
+        });
+        if (matchedPart?.id) {
+          const norm = normalizeJidForMentions(matchedPart.id);
+          if (norm && !normalizedMentions.includes(norm)) normalizedMentions.push(norm);
+        } else {
+          const fallbackJid = `${digits}@s.whatsapp.net`;
+          if (!normalizedMentions.includes(fallbackJid)) normalizedMentions.push(fallbackJid);
+        }
+      }
+    }
+
     const shouldSplit = options?.splitLongMessages !== false;
-    const chunks = shouldSplit ? splitTextNaturally(clean, 750) : [clean];
+    const chunks = shouldSplit ? splitTextNaturally(workingText, 750) : [workingText];
 
     return this.enqueue(instanceId, async () => {
       // Marca como lido naturalmente antes de comecar a responder
@@ -220,8 +389,17 @@ class SendQueueManager {
         }
 
         const msgPayload: any = { text: chunk };
-        if (i === 0 && options?.mentions && options.mentions.length > 0) {
-          msgPayload.mentions = options.mentions;
+        const chunkHasMention = chunk.includes('@');
+        if (normalizedMentions.length > 0 && (i === 0 || chunkHasMention)) {
+          msgPayload.mentions = normalizedMentions;
+        }
+        if (groupMentionsList.length > 0 && (i === 0 || chunk.includes(`@${jid}`))) {
+          msgPayload.contextInfo = {
+            ...(msgPayload.contextInfo || {}),
+            groupMentions: groupMentionsList,
+            nonJidMentions: 1,
+          };
+          msgPayload.mentionAll = true;
         }
         lastSent = await sock.sendMessage(
           jid,

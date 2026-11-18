@@ -2,6 +2,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { exec, query } from '../../../BD/connection.js';
 import { createDefaultGroupConfig, DEFAULT_TEMPLATES } from '../../config/defaults.js';
 import type { GroupConfig } from '../../types/index.js';
+import { formatNowInTimezone } from '../../utils/timezone.js';
 import { cleanJidDigits, jidResolver } from './jidResolver.js';
 import { sendQueue } from './sendQueue.js';
 
@@ -24,9 +25,35 @@ export interface GroupRecord {
 export function mergeGroupConfig(raw: any): GroupConfig {
   const base = createDefaultGroupConfig();
   if (!raw || typeof raw !== 'object') return base;
+  const legacyIntroArray = Array.isArray(raw.requireIntroFields) ? raw.requireIntroFields.map(String) : null;
+  const normalizedWelcomeFields = Array.isArray(raw.welcomeRequiredFields)
+    ? raw.welcomeRequiredFields.map(String)
+    : legacyIntroArray && legacyIntroArray.length > 0
+      ? legacyIntroArray
+      : base.welcomeRequiredFields;
+  const normalizedRequireIntro =
+    typeof raw.requireIntroFields === 'boolean'
+      ? raw.requireIntroFields
+      : legacyIntroArray
+        ? legacyIntroArray.length > 0
+        : base.requireIntroFields;
+
   return {
     ...base,
     ...raw,
+    adminOnlyCommands: Boolean(raw.adminOnlyCommands),
+    blockImage: Boolean(raw.blockImage),
+    autoSendHistoryOnJoin: raw.autoSendHistoryOnJoin !== false,
+    requireIntroFields: normalizedRequireIntro,
+    welcomeRequiredFields: normalizedWelcomeFields,
+    linkWhitelist: Array.isArray(raw.linkWhitelist) ? raw.linkWhitelist.map(String) : base.linkWhitelist,
+    bannedWords: Array.isArray(raw.bannedWords) ? raw.bannedWords.map(String) : base.bannedWords,
+    blockedDdis: Array.isArray(raw.blockedDdis) ? raw.blockedDdis.map(String) : base.blockedDdis,
+    aiKeywords: Array.isArray(raw.aiKeywords) ? raw.aiKeywords.map(String) : base.aiKeywords,
+    welcomeCard: {
+      ...base.welcomeCard!,
+      ...(raw.welcomeCard || {}),
+    },
     templates: {
       ...DEFAULT_TEMPLATES,
       ...(raw.templates || {}),
@@ -34,6 +61,9 @@ export function mergeGroupConfig(raw: any): GroupConfig {
     extraProtections: {
       ...base.extraProtections,
       ...(raw.extraProtections || {}),
+      authorizedPromoters: Array.isArray(raw.extraProtections?.authorizedPromoters)
+        ? raw.extraProtections.authorizedPromoters.map(String)
+        : base.extraProtections.authorizedPromoters,
     },
     x9: {
       ...base.x9,
@@ -129,12 +159,38 @@ export function formatMinutesHuman(minutes: number): string {
   return m > 0 ? `${h}h ${m}min` : `${h}h`;
 }
 
+export function extractMentionUser(jid?: string | null): string {
+  if (!jid) return '';
+  return String(jid).trim().split('@')[0].split(':')[0].replace(/[^\dA-Za-z._-]/g, '');
+}
+
+export function normalizeMentionJid(jid?: string | null): string {
+  if (!jid) return '';
+  const raw = String(jid).trim();
+  if (!raw) return '';
+  const [userPart, domainPart] = raw.split('@');
+  const cleanUser = (userPart || '').split(':')[0].trim();
+  if (!cleanUser) return '';
+  const domain = (domainPart || 's.whatsapp.net').trim().toLowerCase();
+  if (domain === 'g.us' || domain === 'lid' || domain === 's.whatsapp.net') {
+    return `${cleanUser}@${domain}`;
+  }
+  return `${cleanUser}@s.whatsapp.net`;
+}
+
+export function formatMentionTag(jid?: string | null, fallback = '@membro'): string {
+  const user = extractMentionUser(jid);
+  return user ? `@${user}` : fallback;
+}
+
 export function renderGroupTemplate(
   template: string,
   vars: {
     mentionTag?: string;
+    senderJid?: string;
     name?: string;
     phone?: string;
+    groupJid?: string;
     groupName?: string;
     communityName?: string;
     totalMinutes?: number;
@@ -142,28 +198,45 @@ export function renderGroupTemplate(
     openTime?: string;
     closeTime?: string;
     args?: string;
+    timezone?: string;
+    rulesText?: string;
+    participantsCount?: number;
   }
 ): string {
   let out = template || '';
-  const totalStr = vars.totalMinutes !== undefined ? formatMinutesHuman(vars.totalMinutes) : '';
-  const remStr = vars.remainingMinutes !== undefined ? formatMinutesHuman(Math.max(1, vars.remainingMinutes)) : '';
-  const nowHora = new Date().toLocaleTimeString('pt-BR', {
-    hour: '2-digit',
-    minute: '2-digit',
-    timeZone: 'America/Sao_Paulo',
-  });
+  const totalStr = vars.totalMinutes !== undefined ? formatMinutesHuman(vars.totalMinutes) : '120 min';
+  const remStr =
+    vars.remainingMinutes !== undefined ? formatMinutesHuman(Math.max(1, vars.remainingMinutes)) : totalStr;
+  const clock = formatNowInTimezone(vars.timezone || 'America/Sao_Paulo');
+  const effectiveMentionTag =
+    vars.mentionTag || (vars.senderJid ? formatMentionTag(vars.senderJid, vars.name || '@membro') : vars.name || '@membro');
+  const effectiveGroupName = vars.groupName || 'Grupo';
+  const effectiveCommName = vars.communityName || effectiveGroupName || 'Comunidade';
+
   out = out
-    .replace(/\{mencao\}/gi, vars.mentionTag || vars.name || '@membro')
+    .replace(/\{mencao\}/gi, effectiveMentionTag)
+    .replace(/\{mention\}/gi, effectiveMentionTag)
     .replace(/\{nome\}/gi, vars.name || 'Membro')
-    .replace(/\{numero\}/gi, vars.phone || '')
-    .replace(/\{grupo\}/gi, vars.groupName || 'Grupo')
-    .replace(/\{comunidade\}/gi, vars.communityName || vars.groupName || 'Comunidade')
+    .replace(/\{usuario\}/gi, vars.name || 'Membro')
+    .replace(/\{numero\}/gi, vars.phone || extractMentionUser(vars.senderJid) || '')
+    .replace(/\{telefone\}/gi, vars.phone || extractMentionUser(vars.senderJid) || '')
+    .replace(/@\{grupo\}/gi, vars.groupJid ? `@${vars.groupJid}` : `@${effectiveGroupName}`)
+    .replace(/\{mencao_grupo\}/gi, vars.groupJid ? `@${vars.groupJid}` : `@${effectiveGroupName}`)
+    .replace(/\{grupo\}/gi, effectiveGroupName)
+    .replace(/\{nome_grupo\}/gi, effectiveGroupName)
+    .replace(/\{comunidade\}/gi, effectiveCommName)
     .replace(/\{prazo\}/gi, totalStr)
+    .replace(/\{minutos\}/gi, vars.totalMinutes !== undefined ? String(vars.totalMinutes) : totalStr)
+    .replace(/\{tempo\}/gi, totalStr)
     .replace(/\{restante\}/gi, remStr)
+    .replace(/\{minutos_restantes\}/gi, remStr)
+    .replace(/\{regras\}/gi, vars.rulesText || 'Consulte a descrição oficial do grupo (*!regras*)')
+    .replace(/\{total_membros\}/gi, vars.participantsCount !== undefined ? String(vars.participantsCount) : '')
     .replace(/\{abertura\}/gi, vars.openTime || '07:00')
     .replace(/\{fechamento\}/gi, vars.closeTime || '23:00')
     .replace(/\{args\}/gi, vars.args || '')
-    .replace(/\{hora\}/gi, nowHora);
+    .replace(/\{hora\}/gi, clock.timeHHMM)
+    .replace(/\{data\}/gi, clock.dateBR);
   return out;
 }
 
@@ -172,7 +245,7 @@ export async function getGroupAdminJids(sock: any, groupJid: string): Promise<st
     const meta = await sock.groupMetadata(groupJid);
     return (meta?.participants || [])
       .filter((p: any) => p.admin === 'admin' || p.admin === 'superadmin')
-      .map((p: any) => p.id)
+      .map((p: any) => normalizeMentionJid(p.id))
       .filter(Boolean);
   } catch {
     return [];

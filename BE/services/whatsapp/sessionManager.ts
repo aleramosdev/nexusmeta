@@ -1,7 +1,12 @@
+import fs from 'node:fs';
+import { deflateSync } from 'node:zlib';
 import makeWASocket, {
   Browsers,
   DisconnectReason,
+  encryptedStream,
   fetchLatestBaileysVersion,
+  generateMessageIDV2,
+  unixTimestampSeconds,
   WAMessageStubType,
   proto,
 } from '@whiskeysockets/baileys';
@@ -20,14 +25,17 @@ import { tenantService } from '../tenantService.js';
 import { blacklistService } from './blacklistService.js';
 import { commandRouter } from './commandRouter.js';
 import {
+  formatMentionTag,
   getGroupAdminJids,
   getGroupRecord,
   isSenderGroupAdmin,
+  normalizeMentionJid,
   notifyCommunityStaff,
   recordMemoryMessage,
   renderGroupTemplate,
 } from './groupHelper.js';
 import { cleanJidDigits, jidResolver } from './jidResolver.js';
+import { mediaStickerToolsService } from './mediaStickerToolsService.js';
 import { moderationEngine } from './moderationEngine.js';
 import { clearInstanceAuthState, useMySQLAuthState } from './mysqlAuthState.js';
 import { sendQueue } from './sendQueue.js';
@@ -85,6 +93,7 @@ class WhatsAppSessionManager {
   private instances = new Map<string, InstanceRuntime>();
   private aiCooldownMap = new Map<string, number>();
   private groupHistoryAnchors = new Map<string, { key: any; timestampMs: number }>();
+  private groupRawMessagesBuffer = new Map<string, any[]>();
   private recentJoinHandled = new Map<string, number>();
   private recentHistoryDelivery = new Map<string, number>();
   private circulationConfigs = new Map<string, MultiChipCirculationConfig>();
@@ -1384,6 +1393,38 @@ class WhatsAppSessionManager {
         timestampMs: tsMs,
       });
     }
+
+    if (
+      msg?.message &&
+      !msg.messageStubType &&
+      !msg.message.protocolMessage &&
+      !msg.message.reactionMessage &&
+      !msg.message.encReactionMessage &&
+      !msg.message.senderKeyDistributionMessage &&
+      !msg.message.messageHistoryBundle &&
+      !msg.message.messageHistoryNotice
+    ) {
+      const list = this.groupRawMessagesBuffer.get(mapKey) || [];
+      if (!list.some((m) => m?.key?.id === keyId)) {
+        list.push({
+          key: {
+            remoteJid: groupJid,
+            fromMe: Boolean(msg.key?.fromMe),
+            id: String(keyId),
+            participant: msg.key?.participant || msg.participant || undefined,
+          },
+          message: msg.message,
+          messageTimestamp: Math.floor(tsMs / 1000),
+          pushName: msg.pushName || undefined,
+          participant: msg.key?.participant || msg.participant || undefined,
+        });
+        list.sort((a, b) => Number(a.messageTimestamp || 0) - Number(b.messageTimestamp || 0));
+        if (list.length > 50) {
+          list.splice(0, list.length - 50);
+        }
+        this.groupRawMessagesBuffer.set(mapKey, list);
+      }
+    }
   }
 
   private async persistGroupRecentMessage(params: {
@@ -1553,15 +1594,216 @@ class WhatsAppSessionManager {
     return true;
   }
 
-  public async sendRecentGroupHistoryToMember(_params: {
+  public async sendRecentGroupHistoryToMember(params: {
     tenantId: string;
     instanceId: string;
     groupJid: string;
     targetJid: string;
     memberName?: string;
     limit?: number;
+    force?: boolean;
   }): Promise<number> {
-    // Descontinuado: envio de historico no privado foi aposentado em favor do Historico Recente Nativo do WhatsApp.
+    const group = await getGroupRecord(params.tenantId, params.groupJid);
+    const conn = this.resolveSocketForGroup(params.tenantId, params.groupJid, params.instanceId, 'native_history');
+    if (!conn || !group) return 0;
+    if (!params.force && group.config.autoSendHistoryOnJoin === false) return 0;
+
+    const count = Math.max(3, Math.min(50, params.limit || group.config.historyMessagesCount || 25));
+    const mapKey = `${params.tenantId}:${params.groupJid}`;
+    let rawSlice = (this.groupRawMessagesBuffer.get(mapKey) || []).slice(-count);
+
+    if (rawSlice.length === 0) {
+      let rows = await query<any>(
+        `SELECT message_id, sender_jid, sender_name, message_text, created_at
+         FROM group_recent_messages
+         WHERE tenant_id = ? AND group_jid = ?
+         ORDER BY created_at DESC LIMIT ?`,
+        [params.tenantId, params.groupJid, count]
+      ).catch(() => []);
+
+      if (rows.length === 0 && typeof conn.sock?.fetchMessageHistory === 'function') {
+        const anchor = this.groupHistoryAnchors.get(mapKey);
+        if (anchor?.key) {
+          try {
+            await conn.sock.fetchMessageHistory(count, anchor.key, anchor.timestampMs);
+            await new Promise((r) => setTimeout(r, 1200));
+            rows = await query<any>(
+              `SELECT message_id, sender_jid, sender_name, message_text, created_at
+               FROM group_recent_messages
+               WHERE tenant_id = ? AND group_jid = ?
+               ORDER BY created_at DESC LIMIT ?`,
+              [params.tenantId, params.groupJid, count]
+            ).catch(() => []);
+          } catch {}
+        }
+      }
+
+      if (rows.length > 0) {
+        const orderedRows = [...rows].reverse();
+        rawSlice = orderedRows.map((r, idx) => {
+          const tsSec = Math.floor(new Date(r.created_at || Date.now()).getTime() / 1000);
+          const partJid = normalizeMentionJid(r.sender_jid) || `${cleanJidDigits(r.sender_jid) || '550000000000'}@s.whatsapp.net`;
+          return {
+            key: {
+              remoteJid: params.groupJid,
+              fromMe: false,
+              id: r.message_id ? String(r.message_id) : `HIST_${tsSec}_${idx}`,
+              participant: partJid,
+            },
+            message: {
+              conversation: String(r.message_text || ''),
+            },
+            messageTimestamp: tsSec,
+            pushName: String(r.sender_name || 'Membro'),
+            participant: partJid,
+          };
+        });
+      }
+    }
+
+    if (rawSlice.length === 0) return 0;
+
+    const receiverJid = params.targetJid.endsWith('@g.us')
+      ? params.targetJid
+      : normalizeMentionJid(params.targetJid) || params.targetJid;
+    const oldestMessageTimestamp = Number(
+      rawSlice[0]?.messageTimestamp || Math.floor(Date.now() / 1000) - 3600
+    );
+    const historyMeta: proto.Message.IMessageHistoryMetadata = {
+      historyReceivers: receiverJid.endsWith('@g.us') ? [] : [receiverJid],
+      oldestMessageTimestamp,
+      messageCount: rawSlice.length,
+    };
+
+    let deliveredNative = false;
+    let lastError: string | null = null;
+
+    try {
+      const historySyncPayload = proto.HistorySync.encode({
+        syncType: proto.HistorySync.HistorySyncType.RECENT,
+        conversations: [
+          {
+            id: params.groupJid,
+            messages: rawSlice.map((m, idx) => ({
+              message: m,
+              msgOrderId: idx + 1,
+            })),
+          },
+        ],
+      }).finish();
+
+      const compressedBuf = deflateSync(Buffer.from(historySyncPayload));
+
+      if (
+        typeof conn.sock?.waUploadToServer === 'function' &&
+        typeof conn.sock?.relayMessage === 'function'
+      ) {
+        const enc = await encryptedStream(compressedBuf, 'md-msg-hist');
+        try {
+          const uploaded = await conn.sock.waUploadToServer(enc.encFilePath, {
+            mediaType: 'md-msg-hist',
+            fileEncSha256B64: enc.fileEncSha256.toString('base64'),
+          });
+
+          const bundleMsg: proto.IMessage = {
+            messageHistoryBundle: {
+              mimetype: 'application/x-protobuf',
+              fileSha256: enc.fileSha256,
+              mediaKey: enc.mediaKey,
+              fileEncSha256: enc.fileEncSha256,
+              directPath: uploaded.directPath,
+              mediaKeyTimestamp: unixTimestampSeconds(),
+              messageHistoryMetadata: historyMeta,
+            },
+          };
+
+          await conn.sock.relayMessage(params.groupJid, bundleMsg, {
+            messageId: generateMessageIDV2(conn.sock.user?.id),
+          });
+
+          await conn.sock
+            .relayMessage(
+              params.groupJid,
+              {
+                messageHistoryNotice: {
+                  messageHistoryMetadata: historyMeta,
+                },
+              },
+              {
+                messageId: generateMessageIDV2(conn.sock.user?.id),
+              }
+            )
+            .catch(() => {});
+
+          deliveredNative = true;
+        } finally {
+          if (enc?.encFilePath) {
+            fs.promises.unlink(enc.encFilePath).catch(() => {});
+          }
+          if (enc?.originalFilePath) {
+            fs.promises.unlink(enc.originalFilePath).catch(() => {});
+          }
+        }
+      } else if (typeof conn.sock?.relayMessage === 'function') {
+        await conn.sock.relayMessage(
+          params.groupJid,
+          {
+            messageHistoryBundle: {
+              mimetype: 'application/x-protobuf',
+              messageHistoryMetadata: historyMeta,
+            },
+            messageHistoryNotice: {
+              messageHistoryMetadata: historyMeta,
+            },
+          },
+          {
+            messageId: generateMessageIDV2(conn.sock.user?.id),
+          }
+        );
+        deliveredNative = true;
+      } else if (typeof conn.sock?.sendMessage === 'function') {
+        await conn.sock.sendMessage(params.groupJid, {
+          messageHistoryNotice: {
+            messageHistoryMetadata: historyMeta,
+          },
+        });
+        deliveredNative = true;
+      }
+    } catch (err: any) {
+      lastError = err?.message || String(err);
+    }
+
+    if (deliveredNative) {
+      this.markHistoryDeliveryKey(params.groupJid, receiverJid);
+      await logService.record({
+        tenantId: params.tenantId,
+        instanceId: conn.instanceId,
+        category: 'presentation',
+        severity: 'info',
+        groupJid: params.groupJid,
+        groupName: group.name,
+        targetJid: receiverJid,
+        targetName: params.memberName || receiverJid,
+        title: `Histórico Recente Nativo do WhatsApp (${rawSlice.length} msgs) compartilhado no grupo para ${params.memberName || receiverJid}`,
+        actionTaken: 'native_history_bundle_shared',
+        details: { channel: 'whatsapp_native_bundle', count: rawSlice.length, receiverJid },
+      });
+      return rawSlice.length;
+    }
+
+    await logService.record({
+      tenantId: params.tenantId,
+      instanceId: conn.instanceId,
+      category: 'presentation',
+      severity: 'warn',
+      groupJid: params.groupJid,
+      groupName: group.name,
+      targetJid: receiverJid,
+      targetName: params.memberName || receiverJid,
+      title: `Não foi possível enviar pacote de Histórico Nativo para ${params.memberName || receiverJid}`,
+      actionTaken: 'native_history_bundle_failed',
+      details: { error: lastError || 'Socket sem suporte a relayMessage' },
+    });
     return 0;
   }
 
@@ -1728,6 +1970,21 @@ class WhatsAppSessionManager {
       title: `Solicitação de entrada aprovada automaticamente pelo bot em ${group.name}`,
       actionTaken: 'join_request_auto_approved',
     });
+
+    if (group.config.autoSendHistoryOnJoin !== false) {
+      const targetForHistory = participantPn || participantJid;
+      setTimeout(() => {
+        if (this.hasRecentHistoryDelivery(groupJid, targetForHistory)) return;
+        this.sendRecentGroupHistoryToMember({
+          tenantId: rt.tenantId,
+          instanceId: rt.id,
+          groupJid,
+          targetJid: targetForHistory,
+          memberName: pushName || cleanJidDigits(targetForHistory) || 'Membro',
+          limit: group.config.historyMessagesCount || 25,
+        }).catch(() => {});
+      }, 2800);
+    }
 
     return 'approved';
   }
@@ -1994,7 +2251,45 @@ class WhatsAppSessionManager {
         }
 
         const resolved = await jidResolver.resolve(rt.tenantId, participantJid);
-        const mentionTag = `@${participantJid.split('@')[0].split(':')[0]}`;
+        const mentionTag = formatMentionTag(participantJid);
+        const memberDisplayName = resolved.pushName || cleanJidDigits(participantJid) || 'Membro';
+
+        // Envia Cartão Visual de Boas-Vindas (PNG) se ativado no grupo
+        if (group.config.welcomeCard?.enabled) {
+          try {
+            const cardBuf = await mediaStickerToolsService.generateWelcomeCardPng({
+              mode: 'welcome',
+              memberName: memberDisplayName,
+              groupName: group.name,
+              participantsCount: group.participantsCount + 1,
+              theme: group.config.welcomeCard.theme,
+              titleText: group.config.welcomeCard.titleText,
+              subtitleText: group.config.welcomeCard.subtitleText,
+            });
+            await rt.sock
+              .sendMessage(groupJid, {
+                image: cardBuf,
+                caption: `${mentionTag} entrou em *${group.name}*!`,
+                mentions: [normalizeMentionJid(participantJid)],
+              })
+              .catch(() => {});
+          } catch {}
+        }
+
+        // Compartilha o Histórico Recente Nativo do WhatsApp no grupo ao entrar
+        if (group.config.autoSendHistoryOnJoin !== false && !this.hasRecentHistoryDelivery(groupJid, participantJid)) {
+          setTimeout(() => {
+            if (this.hasRecentHistoryDelivery(groupJid, participantJid)) return;
+            this.sendRecentGroupHistoryToMember({
+              tenantId: rt.tenantId,
+              instanceId: rt.id,
+              groupJid,
+              targetJid: participantJid,
+              memberName: memberDisplayName,
+              limit: group.config.historyMessagesCount || 25,
+            }).catch(() => {});
+          }, 1800);
+        }
 
         // Checa se ja e veterano aprovado na mesma Comunidade
         if (group.config.exemptVeteransFromCommunity && group.communityId) {
@@ -2027,16 +2322,25 @@ class WhatsAppSessionManager {
               ]
             );
 
-            const vetText = renderGroupTemplate(group.config.templates.welcomeVeteran, {
-              mentionTag,
-              name: veteranRows[0].member_name || resolved.pushName || 'Membro',
-              groupName: group.name,
-              communityName: group.communityName || group.name,
-            });
-            await sendQueue.sendHumanizedText(rt.id, rt.sock, groupJid, vetText, {
-              mentions: [participantJid],
-              simulateTyping: true,
-            });
+            if (group.config.welcomeBannerEnabled !== false) {
+              const vetText = renderGroupTemplate(group.config.templates.welcomeVeteran, {
+                mentionTag,
+                senderJid: participantJid,
+                name: veteranRows[0].member_name || resolved.pushName || 'Membro',
+                groupJid,
+                groupName: group.name,
+                communityName: group.communityName || group.name,
+                participantsCount: group.participantsCount,
+                rulesText: group.description,
+                timezone: group.config.nightTimezone || 'America/Sao_Paulo',
+              });
+              await sendQueue.sendHumanizedText(rt.id, rt.sock, groupJid, vetText, {
+                mentions: [participantJid],
+                groupName: group.name,
+                communityName: group.communityName,
+                simulateTyping: true,
+              });
+            }
             await logService.record({
               tenantId: rt.tenantId,
               instanceId: rt.id,
@@ -2079,17 +2383,26 @@ class WhatsAppSessionManager {
             ]
           );
 
-          const welcomeText = renderGroupTemplate(group.config.templates.welcomeNew, {
-            mentionTag,
-            name: resolved.pushName || 'Membro',
-            groupName: group.name,
-            communityName: group.communityName || group.name,
-            totalMinutes: mins,
-          });
-          await sendQueue.sendHumanizedText(rt.id, rt.sock, groupJid, welcomeText, {
-            mentions: [participantJid],
-            simulateTyping: true,
-          });
+          if (group.config.welcomeBannerEnabled !== false) {
+            const welcomeText = renderGroupTemplate(group.config.templates.welcomeNew, {
+              mentionTag,
+              senderJid: participantJid,
+              name: resolved.pushName || 'Membro',
+              groupJid,
+              groupName: group.name,
+              communityName: group.communityName || group.name,
+              totalMinutes: mins,
+              participantsCount: group.participantsCount,
+              rulesText: group.description,
+              timezone: group.config.nightTimezone || 'America/Sao_Paulo',
+            });
+            await sendQueue.sendHumanizedText(rt.id, rt.sock, groupJid, welcomeText, {
+              mentions: [participantJid],
+              groupName: group.name,
+              communityName: group.communityName,
+              simulateTyping: true,
+            });
+          }
 
           await logService.record({
             tenantId: rt.tenantId,
@@ -2102,6 +2415,24 @@ class WhatsAppSessionManager {
             targetName: resolved.pushName || resolved.phoneNumber,
             title: `Novo membro entrou — prazo de apresentação iniciado (${mins} min)`,
             actionTaken: 'presentation_timer_started',
+          });
+        } else if (group.config.welcomeBannerEnabled !== false && group.config.templates.welcomeVeteran?.trim()) {
+          const simpleWelcome = renderGroupTemplate(group.config.templates.welcomeVeteran, {
+            mentionTag,
+            senderJid: participantJid,
+            name: resolved.pushName || 'Membro',
+            groupJid,
+            groupName: group.name,
+            communityName: group.communityName || group.name,
+            participantsCount: group.participantsCount,
+            rulesText: group.description,
+            timezone: group.config.nightTimezone || 'America/Sao_Paulo',
+          });
+          await sendQueue.sendHumanizedText(rt.id, rt.sock, groupJid, simpleWelcome, {
+            mentions: [participantJid],
+            groupName: group.name,
+            communityName: group.communityName,
+            simulateTyping: true,
           });
         }
 
@@ -2125,6 +2456,34 @@ class WhatsAppSessionManager {
             senderPhone: resolved.phoneNumber,
           })
           .catch(() => {});
+      }
+    }
+
+    if (action === 'remove' && group.config.welcomeCard?.goodbyeEnabled) {
+      for (const rawParticipant of participants) {
+        const participantJid =
+          typeof rawParticipant === 'string'
+            ? rawParticipant
+            : rawParticipant?.id || rawParticipant?.jid || rawParticipant?.lid;
+        if (!participantJid) continue;
+        const resolved = await jidResolver.resolve(rt.tenantId, participantJid).catch(() => null);
+        const memberDisplayName = resolved?.pushName || cleanJidDigits(participantJid) || 'Membro';
+        try {
+          const cardBuf = await mediaStickerToolsService.generateWelcomeCardPng({
+            mode: 'goodbye',
+            memberName: memberDisplayName,
+            groupName: group.name,
+            participantsCount: Math.max(1, group.participantsCount - 1),
+            theme: group.config.welcomeCard.theme,
+            subtitleText: group.config.welcomeCard.goodbyeText,
+          });
+          await rt.sock
+            .sendMessage(groupJid, {
+              image: cardBuf,
+              caption: `${memberDisplayName} saiu de *${group.name}*.`,
+            })
+            .catch(() => {});
+        } catch {}
       }
     }
   }
@@ -2401,7 +2760,9 @@ class WhatsAppSessionManager {
             sock: rt.sock,
             group,
             senderJid,
+            senderName,
             text,
+            botName: tenantData?.tenant.aiName,
           });
         }
 
@@ -2486,16 +2847,24 @@ class WhatsAppSessionManager {
                   react: { text: group.config.approvedEmoji.trim(), key: msg.key },
                 }).catch(() => {});
               }
-              const mentionTag = `@${senderJid.split('@')[0].split(':')[0]}`;
+              const mentionTag = formatMentionTag(senderJid);
               const approvedMsg = renderGroupTemplate(group.config.templates.presentationApproved, {
                 mentionTag,
+                senderJid,
                 name: evalRes.extractedName || senderName,
+                groupJid: remoteJid,
                 groupName: group.name,
                 communityName: group.communityName || group.name,
+                participantsCount: group.participantsCount,
+                rulesText: group.description,
+                timezone: group.config.nightTimezone || 'America/Sao_Paulo',
               });
               if (approvedMsg.trim()) {
                 await sendQueue.sendHumanizedText(rt.id, rt.sock, remoteJid, approvedMsg, {
                   mentions: [senderJid],
+                  groupName: group.name,
+                  communityName: group.communityName,
+                  senderName: evalRes.extractedName || senderName,
                   quoted: msg,
                   readKey: msg.key,
                   simulateTyping: true,
@@ -2657,7 +3026,11 @@ class WhatsAppSessionManager {
           await sendQueue.sendHumanizedText(rt.id, rt.sock, remoteJid, finalReply, {
             quoted: msg,
             readKey: msg.key,
-            mentions: adminJids,
+            mentions: Array.from(new Set([...adminJids, ...(aiResult.mentionedJids || [])])),
+            groupMentions: aiResult.groupMentions,
+            groupName: group.name,
+            communityName: group.communityName,
+            senderName,
             simulateTyping: tenantData?.tenant.aiTypingSimulation ?? true,
             splitLongMessages: false,
           });
@@ -2674,6 +3047,11 @@ class WhatsAppSessionManager {
           await sendQueue.sendHumanizedText(rt.id, rt.sock, remoteJid, aiResult.replyText, {
             quoted: msg,
             readKey: msg.key,
+            mentions: aiResult.mentionedJids,
+            groupMentions: aiResult.groupMentions,
+            groupName: group.name,
+            communityName: group.communityName,
+            senderName,
             simulateTyping: tenantData?.tenant.aiTypingSimulation ?? true,
             splitLongMessages: tenantData?.tenant.aiSplitMessages ?? true,
           });

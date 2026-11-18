@@ -261,6 +261,46 @@ class PostPublisherService {
       params.rrCursor.value += 1;
     }
 
+    // Guardião de Regras do Grupo de Destino & Diretrizes da Meta:
+    // Se a postagem contém link de grupo do WhatsApp e o grupo de destino não é administrado pelo bot,
+    // verifica se o grupo de destino possui bloqueio anti-link ou regra explícita proibindo divulgação.
+    if (/chat\.whatsapp\.com\/[A-Za-z0-9]+/i.test(rendered.text) && !params.group.botIsAdmin) {
+      const destRows = await query<any>(
+        `SELECT description, config_json FROM whatsapp_groups WHERE tenant_id = ? AND group_jid = ? LIMIT 1`,
+        [params.tenantId, params.group.groupJid]
+      ).catch(() => []);
+      if (destRows.length > 0) {
+        const compliance = postAiService.evaluateDestinationGroupCompliance({
+          ...destRows[0],
+          group_jid: params.group.groupJid,
+          name: params.group.name,
+          bot_is_admin: params.group.botIsAdmin,
+        });
+        if (!compliance.allowsInviteLinks) {
+          return {
+            itemId: params.item.id,
+            itemTitle: params.item.title,
+            groupJid: params.group.groupJid,
+            groupName: params.group.name,
+            instanceId: null,
+            instanceName: null,
+            status: 'skipped',
+            renderedText: rendered.text,
+            aiModeUsed: effectiveAiMode,
+            aiModelUsed: rendered.aiModelUsed,
+            mediaSource: params.mediaResolved?.source || null,
+            waMessageId: null,
+            deletedPreviousMsg: false,
+            pinnedMsg: false,
+            pacingDelayMs: plannedDelayMs,
+            errorMessage:
+              compliance.warnings[0] ||
+              'Pulado preventivamente: o grupo de destino proíbe links de outros grupos nas regras.',
+          };
+        }
+      }
+    }
+
     if (params.dryRun) {
       const simChipId =
         preferredInstanceId ||

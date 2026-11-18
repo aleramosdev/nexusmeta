@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
+import sharp from 'sharp';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
 import { exec, query } from '../../BD/connection.js';
@@ -381,6 +382,36 @@ class InstancesController {
     const steps = Number(req.body?.steps || 12);
     const result = await sessionManager.simulateCirculation(req.effectiveTenantId!, steps);
     res.json({ success: true, ...result });
+  }
+
+  public async updateBotProfilePicture(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const instanceId = String(req.params.id);
+    const rows = await query<any>(`SELECT id, name FROM whatsapp_instances WHERE id = ? AND tenant_id = ? LIMIT 1`, [
+      instanceId,
+      tenantId,
+    ]);
+    if (!rows.length) {
+      throw new NotFoundError('Chip não encontrado.');
+    }
+    const rawBase64 = String(req.body?.imageBase64 || '').trim();
+    if (!rawBase64) {
+      throw new ValidationError('Envie a imagem em Base64 para atualizar a foto do chip.');
+    }
+    const rt = await sessionManager.getRuntimeState(instanceId);
+    if (!rt?.sock || rt.status !== 'connected') {
+      throw new ValidationError('O chip precisa estar conectado para trocar a foto de perfil.');
+    }
+    const cleanB64 = rawBase64.replace(/^data:image\/[^;]+;base64,/i, '');
+    const imgBuf = await sharp(Buffer.from(cleanB64, 'base64'))
+      .rotate()
+      .resize(640, 640, { fit: 'cover' })
+      .jpeg({ quality: 88 })
+      .toBuffer();
+
+    const botJid = rt.sock.user?.id || `${rt.userPhone || ''}@s.whatsapp.net`;
+    await rt.sock.updateProfilePicture(botJid, imgBuf);
+    res.json({ success: true, instanceId });
   }
 }
 

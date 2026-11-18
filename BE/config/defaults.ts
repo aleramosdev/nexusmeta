@@ -27,8 +27,19 @@ export function createDefaultGroupConfig(): GroupConfig {
     disabledCommandKeys: [],
     commandOverrides: {},
     disabledModules: [],
+    adminOnlyCommands: false,
 
     welcomeBannerEnabled: true,
+    welcomeCard: {
+      enabled: false,
+      goodbyeEnabled: false,
+      theme: 'emerald',
+      customBgUrl: null,
+      titleText: 'Bem-vindo(a) ao {grupo}!',
+      subtitleText: '{nome} agora faz parte da comunidade ({total_membros} membros)',
+      goodbyeText: '{nome} saiu do grupo {grupo}.',
+      autoDeleteSeconds: 0,
+    },
     presentationEnabled: false,
     presentationMinutes: 120,
     presentationActionOnExpire: 'kick',
@@ -45,7 +56,7 @@ export function createDefaultGroupConfig(): GroupConfig {
     approvedEmoji: '',
 
     autoApproveJoinRequests: true,
-    autoSendHistoryOnJoin: false,
+    autoSendHistoryOnJoin: true,
     historyMessagesCount: 25,
     inviteAutoRotateHours: 0,
     inviteAutoRevokeOnLeak: true,
@@ -65,6 +76,7 @@ export function createDefaultGroupConfig(): GroupConfig {
     blockFrequentForwards: false,
     blockHiddenMentions: true,
 
+    blockImage: false,
     blockAudio: false,
     blockVideo: false,
     blockSticker: false,

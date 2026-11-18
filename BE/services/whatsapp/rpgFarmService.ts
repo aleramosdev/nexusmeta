@@ -207,6 +207,113 @@ class RpgFarmService {
     const wTag = `@${winnerJid.split('@')[0].split(':')[0]}`;
     return `⚔️ *ARENA PvP!*\nPoderes: ${p1} vs ${p2}\n🏆 Vencedor: ${wTag} (+15 ELO, +50 ${cfg.currencyEmoji})!`;
   }
+
+  public async getRpgOverview(
+    tenantId: string,
+    groupJid: string,
+    memberJid: string,
+    classChoiceRaw: string,
+    cfg: GroupConfig['economy']
+  ): Promise<string> {
+    if (!cfg.modules.rpg) return '❌ Módulo RPG desativado neste grupo.';
+    const hero = await this.getOrCreateRpg(tenantId, groupJid, memberJid);
+    const classesMap: Record<string, { label: string; atk: number; def: number; hp: number }> = {
+      guerreiro: { label: 'Guerreiro', atk: 20, def: 14, hp: 120 },
+      mago: { label: 'Mago Arcano', atk: 28, def: 8, hp: 95 },
+      arqueiro: { label: 'Arqueiro Real', atk: 24, def: 10, hp: 105 },
+      paladino: { label: 'Paladino Sagrado', atk: 18, def: 18, hp: 135 },
+      assassino: { label: 'Assassino das Sombras', atk: 30, def: 7, hp: 90 },
+    };
+    const choice = classChoiceRaw.toLowerCase().trim();
+    if (choice && classesMap[choice]) {
+      const c = classesMap[choice];
+      await exec(
+        `UPDATE group_rpg_profiles SET hero_class = ?, atk = GREATEST(atk, ?), def_stat = GREATEST(def_stat, ?), max_hp = GREATEST(max_hp, ?) WHERE id = ?`,
+        [c.label, c.atk, c.def, c.hp, hero.id]
+      );
+      return `⚔️ *CLASSE ATUALIZADA!*\nAgora você é um *${c.label}* (ATK: ${c.atk} | DEF: ${c.def} | HP: ${c.hp})!`;
+    }
+
+    return (
+      `⚔️ *FICHA RPG DO HERÓI*\n` +
+      `• Classe: *${hero.hero_class}*\n` +
+      `• Vida (HP): *${hero.hp}/${hero.max_hp}*\n` +
+      `• Ataque / Defesa: *${hero.atk} ATK / ${hero.def_stat} DEF*\n` +
+      `• Andar da Dungeon / Torre: *#${hero.dungeon_floor}*\n` +
+      `• Mascote (Pet): *${hero.pet_name ? `${hero.pet_name} (Nv.${hero.pet_level})` : 'Nenhum (!pet adotar Nome)'}*\n\n` +
+      `Trocar classe: \`!rpg guerreiro|mago|arqueiro|paladino|assassino\`\n` +
+      `Ações: \`!dungeon\`, \`!torre\`, \`!boss\`, \`!arena @membro\`, \`!pet\`, \`!craft\``
+    );
+  }
+
+  public async handlePet(
+    tenantId: string,
+    groupJid: string,
+    memberJid: string,
+    action: string,
+    petNameRaw: string,
+    cfg: GroupConfig['economy']
+  ): Promise<string> {
+    if (!cfg.modules.rpg) return '❌ Módulo RPG/Pet desativado.';
+    const hero = await this.getOrCreateRpg(tenantId, groupJid, memberJid);
+    const act = action.toLowerCase().trim();
+
+    if (act === 'adotar' || (!hero.pet_name && act)) {
+      const name = (act === 'adotar' ? petNameRaw : `${action} ${petNameRaw}`).trim().slice(0, 40) || 'Lobo Guardião';
+      await exec(`UPDATE group_rpg_profiles SET pet_name = ?, pet_level = 1 WHERE id = ?`, [name, hero.id]);
+      return `🐾 *MASCOTE ADOTADO!*\nSeu pet *${name}* (Nv. 1) agora acompanha você nas batalhas!`;
+    }
+
+    if (act === 'treinar' || act === 'alimentar') {
+      if (!hero.pet_name) return '🐾 Adote um pet primeiro com `!pet adotar <nome>`.';
+      const cost = 60;
+      const user = await economyService.getOrCreateUser(tenantId, groupJid, memberJid, undefined, cfg.maxEnergy);
+      if (user.wallet < cost) return `❌ Custa *${cost} ${cfg.currencyEmoji}* para ${act} seu pet.`;
+      await economyService.addWallet(tenantId, groupJid, memberJid, -cost, 'pet_train', `Treino pet ${hero.pet_name}`, cfg);
+      const nextLvl = Number(hero.pet_level || 1) + 1;
+      await exec(`UPDATE group_rpg_profiles SET pet_level = ?, atk = atk + 2 WHERE id = ?`, [nextLvl, hero.id]);
+      return `🐾 *${hero.pet_name}* subiu para o *Nível ${nextLvl}* (+2 ATK para você)!`;
+    }
+
+    return hero.pet_name
+      ? `🐾 *SEU MASCOTE: ${hero.pet_name} (Nv. ${hero.pet_level})*\nUse \`!pet treinar\` ou \`!pet alimentar\` (60 ${cfg.currencyEmoji}).`
+      : `🐾 Você ainda não tem mascote! Use \`!pet adotar <nome>\`.`;
+  }
+
+  public async climbTower(
+    tenantId: string,
+    groupJid: string,
+    memberJid: string,
+    cfg: GroupConfig['economy']
+  ): Promise<string> {
+    if (!cfg.modules.rpg) return '❌ Torre Infinita desativada.';
+    const en = await economyService.consumeEnergy(tenantId, groupJid, memberJid, 15, cfg);
+    if (!en.ok) return `⚡ Energia insuficiente (${en.energy}/15).`;
+    const hero = await this.getOrCreateRpg(tenantId, groupJid, memberJid);
+    const floor = Number(hero.dungeon_floor || 1);
+    const reward = 55 + floor * 30;
+    await exec(`UPDATE group_rpg_profiles SET dungeon_floor = dungeon_floor + 1, atk = atk + 3, def_stat = def_stat + 2 WHERE id = ?`, [
+      hero.id,
+    ]);
+    const res = await economyService.addWallet(tenantId, groupJid, memberJid, reward, 'tower', `Torre Infinita #${floor}`, cfg);
+    return `🗼 *TORRE INFINITA — ANDAR ${floor} SUPERADO!*\nSubiu para o andar *#${floor + 1}* (+3 ATK, +2 DEF) e ganhou *+${reward} ${cfg.currencyEmoji}*!\n💰 Carteira: *${res.newWallet}*`;
+  }
+
+  public async fightDailyBoss(
+    tenantId: string,
+    groupJid: string,
+    memberJid: string,
+    cfg: GroupConfig['economy']
+  ): Promise<string> {
+    if (!cfg.modules.rpg) return '❌ Raid de Chefe desativada.';
+    const en = await economyService.consumeEnergy(tenantId, groupJid, memberJid, 25, cfg);
+    if (!en.ok) return `⚡ Energia insuficiente (${en.energy}/25).`;
+    const hero = await this.getOrCreateRpg(tenantId, groupJid, memberJid);
+    const dmg = Number(hero.atk) * 8 + Number(hero.pet_level || 1) * 20 + Math.floor(Math.random() * 120);
+    const reward = Math.max(80, Math.round(dmg * 0.6));
+    const res = await economyService.addWallet(tenantId, groupJid, memberJid, reward, 'boss_raid', `Dano no Chefe: ${dmg}`, cfg);
+    return `🐉 *RAID CONTRA O CHEFE DO GRUPO!*\n💥 Seu golpe causou *${dmg} de dano*!\n🎁 Recompensa de bravura: *+${reward} ${cfg.currencyEmoji}*!\n💰 Carteira: *${res.newWallet}*`;
+  }
 }
 
 export const rpgFarmService = new RpgFarmService();

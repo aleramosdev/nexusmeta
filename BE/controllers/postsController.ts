@@ -148,6 +148,18 @@ export const bulkImportSchema = z.object({
   appendUtm: z.boolean().optional().default(false),
 });
 
+export const generateGroupPromosSchema = z.object({
+  communityIds: z.array(z.string().max(64)).max(50).optional().default([]),
+  groupIds: z.array(z.string().max(64)).max(200).optional().default([]),
+  formatMode: z.enum(['ai_copy', 'structured_template', 'link_only']).optional().default('ai_copy'),
+  granularity: z.enum(['one_per_item', 'grouped_by_community']).optional().default('one_per_item'),
+  tone: z.enum(['vendas', 'urgencia', 'informativo', 'animador', 'executivo', 'educativo', 'descontraido']).optional(),
+  customHook: z.string().max(500).optional(),
+  includeMemberCount: z.boolean().optional().default(true),
+  includeDescriptionExcerpt: z.boolean().optional().default(true),
+  destinationGroupJids: z.array(z.string().max(120)).max(200).optional(),
+});
+
 class PostsController {
   public listTemplates(_req: Request, res: Response): void {
     res.json({ success: true, templates: POST_TEMPLATES_CATALOG });
@@ -425,6 +437,66 @@ class PostsController {
     const days = Number(req.query.days || 14);
     const analytics = await postsRepository.getAnalyticsSummary(req.effectiveTenantId!, days);
     res.json({ success: true, analytics });
+  }
+
+  public async getPromoCatalog(req: Request, res: Response): Promise<void> {
+    const catalog = await postAiService.getPromoCatalog(req.effectiveTenantId!);
+    res.json({ success: true, ...catalog });
+  }
+
+  public async generateGroupPromos(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const listId = String(req.params.id);
+    const list = await postsRepository.findListById(tenantId, listId);
+    if (!list) throw new NotFoundError('Lista de postagens não encontrada.');
+
+    const b = req.body as z.infer<typeof generateGroupPromosSchema>;
+    if ((!b.communityIds || !b.communityIds.length) && (!b.groupIds || !b.groupIds.length)) {
+      throw new ValidationError('Selecione ao menos 1 comunidade ou grupo com link para divulgar.');
+    }
+
+    const generatedItems = await postAiService.generateGroupPromoItems({
+      tenantId,
+      communityIds: b.communityIds || [],
+      groupIds: b.groupIds || [],
+      formatMode: b.formatMode || 'ai_copy',
+      granularity: b.granularity || 'one_per_item',
+      tone: b.tone || list.aiTone,
+      customHook: b.customHook,
+      includeMemberCount: b.includeMemberCount,
+      includeDescriptionExcerpt: b.includeDescriptionExcerpt,
+    });
+
+    if (!generatedItems.length) {
+      throw new ValidationError(
+        'Nenhum dos grupos/comunidades selecionados possui link de convite ativo. Sincronize ou gere os links primeiro.'
+      );
+    }
+
+    const created = [];
+    for (const draft of generatedItems) {
+      const item = await postsRepository.createItem(tenantId, listId, draft);
+      created.push(item);
+    }
+
+    // Se o usuário selecionou os grupos de destino específicos para divulgar, aplica cadência segura anti-spam Meta
+    if (Array.isArray(b.destinationGroupJids) && b.destinationGroupJids.length > 0) {
+      await postsRepository.updateList(tenantId, listId, {
+        targetScope: 'selected_groups',
+        targetGroupJids: b.destinationGroupJids,
+        interGroupDelayMinSec: Math.max(12, list.interGroupDelayMinSec),
+        interGroupDelayMaxSec: Math.max(28, list.interGroupDelayMaxSec),
+      });
+    }
+
+    const allItems = await postsRepository.listItems(tenantId, listId);
+    const updatedList = await postsRepository.findListById(tenantId, listId);
+    res.status(201).json({
+      success: true,
+      createdCount: created.length,
+      items: allItems,
+      list: updatedList,
+    });
   }
 }
 

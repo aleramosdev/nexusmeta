@@ -6,6 +6,7 @@ import { AnimatedCard, AnimatedDialog } from '@/components/animate-ui/components
 import { GradientText } from '@/components/animate-ui/text/AnimatedText';
 import { AnimatedIconsax } from '@/components/icons/AnimatedIconsax';
 import { SectionGuideBanner } from '@/components/SectionGuideBanner';
+import { formatLiveClockInTimezone, NIGHT_TIMEZONE_OPTIONS } from '@/constants/timezones';
 import {
   GroupAdvancedModal,
   type GroupSectionId,
@@ -87,10 +88,51 @@ export function GroupsTab({
   initialTarget?: DeepNavigationTarget | null;
   onConsumeTarget?: () => void;
 }) {
-  const { groupsSyncedTick } = useAuth();
+  const { groupsSyncedTick, tenant, refreshMe } = useAuth();
   const [communities, setCommunities] = useState<Community[]>([]);
   const [groups, setGroups] = useState<WhatsAppGroup[]>([]);
   const [instances, setInstances] = useState<WhatsAppInstance[]>([]);
+
+  const [botTimezone, setBotTimezone] = useState<string>(
+    (tenant?.globalSettings as any)?.defaultTimezone || 'America/Sao_Paulo'
+  );
+  const [liveClock, setLiveClock] = useState<string>(() =>
+    formatLiveClockInTimezone((tenant?.globalSettings as any)?.defaultTimezone || 'America/Sao_Paulo')
+  );
+  const [savingTz, setSavingTz] = useState(false);
+
+  useEffect(() => {
+    const tz = (tenant?.globalSettings as any)?.defaultTimezone;
+    if (tz) setBotTimezone(tz);
+  }, [(tenant?.globalSettings as any)?.defaultTimezone]);
+
+  useEffect(() => {
+    setLiveClock(formatLiveClockInTimezone(botTimezone));
+    const timer = setInterval(() => {
+      setLiveClock(formatLiveClockInTimezone(botTimezone));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [botTimezone]);
+
+  const handleTimezoneChange = async (nextTz: string) => {
+    setBotTimezone(nextTz);
+    setSavingTz(true);
+    try {
+      await apiFetch('/api/groups/global-settings', {
+        method: 'PATCH',
+        body: JSON.stringify({ defaultTimezone: nextTz }),
+      });
+      await refreshMe?.();
+      setFeedback({
+        type: 'ok',
+        text: `Fuso horário oficial do bot sincronizado para ${nextTz} (${formatLiveClockInTimezone(nextTz)}).`,
+      });
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err?.message || 'Erro ao salvar fuso horário do bot.' });
+    } finally {
+      setSavingTz(false);
+    }
+  };
 
   const [filter, setFilter] = useState<GroupsFilter>('ADMIN');
   const [search, setSearch] = useState('');
@@ -256,6 +298,24 @@ export function GroupsTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-xs">
+            <AnimatedIconsax name="clock" size={15} className="text-[var(--accent)] shrink-0" />
+            <span className="font-mono font-bold text-emerald-400 shrink-0">{liveClock}</span>
+            <select
+              aria-label="Fuso horário oficial do bot"
+              value={botTimezone}
+              disabled={savingTz}
+              onChange={(e) => handleTimezoneChange(e.target.value)}
+              className="bg-transparent text-xs text-[var(--foreground)] font-semibold focus:outline-none cursor-pointer max-w-[230px] truncate"
+              title="Escolha o fuso horário oficial de sincronização do bot (Brasil ou Personalizado)"
+            >
+              {NIGHT_TIMEZONE_OPTIONS.map((tz) => (
+                <option key={tz.value} value={tz.value} className="bg-[var(--surface)] text-[var(--foreground)]">
+                  {tz.label}
+                </option>
+              ))}
+            </select>
+          </div>
           <RippleButton variant="secondary" onClick={handleSyncAll} disabled={syncing}>
             <AnimatedIconsax name="refresh" size={16} spinning={syncing} />
             <span>{syncing ? 'Sincronizando...' : 'Sincronizar do WhatsApp'}</span>
