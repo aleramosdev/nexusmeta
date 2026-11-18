@@ -96,6 +96,11 @@ class WhatsAppSessionManager {
   private groupRawMessagesBuffer = new Map<string, any[]>();
   private recentJoinHandled = new Map<string, number>();
   private recentHistoryDelivery = new Map<string, number>();
+  private syncInFlight = new Map<string, Promise<number>>();
+  private lastGroupSyncAt = new Map<string, number>();
+  private groupSyncCooldownUntil = new Map<string, number>();
+  private suppressGroupSyncEventsUntil = new Map<string, number>();
+  private lastJoinReconcileAt = new Map<string, number>();
   private circulationConfigs = new Map<string, MultiChipCirculationConfig>();
   private eventActorCache = new Map<string, { instanceId: string; expiresAt: number }>();
   private lastActorByScope = new Map<string, string>();
@@ -820,19 +825,30 @@ class WhatsAppSessionManager {
             details: { phone: rt.userPhone, lid: rt.userLid, role: rt.role },
           });
 
-          // Sincroniza todas as comunidades e grupos em segundo plano ao conectar
+          // Sincroniza todas as comunidades e grupos em segundo plano ao conectar (com atraso para evitar rate-overlimit)
           setTimeout(() => {
-            this.syncGroupsForInstance(instanceId).catch(() => {});
-          }, 1500);
+            this.syncGroupsForInstance(instanceId, { silentRateLimit: true }).catch(() => {});
+          }, 3500);
         }
       });
 
       let groupSyncTimer: NodeJS.Timeout | null = null;
       const scheduleGroupSync = () => {
+        const now = Date.now();
+        if (now < (this.suppressGroupSyncEventsUntil.get(instanceId) || 0)) {
+          return;
+        }
+        if (now < (this.groupSyncCooldownUntil.get(instanceId) || 0)) {
+          return;
+        }
+        if (now - (this.lastGroupSyncAt.get(instanceId) || 0) < 25_000) {
+          return;
+        }
         if (groupSyncTimer) clearTimeout(groupSyncTimer);
         groupSyncTimer = setTimeout(() => {
-          this.syncGroupsForInstance(instanceId).catch(() => {});
-        }, 3000);
+          groupSyncTimer = null;
+          this.syncGroupsForInstance(instanceId, { silentRateLimit: true }).catch(() => {});
+        }, 5000);
       };
 
       sock.ev.on('groups.upsert', () => {
@@ -840,9 +856,33 @@ class WhatsAppSessionManager {
         scheduleGroupSync();
       });
 
-      sock.ev.on('groups.update', () => {
+      sock.ev.on('groups.update', (updates: any[]) => {
         if (rt.sock !== sock) return;
-        scheduleGroupSync();
+        // Baileys emite groups.update dentro do proprio groupFetchAllParticipating() — nunca re-dispara sync completo aqui!
+        if (Date.now() < (this.suppressGroupSyncEventsUntil.get(instanceId) || 0)) {
+          return;
+        }
+        if (Array.isArray(updates)) {
+          for (const u of updates) {
+            if (!u?.id) continue;
+            if (u.subject || u.desc !== undefined || u.announce !== undefined) {
+              exec(
+                `UPDATE whatsapp_groups
+                 SET name = COALESCE(?, name),
+                     description = COALESCE(?, description),
+                     is_locked = COALESCE(?, is_locked)
+                 WHERE tenant_id = ? AND group_jid = ?`,
+                [
+                  u.subject ? String(u.subject).slice(0, 250) : null,
+                  u.desc !== undefined ? String(u.desc || '') : null,
+                  u.announce !== undefined ? Boolean(u.announce) : null,
+                  rt.tenantId,
+                  u.id,
+                ]
+              ).catch(() => {});
+            }
+          }
+        }
       });
 
       sock.ev.on('group-participants.update', async (update: any) => {
@@ -948,26 +988,129 @@ class WhatsAppSessionManager {
     }
   }
 
-  public async syncTenantConnectedInstances(tenantId: string): Promise<{ chipsSynced: number; totalGroups: number }> {
+  private isRateOverlimitError(err: any): boolean {
+    const msg = String(err?.message || err?.data || err || '').toLowerCase();
+    const status = Number(err?.output?.statusCode || err?.statusCode || err?.data || 0);
+    return status === 429 || msg.includes('rate-overlimit') || msg.includes('rate overlimit') || msg.includes('too many requests');
+  }
+
+  public async syncTenantConnectedInstances(tenantId: string): Promise<{
+    chipsSynced: number;
+    totalGroups: number;
+    rateLimited?: boolean;
+    warning?: string;
+  }> {
     const instances = await this.listTenantInstances(tenantId);
     const connected = instances.filter((i) => i.status === 'connected');
     if (connected.length === 0) {
       throw new Error('Nenhum chip WhatsApp conectado neste workspace no momento.');
     }
     let totalGroups = 0;
+    let chipsSynced = 0;
+    let rateLimited = false;
     for (const inst of connected) {
-      totalGroups += await this.syncGroupsForInstance(inst.id);
+      try {
+        totalGroups += await this.syncGroupsForInstance(inst.id);
+        chipsSynced++;
+      } catch (err: any) {
+        if (this.isRateOverlimitError(err)) {
+          rateLimited = true;
+        } else {
+          throw err;
+        }
+      }
+      if (connected.length > 1) {
+        await new Promise((r) => setTimeout(r, 800));
+      }
     }
+
+    if (rateLimited) {
+      const cachedRows = await query<any>(
+        `SELECT COUNT(*) AS cnt FROM whatsapp_groups WHERE tenant_id = ?`,
+        [tenantId]
+      ).catch(() => [{ cnt: 0 }]);
+      const cachedCount = Number(cachedRows[0]?.cnt || 0);
+      if (chipsSynced === 0 && cachedCount === 0) {
+        throw new Error(
+          'WhatsApp aplicou limite temporário (rate-overlimit) na consulta de grupos. Aguarde cerca de 60 segundos e tente novamente.'
+        );
+      }
+      return {
+        chipsSynced,
+        totalGroups: totalGroups || cachedCount,
+        rateLimited: true,
+        warning:
+          'WhatsApp aplicou limite temporário (rate-overlimit). Exibindo os grupos já sincronizados; aguarde ~60s para nova atualização completa.',
+      };
+    }
+
     return { chipsSynced: connected.length, totalGroups };
   }
 
-  public async syncGroupsForInstance(instanceId: string): Promise<number> {
+  public async syncGroupsForInstance(
+    instanceId: string,
+    options?: { silentRateLimit?: boolean }
+  ): Promise<number> {
+    const existingFlight = this.syncInFlight.get(instanceId);
+    if (existingFlight) {
+      return existingFlight;
+    }
+
+    const promise = this.executeSyncGroupsForInstance(instanceId, options).finally(() => {
+      this.syncInFlight.delete(instanceId);
+    });
+    this.syncInFlight.set(instanceId, promise);
+    return promise;
+  }
+
+  private async executeSyncGroupsForInstance(
+    instanceId: string,
+    options?: { silentRateLimit?: boolean }
+  ): Promise<number> {
     const rt = await this.getRuntimeState(instanceId);
     if (!rt ||!rt.sock || rt.status!== 'connected') {
       throw new Error('Este chip não está conectado no momento.');
     }
 
-    const groupsObj = await rt.sock.groupFetchAllParticipating();
+    const now = Date.now();
+    const cooldownUntil = this.groupSyncCooldownUntil.get(instanceId) || 0;
+    if (now < cooldownUntil) {
+      const secs = Math.max(1, Math.ceil((cooldownUntil - now) / 1000));
+      if (options?.silentRateLimit) {
+        const cached = await query<any>(
+          `SELECT COUNT(*) AS cnt FROM whatsapp_groups WHERE tenant_id = ?`,
+          [rt.tenantId]
+        ).catch(() => [{ cnt: 0 }]);
+        return Number(cached[0]?.cnt || 0);
+      }
+      throw new Error(
+        `WhatsApp em resfriamento anti-rate-limit (rate-overlimit). Aguarde ${secs}s antes de sincronizar novamente.`
+      );
+    }
+
+    this.suppressGroupSyncEventsUntil.set(instanceId, now + 8000);
+    let groupsObj: any;
+    try {
+      groupsObj = await rt.sock.groupFetchAllParticipating();
+    } catch (err: any) {
+      if (this.isRateOverlimitError(err)) {
+        this.groupSyncCooldownUntil.set(instanceId, Date.now() + 60_000);
+        if (options?.silentRateLimit) {
+          const cached = await query<any>(
+            `SELECT COUNT(*) AS cnt FROM whatsapp_groups WHERE tenant_id = ?`,
+            [rt.tenantId]
+          ).catch(() => [{ cnt: 0 }]);
+          return Number(cached[0]?.cnt || 0);
+        }
+        throw new Error(
+          'WhatsApp retornou limite temporário (rate-overlimit). Aguarde ~60 segundos e tente novamente.'
+        );
+      }
+      throw err;
+    }
+
+    this.lastGroupSyncAt.set(instanceId, Date.now());
+    this.suppressGroupSyncEventsUntil.set(instanceId, Date.now() + 5000);
     const groups = (Object.values(groupsObj || {}) as any[]).filter((g) => g?.id && g.id.endsWith('@g.us'));
     const myPhone = rt.userPhone || cleanJidDigits(rt.sock.user?.id || rt.sock.authState?.creds?.me?.id);
     const myLid = cleanJidDigits(rt.userLid || rt.sock.user?.lid || rt.sock.authState?.creds?.me?.lid);
@@ -2041,15 +2184,25 @@ class WhatsAppSessionManager {
             });
           }
         }
-      } catch {}
+      } catch (err: any) {
+        if (this.isRateOverlimitError(err)) {
+          this.groupSyncCooldownUntil.set(instanceId, Date.now() + 60_000);
+          break;
+        }
+      }
 
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((r) => setTimeout(r, 250));
     }
   }
 
   public async reconcileAllPendingJoinRequests(): Promise<void> {
+    const now = Date.now();
     for (const rt of this.instances.values()) {
       if (rt.status === 'connected' && rt.sock) {
+        if (now < (this.groupSyncCooldownUntil.get(rt.id) || 0)) continue;
+        const last = this.lastJoinReconcileAt.get(rt.id) || 0;
+        if (now - last < 120_000) continue;
+        this.lastJoinReconcileAt.set(rt.id, now);
         await this.reconcilePendingJoinRequestsForInstance(rt.id).catch(() => {});
       }
     }

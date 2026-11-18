@@ -45,8 +45,20 @@ class GroupsController {
   }
 
   public async syncAll(req: Request, res: Response): Promise<void> {
-    const summary = await sessionManager.syncTenantConnectedInstances(req.effectiveTenantId!);
-    res.json({ success: true, ...summary });
+    try {
+      const summary = await sessionManager.syncTenantConnectedInstances(req.effectiveTenantId!);
+      res.json({ success: true, ...summary });
+    } catch (err: any) {
+      const msg = String(err?.message || 'Erro ao sincronizar grupos do WhatsApp.');
+      const isRate = msg.toLowerCase().includes('rate-overlimit') || Number(err?.output?.statusCode || err?.statusCode) === 429;
+      res.status(isRate ? 429 : 400).json({
+        success: false,
+        rateLimited: isRate,
+        error: isRate
+          ? 'WhatsApp aplicou limite temporário (rate-overlimit). Aguarde cerca de 60 segundos e clique em Sincronizar novamente.'
+          : msg,
+      });
+    }
   }
 
   public async bulkRevokeLinks(req: Request, res: Response): Promise<void> {
