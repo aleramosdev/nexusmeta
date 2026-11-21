@@ -23,7 +23,11 @@ export function WorkspaceSecurityModal({ open, onClose }: WorkspaceSecurityModal
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [twoFactorEnabled, setTwoFactorEnabled] = useState(false);
-  const [twoFactorMethod, setTwoFactorMethod] = useState<'email' | 'totp'>('email');
+  const [twoFactorMethod, setTwoFactorMethod] = useState<'email' | 'totp'>('totp');
+  const [hasTotpConfigured, setHasTotpConfigured] = useState(false);
+  const [userEmail, setUserEmail] = useState('');
+  const [emailCodeSent, setEmailCodeSent] = useState(false);
+  const [sendingEmailCode, setSendingEmailCode] = useState(false);
   const [totpQr, setTotpQr] = useState<string | null>(null);
   const [totpSecret, setTotpSecret] = useState<string | null>(null);
   const [totpCode, setTotpCode] = useState('');
@@ -70,8 +74,12 @@ export function WorkspaceSecurityModal({ open, onClose }: WorkspaceSecurityModal
       apiFetch<{ security: any }>('/api/auth/security-settings')
         .then((res) => {
           const s = res.security || {};
-          setTwoFactorEnabled(Boolean(s.twoFactorEnabled));
-          setTwoFactorMethod(s.twoFactorMethod === 'totp' ? 'totp' : 'email');
+          const enabled = Boolean(s.twoFactorEnabled);
+          setTwoFactorEnabled(enabled);
+          setTwoFactorMethod(enabled ? (s.twoFactorMethod === 'totp' ? 'totp' : 'email') : 'totp');
+          setHasTotpConfigured(Boolean(s.hasTotpConfigured));
+          setUserEmail(s.userEmail || '');
+          setEmailCodeSent(false);
           setCustomBrandName(s.customBrandName || '');
           setCustomLogoUrl(s.customLogoUrl || '');
           setAlertWhatsappPhone(s.alertWhatsappPhone || '');
@@ -87,12 +95,38 @@ export function WorkspaceSecurityModal({ open, onClose }: WorkspaceSecurityModal
     try {
       const res = await apiFetch<{ secret: string; qrCodeDataUrl: string }>('/api/auth/2fa/setup-totp', {
         method: 'POST',
+        body: JSON.stringify({}),
       });
       setTotpSecret(res.secret);
       setTotpQr(res.qrCodeDataUrl);
+      setHasTotpConfigured(true);
       setTwoFactorMethod('totp');
     } catch (err: any) {
       setFeedback({ type: 'err', text: err?.message || 'Erro ao gerar QR Code TOTP.' });
+    }
+  };
+
+  const handleSendEmail2FATestCode = async () => {
+    setFeedback(null);
+    setSendingEmailCode(true);
+    try {
+      const res = await apiFetch<{ message?: string }>('/api/auth/2fa/send-email-code', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      setEmailCodeSent(true);
+      setFeedback({
+        type: 'ok',
+        text: res.message || 'Código de teste enviado para seu e-mail. Digite os 6 dígitos recebidos abaixo.',
+      });
+    } catch (err: any) {
+      setEmailCodeSent(false);
+      setFeedback({
+        type: 'err',
+        text: err?.message || 'Falha ao enviar código de teste por e-mail. Use o App Autenticador (TOTP).',
+      });
+    } finally {
+      setSendingEmailCode(false);
     }
   };
 
@@ -100,6 +134,18 @@ export function WorkspaceSecurityModal({ open, onClose }: WorkspaceSecurityModal
     setFeedback(null);
     if (!secPassword) {
       setFeedback({ type: 'err', text: 'Digite sua senha atual para confirmar alteração de 2FA.' });
+      return;
+    }
+    const cleanCode = totpCode.replace(/[\s-]/g, '').trim();
+    if (enableNext && twoFactorMethod === 'totp' && cleanCode.length < 6) {
+      setFeedback({ type: 'err', text: 'Digite o código de 6 dígitos do seu aplicativo autenticador.' });
+      return;
+    }
+    if (enableNext && twoFactorMethod === 'email' && !twoFactorEnabled && cleanCode.length < 6) {
+      setFeedback({
+        type: 'err',
+        text: 'Primeiro clique em "Enviar Código de Teste" e informe o código de 6 dígitos recebido no seu e-mail.',
+      });
       return;
     }
     setSaving(true);
@@ -112,13 +158,14 @@ export function WorkspaceSecurityModal({ open, onClose }: WorkspaceSecurityModal
             enabled: enableNext,
             method: twoFactorMethod,
             currentPassword: secPassword,
-            code: totpCode,
+            code: cleanCode,
           }),
         }
       );
       setTwoFactorEnabled(res.twoFactorEnabled);
       setSecPassword('');
       setTotpCode('');
+      setEmailCodeSent(false);
       setFeedback({
         type: 'ok',
         text: res.twoFactorEnabled
@@ -342,7 +389,24 @@ export function WorkspaceSecurityModal({ open, onClose }: WorkspaceSecurityModal
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={() => setTwoFactorMethod('email')}
+                    onClick={() => {
+                      setTwoFactorMethod('totp');
+                      setTotpCode('');
+                    }}
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                      twoFactorMethod === 'totp'
+                        ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--foreground)]'
+                        : 'border-[var(--border)] text-[var(--muted)]'
+                    }`}
+                  >
+                    App Autenticador (TOTP · Recomendado)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTwoFactorMethod('email');
+                      setTotpCode('');
+                    }}
                     className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
                       twoFactorMethod === 'email'
                         ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--foreground)]'
@@ -351,39 +415,58 @@ export function WorkspaceSecurityModal({ open, onClose }: WorkspaceSecurityModal
                   >
                     Código por E-mail
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setTwoFactorMethod('totp')}
-                    className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
-                      twoFactorMethod === 'totp'
-                        ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--foreground)]'
-                        : 'border-[var(--border)] text-[var(--muted)]'
-                    }`}
-                  >
-                    App Autenticador (TOTP)
-                  </button>
                   {twoFactorMethod === 'totp' && (
                     <Button size="sm" variant="secondary" onPress={handleGenerateTotp} className="text-xs rounded-lg">
-                      Gerar QR Code TOTP
+                      {totpQr || hasTotpConfigured ? 'Gerar Novo QR Code TOTP' : 'Gerar QR Code TOTP'}
                     </Button>
                   )}
                 </div>
 
-                {totpQr && twoFactorMethod === 'totp' && (
+                {twoFactorMethod === 'totp' && (totpQr || hasTotpConfigured) && (
                   <div className="flex flex-wrap items-center gap-4 p-3 rounded-xl bg-[var(--surface)] border border-[var(--border)]">
-                    <img src={totpQr} alt="QR 2FA" className="w-28 h-28 rounded-lg bg-white p-1" />
+                    {totpQr && <img src={totpQr} alt="QR 2FA" className="w-28 h-28 rounded-lg bg-white p-1" />}
                     <div className="space-y-1.5 text-xs flex-1 min-w-[200px]">
                       <div className="font-semibold text-[var(--foreground)]">
-                        Escaneie no Google Authenticator ou Authy:
+                        {totpQr
+                          ? 'Escaneie no Google Authenticator, Authy ou Microsoft Authenticator:'
+                          : 'Autenticador TOTP já configurado — digite o código de 6 dígitos para confirmar ou gere um novo QR:'}
                       </div>
-                      <div className="text-[11px] text-[var(--muted)] font-mono break-all">
-                        Chave manual: {totpSecret}
-                      </div>
+                      {totpSecret && (
+                        <div className="text-[11px] text-[var(--muted)] font-mono break-all">
+                          Chave manual: {totpSecret}
+                        </div>
+                      )}
                       <Input
                         value={totpCode}
                         onChange={(e) => setTotpCode(e.target.value)}
                         placeholder="Digite o código de 6 dígitos gerado"
-                        className="nwa-input"
+                        className="nwa-input font-mono tracking-widest"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {twoFactorMethod === 'email' && (
+                  <div className="p-3 rounded-xl bg-[var(--surface)] border border-[var(--border)] space-y-2 text-xs">
+                    <div className="text-[11px] text-[var(--muted)]">
+                      Para evitar bloqueio da conta caso o servidor SMTP não entregue e-mails, confirme primeiro o recebimento de um código em{' '}
+                      <strong className="text-[var(--foreground)]">{userEmail || 'seu e-mail cadastrado'}</strong>.
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        isDisabled={sendingEmailCode}
+                        onPress={handleSendEmail2FATestCode}
+                        className="text-xs rounded-lg"
+                      >
+                        {sendingEmailCode ? 'Testando envio...' : '1. Enviar Código de Teste por E-mail'}
+                      </Button>
+                      <Input
+                        value={totpCode}
+                        onChange={(e) => setTotpCode(e.target.value)}
+                        placeholder={emailCodeSent ? '2. Digite os 6 dígitos recebidos' : 'Código de 6 dígitos do e-mail'}
+                        className="nwa-input flex-1 min-w-[190px] font-mono tracking-widest"
                       />
                     </div>
                   </div>

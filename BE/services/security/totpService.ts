@@ -59,7 +59,7 @@ export function computeTotpCode(secretBase32: string, stepOffset = 0, timestampM
   return String(binCode % 1_000_000).padStart(6, '0');
 }
 
-export function verifyTotpCode(secretBase32: string, code: string, windowSteps = 1): boolean {
+export function verifyTotpCode(secretBase32: string, code: string, windowSteps = 2): boolean {
   const cleanCode = String(code || '').replace(/\D/g, '');
   if (cleanCode.length !== 6) return false;
   const now = Date.now();

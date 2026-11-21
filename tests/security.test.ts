@@ -1,10 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import bcrypt from 'bcryptjs';
 import QRCode from 'qrcode';
 import request from 'supertest';
+import { parseSqlUtcDate, toSqlUtcDate } from '../BD/adapters/SqlDialectHelper.js';
+import { authController } from '../BE/controllers/authController.js';
+import { authRepository } from '../BE/repositories/authRepository.js';
+import { emailService } from '../BE/services/emailService.js';
 import { cryptoService } from '../BE/services/security/cryptoService.js';
 import {
   computeTotpCode,
   generateTotpSecret,
+  hashOneTimeToken,
   verifyTotpCode,
 } from '../BE/services/security/totpService.js';
 import { scanBufferForQrCode } from '../BE/services/security/qrScannerService.js';
@@ -41,14 +47,147 @@ describe('CryptoService (AES-256-GCM + Hashing)', () => {
 });
 
 describe('TOTP 2FA Service (RFC 6238)', () => {
-  it('gera segredo Base32 e valida codigo de 6 digitos dentro da janela', () => {
+  it('gera segredo Base32 e valida codigo de 6 digitos dentro da janela de tolerancia', () => {
     const secret = generateTotpSecret();
     expect(secret.length).toBeGreaterThanOrEqual(24);
     const code = computeTotpCode(secret, 0);
+    const offsetCode = computeTotpCode(secret, 2);
     expect(code).toMatch(/^\d{6}$/);
     expect(verifyTotpCode(secret, code)).toBe(true);
+    expect(verifyTotpCode(secret, `${code.slice(0, 3)} ${code.slice(3)}`)).toBe(true);
+    expect(verifyTotpCode(secret, offsetCode)).toBe(true);
     expect(verifyTotpCode(secret, '00000')).toBe(false);
     expect(verifyTotpCode(generateTotpSecret(), code)).toBe(false);
+  });
+
+  it('parseSqlUtcDate interpreta DATETIME SQL sem sufixo Z sempre como UTC', () => {
+    const parsed = parseSqlUtcDate('2026-11-21 15:30:00');
+    expect(parsed?.toISOString()).toBe('2026-11-21T15:30:00.000Z');
+    expect(parseSqlUtcDate(null)).toBeNull();
+  });
+
+  it('impede ativar 2FA por e-mail sem codigo de teste confirmado e evita trava no login se SMTP falhar', async () => {
+    const passHash = await bcrypt.hash('Secret123!', 4);
+    const findByIdSpy = vi.spyOn(authRepository, 'findUserById').mockResolvedValue({
+      id: 'u-2fa-1',
+      username: 'tester',
+      email: 'tester@example.com',
+      name: 'Tester',
+      password_hash: passHash,
+      role: 'SUPER_ADMIN',
+      tenant_id: 't-1',
+      is_active: 1,
+      two_factor_enabled: 0,
+      two_factor_method: 'email',
+      two_factor_secret: null,
+      login_otp_hash: null,
+      login_otp_expires_at: null,
+    });
+    const set2faSpy = vi.spyOn(authRepository, 'setTwoFactorEnabled').mockResolvedValue();
+    const updateOtpSpy = vi.spyOn(authRepository, 'updateLoginOtp').mockResolvedValue();
+
+    // 1) Tentar ativar 2FA por e-mail sem confirmar código -> deve falhar
+    await expect(
+      authController.toggleTwoFactor(
+        {
+          user: { userId: 'u-2fa-1', username: 'tester', email: 'tester@example.com', role: 'SUPER_ADMIN' },
+          body: { enabled: true, method: 'email', currentPassword: 'Secret123!', code: '' },
+        } as any,
+        { json: vi.fn() } as any
+      )
+    ).rejects.toThrow(/Enviar Código de Teste/i);
+    expect(set2faSpy).not.toHaveBeenCalled();
+
+    // 2) Com OTP válido salvo -> deve ativar com sucesso
+    const validOtp = '654321';
+    findByIdSpy.mockResolvedValueOnce({
+      id: 'u-2fa-1',
+      username: 'tester',
+      email: 'tester@example.com',
+      name: 'Tester',
+      password_hash: passHash,
+      role: 'SUPER_ADMIN',
+      tenant_id: 't-1',
+      is_active: 1,
+      two_factor_enabled: 0,
+      two_factor_method: 'email',
+      two_factor_secret: null,
+      login_otp_hash: hashOneTimeToken(validOtp),
+      login_otp_expires_at: toSqlUtcDate(new Date(Date.now() + 5 * 60_000)),
+    });
+    const toggleRes = { json: vi.fn() } as any;
+    await authController.toggleTwoFactor(
+      {
+        user: { userId: 'u-2fa-1', username: 'tester', email: 'tester@example.com', role: 'SUPER_ADMIN' },
+        body: { enabled: true, method: 'email', currentPassword: 'Secret123!', code: '654 321' },
+      } as any,
+      toggleRes
+    );
+    expect(set2faSpy).toHaveBeenCalledWith('u-2fa-1', true, 'email');
+    expect(toggleRes.json).toHaveBeenCalledWith({
+      success: true,
+      twoFactorEnabled: true,
+      twoFactorMethod: 'email',
+    });
+
+    // 3) Login com 2FA por e-mail quando SMTP falha e sem TOTP -> erro 503 claro
+    const findIdentSpy = vi.spyOn(authRepository, 'findUserByIdentifier').mockResolvedValue({
+      id: 'u-2fa-1',
+      username: 'tester',
+      email: 'tester@example.com',
+      name: 'Tester',
+      password_hash: passHash,
+      role: 'SUPER_ADMIN',
+      tenant_id: 't-1',
+      is_active: 1,
+      two_factor_enabled: 1,
+      two_factor_method: 'email',
+      two_factor_secret: null,
+    });
+    const emailSpy = vi
+      .spyOn(emailService, 'sendMailDetailed')
+      .mockResolvedValue({ ok: false, provider: 'google_smtp', error: 'Connection timeout' });
+
+    await expect(
+      authController.login(
+        { body: { identifier: 'tester', password: 'Secret123!' }, headers: {}, ip: '127.0.0.1' } as any,
+        { json: vi.fn() } as any
+      )
+    ).rejects.toMatchObject({ status: 503, code: 'EMAIL_DELIVERY_FAILED' });
+
+    // 4) Login com 2FA por e-mail quando SMTP falha mas TOTP existe -> failover automático para TOTP
+    findIdentSpy.mockResolvedValueOnce({
+      id: 'u-2fa-1',
+      username: 'tester',
+      email: 'tester@example.com',
+      name: 'Tester',
+      password_hash: passHash,
+      role: 'SUPER_ADMIN',
+      tenant_id: 't-1',
+      is_active: 1,
+      two_factor_enabled: 1,
+      two_factor_method: 'email',
+      two_factor_secret: generateTotpSecret(),
+    });
+    const loginRes = { json: vi.fn() } as any;
+    await authController.login(
+      { body: { identifier: 'tester', password: 'Secret123!' }, headers: {}, ip: '127.0.0.1' } as any,
+      loginRes
+    );
+    expect(loginRes.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        success: true,
+        requires2FA: true,
+        twoFactorMethod: 'totp',
+        notice: expect.stringMatching(/App Autenticador/i),
+      })
+    );
+
+    findByIdSpy.mockRestore();
+    findIdentSpy.mockRestore();
+    set2faSpy.mockRestore();
+    updateOtpSpy.mockRestore();
+    emailSpy.mockRestore();
   });
 });
 

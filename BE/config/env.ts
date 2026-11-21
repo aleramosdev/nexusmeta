@@ -172,10 +172,38 @@ export const env = {
   adminInitialName: process.env.ADMIN_INITIAL_NAME || 'Administrador Master',
   adminInitialPhone: process.env.ADMIN_INITIAL_PHONE || '',
 
-  // SMTP
+  // SMTP & Transactional Email (HTTPS API + Multi-SMTP Fallback)
+  resendApiKey: (process.env.RESEND_API_KEY || '').trim(),
+  resendFrom: (process.env.RESEND_FROM || process.env.SMTP_FROM || process.env.GOOGLE_SMTP_FROM || '').trim(),
   smtpHost: process.env.GOOGLE_SMTP_HOST || process.env.MICROSOFT_SMTP_HOST || process.env.SMTP_HOST || '',
   smtpPort: parseInt(process.env.GOOGLE_SMTP_PORT || process.env.MICROSOFT_SMTP_PORT || process.env.SMTP_PORT || '587', 10),
   smtpUser: process.env.GOOGLE_SMTP_USER || process.env.MICROSOFT_SMTP_USER || process.env.SMTP_USER || '',
   smtpPass: process.env.GOOGLE_SMTP_PASS || process.env.MICROSOFT_SMTP_PASS || process.env.SMTP_PASS || '',
   smtpFrom: process.env.GOOGLE_SMTP_FROM || process.env.MICROSOFT_SMTP_FROM || process.env.SMTP_FROM || '',
+  smtpProviders: [
+    {
+      name: 'google_smtp',
+      host: (process.env.GOOGLE_SMTP_HOST || '').trim(),
+      port: parseInt(process.env.GOOGLE_SMTP_PORT || '587', 10),
+      user: (process.env.GOOGLE_SMTP_USER || '').trim(),
+      pass: (process.env.GOOGLE_SMTP_PASS || '').trim(),
+      from: (process.env.GOOGLE_SMTP_FROM || process.env.SMTP_FROM || '').trim(),
+    },
+    {
+      name: 'microsoft_smtp',
+      host: (process.env.MICROSOFT_SMTP_HOST || '').trim(),
+      port: parseInt(process.env.MICROSOFT_SMTP_PORT || '587', 10),
+      user: (process.env.MICROSOFT_SMTP_USER || '').trim(),
+      pass: (process.env.MICROSOFT_SMTP_PASS || '').trim(),
+      from: (process.env.MICROSOFT_SMTP_FROM || process.env.SMTP_FROM || '').trim(),
+    },
+    {
+      name: 'generic_smtp',
+      host: (process.env.SMTP_HOST || '').trim(),
+      port: parseInt(process.env.SMTP_PORT || '587', 10),
+      user: (process.env.SMTP_USER || '').trim(),
+      pass: (process.env.SMTP_PASS || '').trim(),
+      from: (process.env.SMTP_FROM || '').trim(),
+    },
+  ].filter((p) => Boolean(p.host && p.user && p.pass)),
 };

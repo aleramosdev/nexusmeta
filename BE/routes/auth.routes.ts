@@ -139,6 +139,13 @@ router.post(
   asyncHandler(authController.setupTotp.bind(authController))
 );
 router.post(
+  '/2fa/send-email-code',
+  requireAuth,
+  twoFactorRateLimiter,
+  validateRequest({ body: emptyBodyDto }),
+  asyncHandler(authController.sendEmail2FACode.bind(authController))
+);
+router.post(
   '/2fa/toggle',
   requireAuth,
   validateRequest({ body: toggleTwoFactorBodyDto }),

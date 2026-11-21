@@ -43,7 +43,7 @@ interface AuthContextValue {
   login: (
     identifier: string,
     password: string
-  ) => Promise<{ requires2FA?: boolean; twoFactorMethod?: 'email' | 'totp'; twoFactorToken?: string }>;
+  ) => Promise<{ requires2FA?: boolean; twoFactorMethod?: 'email' | 'totp'; twoFactorToken?: string; notice?: string }>;
   verify2FALogin: (twoFactorToken: string, code: string) => Promise<void>;
   logout: () => void;
   refreshSession: () => Promise<void>;
@@ -294,6 +294,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       requires2FA?: boolean;
       twoFactorMethod?: 'email' | 'totp';
       twoFactorToken?: string;
+      notice?: string;
     }>('/api/auth/login', {
       method: 'POST',
       skipAuth: true,
@@ -304,6 +305,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         requires2FA: true,
         twoFactorMethod: res.twoFactorMethod || 'email',
         twoFactorToken: res.twoFactorToken,
+        notice: res.notice,
       };
     }
     if (res.token && res.user) {

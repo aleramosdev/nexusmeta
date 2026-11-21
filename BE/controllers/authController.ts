@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import type { Request, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
+import { parseSqlUtcDate } from '../../BD/adapters/SqlDialectHelper.js';
 import { authRepository } from '../repositories/authRepository.js';
 import { oauthRepository } from '../repositories/oauthRepository.js';
 import { healthAlertService } from '../services/audit/healthAlertService.js';
@@ -20,6 +21,7 @@ import {
 import { escapeHtml } from '../services/security/urlSafety.js';
 import { tenantService } from '../services/tenantService.js';
 import {
+  AppError,
   ConflictError,
   ForbiddenError,
   NotFoundError,
@@ -80,16 +82,33 @@ class AuthController {
     }
 
     if (user.two_factor_enabled) {
-      const method: 'email' | 'totp' =
+      let method: 'email' | 'totp' =
         user.two_factor_method === 'totp' && user.two_factor_secret ? 'totp' : 'email';
+      let notice: string | undefined;
+
       if (method === 'email') {
         const otp = generateNumericOtp(6);
         await authRepository.updateLoginOtp(user.id, hashOneTimeToken(otp));
-        await emailService.sendMail(
+        const delivery = await emailService.sendMailDetailed(
           user.email,
           'NexusWA — Código de Verificação em 2 Etapas (2FA)',
           `<p>Olá <strong>${escapeHtml(user.name)}</strong>,</p><p>Seu código de acesso em duas etapas é: <strong style="font-size:20px;letter-spacing:3px;">${otp}</strong></p><p>Válido por 10 minutos.</p>`
         );
+
+        if (!delivery.ok) {
+          await authRepository.updateLoginOtp(user.id, null).catch(() => {});
+          if (user.two_factor_secret) {
+            method = 'totp';
+            notice =
+              'Não foi possível enviar o código por e-mail; use o código de 6 dígitos do seu App Autenticador.';
+          } else {
+            throw new AppError(
+              'Não foi possível enviar o código 2FA por e-mail (falha ou bloqueio SMTP no servidor). Tente novamente em instantes ou peça ao administrador para redefinir o 2FA da conta.',
+              503,
+              'EMAIL_DELIVERY_FAILED'
+            );
+          }
+        }
       }
 
       const twoFactorToken = jwtService.signTwoFactorToken(user.id, method);
@@ -98,6 +117,7 @@ class AuthController {
         requires2FA: true,
         twoFactorMethod: method,
         twoFactorToken,
+        ...(notice ? { notice } : {}),
       });
       return;
     }
@@ -128,7 +148,9 @@ class AuthController {
 
   public async verify2FA(req: Request, res: Response): Promise<void> {
     const twoFactorToken = String(req.body?.twoFactorToken || '');
-    const code = String(req.body?.code || '').trim();
+    const code = String(req.body?.code || '')
+      .replace(/[\s-]/g, '')
+      .trim();
     if (!twoFactorToken || !code) {
       throw new ValidationError('Informe o token de desafio e o código de 6 dígitos.');
     }
@@ -151,7 +173,8 @@ class AuthController {
       }
     } else {
       const codeHash = hashOneTimeToken(code);
-      const notExpired = user.login_otp_expires_at && new Date(user.login_otp_expires_at).getTime() > Date.now();
+      const expiresDate = parseSqlUtcDate(user.login_otp_expires_at);
+      const notExpired = Boolean(expiresDate && expiresDate.getTime() > Date.now());
       if (!user.login_otp_hash || !notExpired || user.login_otp_hash !== codeHash) {
         throw new UnauthorizedError('Código por e-mail inválido ou expirado.');
       }
@@ -362,7 +385,8 @@ class AuthController {
 
     const tokenHash = hashOneTimeToken(token);
     const resetRow = await authRepository.findPasswordResetByHash(tokenHash);
-    if (!resetRow || resetRow.used_at || new Date(resetRow.expires_at).getTime() <= Date.now()) {
+    const resetExpires = parseSqlUtcDate(resetRow?.expires_at);
+    if (!resetRow || resetRow.used_at || !resetExpires || resetExpires.getTime() <= Date.now()) {
       logSecurityEvent('invalid_password_reset_token');
       throw new ValidationError('Token de recuperação inválido ou expirado.');
     }
@@ -380,6 +404,7 @@ class AuthController {
       req.user!.userId,
       req.effectiveTenantId || null
     );
+    const emailInfo = emailService.getDeliveryInfo();
     res.json({
       success: true,
       security: {
@@ -387,6 +412,8 @@ class AuthController {
         twoFactorMethod: u.two_factor_method || 'email',
         hasTotpConfigured: Boolean(u.two_factor_secret),
         userEmail: u.email || '',
+        emailDeliveryConfigured: emailInfo.configured,
+        emailProviders: emailInfo.providers,
         customBrandName: t.custom_brand_name || '',
         customLogoUrl: t.custom_logo_url || '',
         alertWhatsappPhone: t.alert_whatsapp_phone || '',
@@ -402,11 +429,44 @@ class AuthController {
     res.json({ success: true, ...payload });
   }
 
+  public async sendEmail2FACode(req: Request, res: Response): Promise<void> {
+    const user = await authRepository.findUserById(req.user!.userId);
+    if (!user || !user.email) {
+      throw new ValidationError('Sua conta não possui um e-mail válido cadastrado.');
+    }
+
+    const otp = generateNumericOtp(6);
+    await authRepository.updateLoginOtp(user.id, hashOneTimeToken(otp));
+
+    const delivery = await emailService.sendMailDetailed(
+      user.email,
+      'NexusWA — Confirmação de Ativação do 2FA por E-mail',
+      `<p>Olá <strong>${escapeHtml(user.name)}</strong>,</p><p>Use o código abaixo para confirmar que você recebe e-mails antes de ativar a autenticação em 2 etapas:</p><p><strong style="font-size:22px;letter-spacing:4px;">${otp}</strong></p><p>Válido por 10 minutos.</p>`
+    );
+
+    if (!delivery.ok) {
+      await authRepository.updateLoginOtp(user.id, null).catch(() => {});
+      throw new AppError(
+        'Não foi possível enviar o e-mail de teste (SMTP indisponível ou bloqueado pelo servidor). Recomendamos usar o App Autenticador (TOTP), que funciona 100% offline.',
+        503,
+        'EMAIL_DELIVERY_FAILED'
+      );
+    }
+
+    res.json({
+      success: true,
+      message: `Código de confirmação enviado para ${user.email}. Digite os 6 dígitos recebidos para concluir a ativação.`,
+      provider: delivery.provider,
+    });
+  }
+
   public async toggleTwoFactor(req: Request, res: Response): Promise<void> {
     const enabled = Boolean(req.body?.enabled);
     const method: 'email' | 'totp' = req.body?.method === 'totp' ? 'totp' : 'email';
     const currentPassword = String(req.body?.currentPassword || '');
-    const code = String(req.body?.code || '').trim();
+    const code = String(req.body?.code || '')
+      .replace(/[\s-]/g, '')
+      .trim();
 
     const user = await authRepository.findUserById(req.user!.userId);
     if (!user) throw new NotFoundError('Usuário não encontrado.');
@@ -418,6 +478,24 @@ class AuthController {
       if (!user.two_factor_secret || !verifyTotpCode(user.two_factor_secret, code)) {
         throw new ValidationError('Informe o código válido de 6 dígitos do aplicativo autenticador.');
       }
+    }
+
+    if (enabled && method === 'email') {
+      const alreadyEmail2FA = Boolean(user.two_factor_enabled && user.two_factor_method === 'email');
+      if (!alreadyEmail2FA) {
+        const expiresDate = parseSqlUtcDate(user.login_otp_expires_at);
+        const notExpired = Boolean(expiresDate && expiresDate.getTime() > Date.now());
+        if (!code || !user.login_otp_hash || !notExpired || user.login_otp_hash !== hashOneTimeToken(code)) {
+          throw new ValidationError(
+            'Antes de ativar o 2FA por e-mail, clique em "Enviar Código de Teste" e informe o código de 6 dígitos recebido na sua caixa de entrada.'
+          );
+        }
+        await authRepository.updateLoginOtp(user.id, null);
+      }
+    }
+
+    if (!enabled) {
+      await authRepository.updateLoginOtp(user.id, null).catch(() => {});
     }
 
     await authRepository.setTwoFactorEnabled(user.id, enabled, method);

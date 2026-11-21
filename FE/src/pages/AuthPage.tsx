@@ -57,10 +57,12 @@ export function AuthPage() {
         if (res?.requires2FA && res.twoFactorToken) {
           setTwoFactorToken(res.twoFactorToken);
           setTwoFactorMethod(res.twoFactorMethod || 'email');
+          setTwoFactorCode('');
+          if (res.notice) setNotice(res.notice);
           setMode('2fa');
         }
       } else if (mode === '2fa') {
-        await verify2FALogin(twoFactorToken, twoFactorCode);
+        await verify2FALogin(twoFactorToken, twoFactorCode.replace(/[\s-]/g, '').trim());
       } else if (mode === 'forgot') {
         const res = await apiFetch<{ message: string }>('/api/auth/forgot-password', {
           method: 'POST',

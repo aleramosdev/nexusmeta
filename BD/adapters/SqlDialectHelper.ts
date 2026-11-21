@@ -7,6 +7,27 @@ export function toSqlUtcDate(input?: Date | string | number | null): string {
   return safe.toISOString().slice(0, 19).replace('T', ' ');
 }
 
+/** Interpreta datas vindas de MySQL/SQLite como UTC quando não trazem indicador explícito de fuso */
+export function parseSqlUtcDate(input?: Date | string | number | null): Date | null {
+  if (input === null || input === undefined || input === '') return null;
+  if (input instanceof Date) {
+    return Number.isNaN(input.getTime()) ? null : input;
+  }
+  if (typeof input === 'number') {
+    const d = new Date(input);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  const raw = String(input).trim();
+  if (!raw) return null;
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(raw)
+    ? `${raw.replace(' ', 'T')}Z`
+    : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(raw)
+    ? `${raw}Z`
+    : raw;
+  const parsed = new Date(normalized);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
 export function addMinutesUtcSql(minutes: number, from?: Date): string {
   const base = from ? from.getTime() : Date.now();
   return toSqlUtcDate(new Date(base + minutes * 60_000));

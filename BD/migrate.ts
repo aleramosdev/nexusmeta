@@ -274,6 +274,29 @@ async function seedSuperAdmin(): Promise<void> {
     await exec(`UPDATE users SET password_hash = ? WHERE id = ?`, [passwordHash, existingAdmin[0].id]);
   }
 
+  if (existingAdmin.length > 0 && process.env.FORCE_RESET_ADMIN_2FA === 'true') {
+    await exec(
+      `UPDATE users
+       SET two_factor_enabled = 0, two_factor_method = 'email', login_otp_hash = NULL, login_otp_expires_at = NULL
+       WHERE id = ?`,
+      [existingAdmin[0].id]
+    );
+    console.log('[DATABASE] [SECURITY] 2FA do SUPER_ADMIN desativado via FORCE_RESET_ADMIN_2FA=true.');
+  }
+
+  const resetTarget = String(process.env.FORCE_RESET_2FA_USER || '')
+    .trim()
+    .toLowerCase();
+  if (resetTarget) {
+    await exec(
+      `UPDATE users
+       SET two_factor_enabled = 0, two_factor_method = 'email', login_otp_hash = NULL, login_otp_expires_at = NULL
+       WHERE LOWER(username) = ? OR LOWER(email) = ?`,
+      [resetTarget, resetTarget]
+    );
+    console.log(`[DATABASE] [SECURITY] 2FA desativado via FORCE_RESET_2FA_USER para "${resetTarget}".`);
+  }
+
   console.log(
     `[DATABASE] Usuario Geral (SUPER_ADMIN) pronto: ${env.adminInitialUsername}`
   );
