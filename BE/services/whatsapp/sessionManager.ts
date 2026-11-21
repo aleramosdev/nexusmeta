@@ -44,7 +44,11 @@ import { sendQueue } from './sendQueue.js';
 import { automationExtrasService } from './automationExtrasService.js';
 import { levelingService } from './levelingService.js';
 import { inboxRepository } from '../../repositories/inboxRepository.js';
+import { botSafetyGuardService } from './botSafetyGuardService.js';
 import { emojiGoldService } from './emojiGoldService.js';
+import { entryCaptchaService } from './entryCaptchaService.js';
+import { interactiveMenuService } from './interactiveMenuService.js';
+import { trustScoreService } from './trustScoreService.js';
 import { x9Service } from './x9Service.js';
 
 export interface InstanceRuntime {
@@ -2204,7 +2208,8 @@ class WhatsAppSessionManager {
     if (!groupJid ||!groupJid.endsWith('@g.us') ||!Array.isArray(participants)) return;
 
     const group = await getGroupRecord(rt.tenantId, groupJid);
-    if (!group ||!group.config.botEnabled) return;
+    if (!group || !group.config.botEnabled) return;
+    if (await botSafetyGuardService.isGloballyPaused(rt.tenantId)) return;
     const partKey = participants
       .map((p: any) => (typeof p === 'string' ? p : p?.id || p?.jid || p?.lid || ''))
       .join(',');
@@ -2429,6 +2434,20 @@ class WhatsAppSessionManager {
           }
         }
 
+        if (group.config.entryCaptcha?.enabled) {
+          await entryCaptchaService
+            .issueChallenge({
+              tenantId: rt.tenantId,
+              instanceId: rt.id,
+              sock: rt.sock,
+              group,
+              globalAdminGroupJid,
+              memberJid: participantJid,
+              memberName: memberDisplayName,
+            })
+            .catch(() => {});
+        }
+
         if (group.config.presentationEnabled) {
           const mins = Math.max(5, group.config.presentationMinutes || 120);
           await groupsRepository.upsertPendingPresentationMember({
@@ -2625,6 +2644,39 @@ class WhatsAppSessionManager {
                 .filter(Boolean);
               const isExemptOwner = Boolean(senderDigits && ownerPool.includes(senderDigits));
 
+              // Comando de emergencia via PV do Dono (!panico / !botgeral off|on)
+              if (isExemptOwner && /^[!/\.#]?(panico|botgeral|desativargeral|retomargeral|desativarpanico|killswitch)\b/i.test(dmText.trim())) {
+                const dmClean = dmText.trim().replace(/^[!/\.#]+/, '').toLowerCase();
+                const dmParts = dmClean.split(/\s+/);
+                const dmHead = dmParts[0] || '';
+                const dmArg = dmParts[1] || '';
+                const turnOffPanic =
+                  dmHead === 'retomargeral' ||
+                  dmHead === 'desativarpanico' ||
+                  (dmHead === 'botgeral' && ['on', 'ligar', 'ativar', 'retomar'].includes(dmArg)) ||
+                  (dmHead === 'panico' && ['off', 'desativar', 'cancelar'].includes(dmArg));
+
+                await botSafetyGuardService.setGlobalKillSwitch({
+                  tenantId: rt.tenantId,
+                  active: !turnOffPanic,
+                  actorName: dmSenderName,
+                  reason: turnOffPanic ? 'Retomado pelo Dono via PV' : dmParts.slice(1).join(' ') || 'Pânico acionado pelo Dono via PV',
+                  channel: 'whatsapp',
+                });
+                await sendQueue
+                  .sendHumanizedText(
+                    rt.id,
+                    rt.sock,
+                    remoteJid,
+                    turnOffPanic
+                      ? '✅ *KILL SWITCH GLOBAL DESATIVADO!* O bot voltou a operar em todos os grupos.'
+                      : '🚨 *KILL SWITCH GLOBAL ATIVADO!* Bot silenciado em TODOS os grupos. Envie `!botgeral on` para religar.',
+                    { quoted: msg, simulateTyping: false }
+                  )
+                  .catch(() => {});
+                continue;
+              }
+
               if (antiPvMode !== 'off' && !isExemptOwner) {
                 if (antiPvMode === 'warn_and_block') {
                   await sendQueue
@@ -2723,14 +2775,29 @@ class WhatsAppSessionManager {
         const normalizedMsg = unwrappedContent && unwrappedContent !== msg.message ? { ...msg, message: unwrappedContent } : msg;
 
         const group = await getGroupRecord(rt.tenantId, remoteJid);
-        if (!group || !group.config.botEnabled) {
+        if (!group) {
+          if (mentionedJids.length > 0) {
+            console.log(`[WhatsAppSessionManager] Menção ignorada em ${remoteJid}: grupo não sincronizado`);
+          }
+          continue;
+        }
+
+        const globallyPaused = await botSafetyGuardService.isGloballyPaused(rt.tenantId);
+        const trimmedForEmergency = (text || '').trim();
+        const isEmergencyControlCmd =
+          /^[!/\.#](bot|pausarbot|desativarbot|ativarbot|religarbot|panico|botgeral|desativargeral|retomargeral|desativarpanico|killswitch)\b/i.test(
+            trimmedForEmergency
+          );
+
+        if ((globallyPaused || !group.config.botEnabled) && !isEmergencyControlCmd) {
           if (mentionedJids.length > 0) {
             console.log(
-              `[WhatsAppSessionManager] Menção ignorada em ${remoteJid}: ${!group ? 'grupo não sincronizado' : 'botEnabled=false'}`
+              `[WhatsAppSessionManager] Menção ignorada em ${remoteJid}: ${globallyPaused ? 'global_kill_switch' : 'botEnabled=false'}`
             );
           }
           continue;
         }
+
         const msgActorKey = `msg:${remoteJid}:${msg.key?.id || Date.now()}`;
         if (!this.isResponsibleForGroup(rt, group.assignedInstanceId, msgActorKey, remoteJid, 'message_action')) {
           const circCfg = this.getCirculationConfig(rt.tenantId);
@@ -2758,8 +2825,46 @@ class WhatsAppSessionManager {
 
         const tenantData = await tenantService.getById(rt.tenantId);
         const globalAdminGroupJid = tenantData?.tenant.globalSettings.globalAdminGroupJid || null;
-
         const isAdmin = await isSenderGroupAdmin(rt.tenantId, rt.sock, remoteJid, senderJid);
+        const isOwner = botSafetyGuardService.isSenderOwner({
+          senderJid,
+          ownerJids: tenantData?.tenant.globalSettings.ownerJids,
+          alertWhatsappPhone: tenantData?.tenant.alertWhatsappPhone,
+          sockUserId: rt.sock?.user?.id,
+        });
+
+        // Quando pausado (local ou global), somente comandos de controle (!bot on / !botgeral on) podem passar
+        if (globallyPaused || !group.config.botEnabled) {
+          await commandRouter.tryHandle({
+            tenantId: rt.tenantId,
+            instanceId: rt.id,
+            sock: rt.sock,
+            group,
+            globalAdminGroupJid,
+            msg: normalizedMsg,
+            senderJid,
+            senderName,
+            text,
+            isAdmin,
+            isOwner,
+            resolveSocket: (jid, prefId) => this.resolveSocketForGroup(rt.tenantId, jid, prefId),
+          });
+          continue;
+        }
+
+        // 0a. Verificação de Captcha Anti-Bot na Entrada (0 tokens)
+        const captchaRes = await entryCaptchaService
+          .tryVerifyIncoming({
+            tenantId: rt.tenantId,
+            instanceId: rt.id,
+            sock: rt.sock,
+            group,
+            senderJid,
+            msg: normalizedMsg,
+            text,
+          })
+          .catch(() => ({ handled: false, passed: false }));
+        if (captchaRes.handled) continue;
 
         // 0. Ranking de Engajamento & Atividade no Grupo
         groupsRepository
@@ -2784,7 +2889,61 @@ class WhatsAppSessionManager {
           text,
           isAdmin,
         });
-        if (modResult.blocked) continue;
+        if (modResult.blocked) {
+          await trustScoreService.penalizeMember(rt.tenantId, remoteJid, senderJid, 15).catch(() => {});
+          continue;
+        }
+
+        // 1a. Anti-Scam Comportamental & Trust Score (0 tokens)
+        const scamRes = await trustScoreService
+          .analyzeMessageForScam({
+            tenantId: rt.tenantId,
+            groupJid: remoteJid,
+            memberJid: senderJid,
+            text,
+            config: group.config,
+            isAdmin: isAdmin || isOwner,
+          })
+          .catch(() => ({ flagged: false, trustScore: 60 } as any));
+
+        if (scamRes.flagged) {
+          const pen = group.config.antiScam?.penalty || 'delete_warn';
+          if (['delete', 'delete_warn', 'strike', 'mute', 'kick'].includes(pen)) {
+            await moderationEngine.deleteMessageSafely(rt.sock, remoteJid, normalizedMsg).catch(() => {});
+          }
+          if (pen === 'kick' && group.botIsAdmin) {
+            await moderationEngine.kickMemberSafely(rt.sock, remoteJid, senderJid).catch(() => {});
+          }
+          if (pen !== 'delete') {
+            await sendQueue
+              .sendHumanizedText(
+                rt.id,
+                rt.sock,
+                remoteJid,
+                `🛡️ *Proteção Anti-Scam:* Mensagem de ${formatMentionTag(senderJid)} bloqueada (${scamRes.reason}).`,
+                { mentions: [senderJid], simulateTyping: false }
+              )
+              .catch(() => {});
+          }
+          await logService
+            .record({
+              tenantId: rt.tenantId,
+              instanceId: rt.id,
+              category: 'security',
+              severity: 'warn',
+              groupJid: remoteJid,
+              groupName: group.name,
+              actorJid: senderJid,
+              actorName: senderName,
+              title: `Anti-Scam bloqueou mensagem: ${scamRes.reason}`,
+              actionTaken: `anti_scam_${pen}`,
+              details: { trustScore: scamRes.trustScore },
+            })
+            .catch(() => {});
+          continue;
+        } else {
+          void trustScoreService.recordCleanInteraction(rt.tenantId, remoteJid, senderJid).catch(() => {});
+        }
 
         // X9: Cache de mensagem e detecção de edição/exclusão
         const rawMsgId = normalizedMsg.key?.id || '';
@@ -2936,6 +3095,25 @@ class WhatsAppSessionManager {
           .catch(() => false);
         if (hitEmojiGold) continue;
 
+        // 1c. Interceptacao do Mini-App Interativo (!menu — resposta numerica 0..9 / voltar / sair)
+        const handledMiniAppReply = await interactiveMenuService
+          .tryHandleReply(
+            {
+              tenantId: rt.tenantId,
+              instanceId: rt.id,
+              sock: rt.sock,
+              group,
+              msg: normalizedMsg,
+              senderJid,
+              senderName,
+              isAdmin,
+              isOwner,
+            },
+            text
+          )
+          .catch(() => false);
+        if (handledMiniAppReply) continue;
+
         // 2. Comandos (!fechar,!abrir,!ban, etc.)
         const handledCmd = await commandRouter.tryHandle({
           tenantId: rt.tenantId,
@@ -2948,6 +3126,7 @@ class WhatsAppSessionManager {
           senderName,
           text,
           isAdmin,
+          isOwner,
           resolveSocket: (jid, prefId) => this.resolveSocketForGroup(rt.tenantId, jid, prefId),
         });
         if (handledCmd) continue;
@@ -3208,6 +3387,49 @@ class WhatsAppSessionManager {
           `[WhatsAppSessionManager] Acionando IA "${tenantData?.tenant.aiName || 'Gege'}" em "${group.name}" (${remoteJid}) | mention=${isMentioned} reply=${isReplyingBot} mode=${group.config.aiTriggerMode}`
         );
 
+        // Proteção Anti-Surto / Anti-Loop antes de disparar resposta automática da IA
+        const loopCheck = botSafetyGuardService.recordBotReplyAndCheckLoop(
+          rt.tenantId,
+          remoteJid,
+          group.config.aiBehavior?.antiLoopMaxReplies15s || 6
+        );
+        if (loopCheck.tripped) {
+          group.config.botEnabled = false;
+          await groupsRepository.updateGroupConfigByJid(rt.tenantId, remoteJid, JSON.stringify(group.config)).catch(() => {});
+          await notifyCommunityStaff({
+            tenantId: rt.tenantId,
+            instanceId: rt.id,
+            sock: rt.sock,
+            group,
+            globalAdminGroupJid,
+            text: `🚨 *FREIO ANTI-SURTO ACIONADO*\nO bot disparou *${loopCheck.count}* respostas automáticas em menos de 15s no grupo *${group.name}* e foi *pausado automaticamente* neste grupo para segurança.\nUse \`!bot on\` quando desejar religar.`,
+          }).catch(() => {});
+          await logService
+            .record({
+              tenantId: rt.tenantId,
+              instanceId: rt.id,
+              category: 'security',
+              severity: 'error',
+              groupJid: remoteJid,
+              groupName: group.name,
+              title: `Auto-pausa anti-surto acionada (${loopCheck.count} respostas em 15s)`,
+              actionTaken: 'bot_auto_paused_loop',
+            })
+            .catch(() => {});
+          continue;
+        }
+
+        const speakerRole: 'OWNER' | 'ADMIN' | 'MEMBER' | 'NEWCOMER' = isOwner
+          ? 'OWNER'
+          : isAdmin
+            ? 'ADMIN'
+            : isPending
+              ? 'NEWCOMER'
+              : 'MEMBER';
+        const memberTrustScore = await trustScoreService
+          .getTrustScore(rt.tenantId, remoteJid, senderJid)
+          .catch(() => 60);
+
         const aiResult = await fridayEngine.processConversation({
           tenantId: rt.tenantId,
           instanceId: rt.id,
@@ -3217,6 +3439,8 @@ class WhatsAppSessionManager {
           senderName,
           messageText: text,
           isPendingPresentation: isPending,
+          senderRole: speakerRole,
+          memberTrustScore,
         });
 
         if (aiResult.approvedPresentation && isPending && presRow) {

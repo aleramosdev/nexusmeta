@@ -58,6 +58,11 @@ router.post(
   validateRequest({ body: generateCustomStickerBodyDto }),
   asyncHandler(aiController.generateCustomSticker.bind(aiController))
 );
+router.get(
+  '/sticker-models',
+  validateRequest({ query: emptyQueryDto }),
+  aiController.listStickerModels.bind(aiController)
+);
 
 router.post(
   '/playground',

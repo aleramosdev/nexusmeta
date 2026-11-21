@@ -5,20 +5,32 @@ import { ForbiddenError, NotFoundError, ValidationError } from '../middlewares/h
 import { toGroupRentalHistoryDto, toPanelInboxMessageDto } from '../dto/index.js';
 import { deepMergePlain, groupsRepository } from '../repositories/groupsRepository.js';
 import { inboxRepository } from '../repositories/inboxRepository.js';
+import { tenantRepository } from '../repositories/tenantRepository.js';
+import {
+  type AiImageEngine,
+  type AiVisualStyle,
+  generateGroupCoverImage,
+} from '../services/ai/aiAvatarService.js';
 import { fridayEngine } from '../services/ai/fridayEngine.js';
 import { buildCsvDocument } from '../services/audit/csvHelper.js';
 import { logService } from '../services/audit/logService.js';
 import { paymentService } from '../services/billing/paymentService.js';
 import { tenantService } from '../services/tenantService.js';
-import { type BulkRevokeTarget, mergeGroupConfig, revokeInviteLinksBatch } from '../services/whatsapp/groupHelper.js';
+import { botSafetyGuardService } from '../services/whatsapp/botSafetyGuardService.js';
 import {
+  adaptDescriptionForTargetGroup,
   applyGroupConfigPatch,
+  computeGroupCopyDiffPreview,
   normalizeCopySections,
   pickGroupConfigSections,
 } from '../services/whatsapp/configCopyHelper.js';
+import { detectGroupCategory, isValidGroupCategory } from '../services/whatsapp/groupClassificationService.js';
+import { type BulkRevokeTarget, mergeGroupConfig, revokeInviteLinksBatch } from '../services/whatsapp/groupHelper.js';
 import { groupScheduler } from '../services/whatsapp/groupScheduler.js';
+import { reportsService } from '../services/whatsapp/reportsService.js';
 import { sendQueue } from '../services/whatsapp/sendQueue.js';
 import { sessionManager } from '../services/whatsapp/sessionManager.js';
+import type { GroupCategory, SavedGroupPreset } from '../types/index.js';
 
 class GroupsController {
   public async listCommunities(req: Request, res: Response): Promise<void> {
@@ -253,6 +265,35 @@ class GroupsController {
       try {
         participatingInstances = JSON.parse(r.participating_instances_json || '[]');
       } catch {}
+      const mergedCfg = mergeGroupConfig(cfg);
+      let customTags: string[] = [];
+      try {
+        const parsedTags = JSON.parse(r.custom_tags_json || '[]');
+        if (Array.isArray(parsedTags)) customTags = parsedTags.map(String).filter(Boolean);
+      } catch {}
+      if (customTags.length === 0 && Array.isArray(mergedCfg.customTags)) {
+        customTags = mergedCfg.customTags;
+      }
+      const existingCategory = isValidGroupCategory(r.group_category)
+        ? r.group_category
+        : isValidGroupCategory(mergedCfg.groupCategory)
+        ? mergedCfg.groupCategory
+        : null;
+      const isStaffGroup = Boolean(r.community_admin_group_jid && r.community_admin_group_jid === r.group_jid);
+      const effectiveCategory = detectGroupCategory({
+        name: r.name,
+        description: r.description,
+        botIsAdmin: Boolean(r.bot_is_admin),
+        botRole: r.bot_role,
+        isCommunity: Boolean(r.is_community),
+        isCommunityAnnounce: Boolean(r.is_community_announce),
+        isStaffGroup,
+        groupRentalEnabled: Boolean(mergedCfg.groupRental?.enabled),
+        existingCategory,
+        manualOverride: Boolean(mergedCfg.groupCategoryManual || (r.group_category && r.group_category !== 'admin_managed')),
+      });
+      mergedCfg.groupCategory = effectiveCategory;
+      mergedCfg.customTags = customTags;
       return {
         id: r.id,
         tenantId: r.tenant_id,
@@ -262,6 +303,8 @@ class GroupsController {
         waParentJid: r.wa_parent_jid || null,
         isCommunity: Boolean(r.is_community),
         isCommunityAnnounce: Boolean(r.is_community_announce),
+        groupCategory: effectiveCategory,
+        customTags,
         adminGroupJidOverride: r.admin_group_jid_override || null,
         effectiveAdminGroupJid: r.admin_group_jid_override || r.community_admin_group_jid || null,
         name: r.name,
@@ -279,10 +322,10 @@ class GroupsController {
         inviteUrl: r.invite_url || null,
         inviteRotatedAt: r.invite_rotated_at ? new Date(r.invite_rotated_at).toISOString() : null,
         inviteNextRotateAt: r.invite_next_rotate_at ? new Date(r.invite_next_rotate_at).toISOString() : null,
-        inviteAutoRotateHours: Number(r.invite_auto_rotate_hours ?? mergeGroupConfig(cfg).inviteAutoRotateHours ?? 0),
-        inviteAutoRevokeLeak: Boolean(r.invite_auto_revoke_leak ?? mergeGroupConfig(cfg).inviteAutoRevokeOnLeak),
+        inviteAutoRotateHours: Number(r.invite_auto_rotate_hours ?? mergedCfg.inviteAutoRotateHours ?? 0),
+        inviteAutoRevokeLeak: Boolean(r.invite_auto_revoke_leak ?? mergedCfg.inviteAutoRevokeOnLeak),
         inviteLastReason: r.invite_last_reason || null,
-        config: mergeGroupConfig(cfg),
+        config: mergedCfg,
         updatedAt: r.updated_at,
       };
     });
@@ -723,6 +766,25 @@ class GroupsController {
           target.id,
           sourceGroup.admin_group_jid_override || null
         );
+      }
+
+      if (sections.includes('description_rules') && sourceGroup.description) {
+        const adaptedDesc = adaptDescriptionForTargetGroup({
+          sourceDescription: String(sourceGroup.description || ''),
+          sourceGroupName: String(sourceGroup.name || ''),
+          targetGroupName: String(target.name || ''),
+        });
+        if (adaptedDesc) {
+          await groupsRepository.updateGroupDescription(target.id, adaptedDesc);
+          const conn = sessionManager.resolveSocketForGroup(
+            tenantId,
+            target.group_jid,
+            target.assigned_instance_id || null
+          );
+          if (conn && target.bot_is_admin) {
+            await conn.sock.groupUpdateDescription?.(target.group_jid, adaptedDesc).catch(() => {});
+          }
+        }
       }
 
       if (syncInviteSchedule) {
@@ -1201,6 +1263,417 @@ class GroupsController {
       mode: 'manual',
       ...result,
     });
+  }
+
+  public async getEmergencyStatus(req: Request, res: Response): Promise<void> {
+    const state = await botSafetyGuardService.getKillSwitchState(req.effectiveTenantId!, true);
+    res.json({ success: true, emergencyKillSwitch: state });
+  }
+
+  public async setEmergencyKillSwitch(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const active = Boolean(req.body?.active);
+    const reason = req.body?.reason ? String(req.body.reason).trim() : undefined;
+    const state = await botSafetyGuardService.setGlobalKillSwitch({
+      tenantId,
+      active,
+      actorName: req.user!.username || 'Administrador',
+      reason: reason || (active ? 'Bot pausado globalmente pelo botão de emergência do painel' : undefined),
+      channel: 'panel',
+    });
+    res.json({ success: true, emergencyKillSwitch: state });
+  }
+
+  public async toggleGroupBot(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const row = await groupsRepository.findGroupById(tenantId, String(req.params.id));
+    if (!row) throw new NotFoundError('Grupo não encontrado.');
+
+    let currentCfg: any = {};
+    try {
+      currentCfg = JSON.parse(row.config_json || '{}');
+    } catch {}
+    const botEnabled = Boolean(req.body?.botEnabled);
+    const nextCfg = mergeGroupConfig({ ...currentCfg, botEnabled });
+    await groupsRepository.updateGroupConfigJson(tenantId, row.id, JSON.stringify(nextCfg));
+
+    await logService.record({
+      tenantId,
+      category: 'security',
+      severity: botEnabled ? 'action' : 'warn',
+      groupJid: row.group_jid,
+      groupName: row.name,
+      actorName: req.user!.username,
+      title: botEnabled
+        ? `Bot REATIVADO no grupo "${row.name}" pelo painel`
+        : `Bot PAUSADO no grupo "${row.name}" pelo painel`,
+      actionTaken: botEnabled ? 'panel_group_bot_enabled' : 'panel_group_bot_disabled',
+    });
+
+    res.json({ success: true, groupId: row.id, botEnabled });
+  }
+
+  public async updateGroupClassification(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const row = await groupsRepository.findGroupById(tenantId, String(req.params.id));
+    if (!row) throw new NotFoundError('Grupo não encontrado.');
+
+    const groupCategory = String(req.body?.groupCategory || 'admin_managed') as GroupCategory;
+    const customTags = Array.isArray(req.body?.customTags)
+      ? Array.from(new Set(req.body.customTags.map((t: any) => String(t || '').trim()).filter(Boolean))).slice(0, 12)
+      : [];
+
+    let currentCfg: any = {};
+    try {
+      currentCfg = JSON.parse(row.config_json || '{}');
+    } catch {}
+    const nextCfg = mergeGroupConfig({
+      ...currentCfg,
+      groupCategory,
+      groupCategoryManual: true,
+      customTags,
+    });
+
+    await groupsRepository.updateGroupClassification({
+      tenantId,
+      groupId: row.id,
+      groupCategory,
+      customTagsJson: JSON.stringify(customTags),
+      configJson: JSON.stringify(nextCfg),
+    });
+
+    await logService.record({
+      tenantId,
+      category: 'system',
+      severity: 'info',
+      groupJid: row.group_jid,
+      groupName: row.name,
+      actorName: req.user!.username,
+      title: `Categoria de "${row.name}" definida como "${groupCategory}"`,
+      actionTaken: 'group_classification_updated',
+      details: { groupCategory, customTags },
+    });
+
+    res.json({ success: true, groupId: row.id, groupCategory, customTags });
+  }
+
+  public async executeBulkGroupAction(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const groupIds: string[] = Array.from(
+      new Set<string>(
+        (Array.isArray(req.body?.groupIds) ? req.body.groupIds : []).map((x: any) => String(x || '').trim()).filter(Boolean)
+      )
+    );
+    const action = String(req.body?.action || '');
+    const targets = await groupsRepository.findGroupsByIds(tenantId, groupIds);
+    if (targets.length === 0) throw new NotFoundError('Nenhum grupo selecionado encontrado.');
+
+    let presetPatch: any = null;
+    if (action === 'apply_preset') {
+      const presetId = String(req.body?.presetId || '').trim();
+      const rawGs = await tenantRepository.getGlobalSettingsJson(tenantId).catch(() => '{}');
+      let gs: any = {};
+      try {
+        gs = rawGs ? JSON.parse(rawGs) : {};
+      } catch {}
+      const presets: SavedGroupPreset[] = Array.isArray(gs.savedGroupPresets) ? gs.savedGroupPresets : [];
+      const found = presets.find((p) => p.id === presetId);
+      if (!found) throw new NotFoundError('Preset salvo não encontrado.');
+      presetPatch = found.configPatch;
+    }
+
+    const updatedIds: string[] = [];
+    for (const target of targets) {
+      let currentCfg: any = {};
+      try {
+        currentCfg = JSON.parse(target.config_json || '{}');
+      } catch {}
+
+      if (action === 'enable_bot' || action === 'disable_bot') {
+        const nextCfg = mergeGroupConfig({ ...currentCfg, botEnabled: action === 'enable_bot' });
+        await groupsRepository.updateGroupConfigJson(tenantId, target.id, JSON.stringify(nextCfg));
+      } else if (action === 'set_category') {
+        const cat = (req.body?.groupCategory || 'admin_managed') as GroupCategory;
+        const nextCfg = mergeGroupConfig({ ...currentCfg, groupCategory: cat, groupCategoryManual: true });
+        await groupsRepository.updateGroupClassification({
+          tenantId,
+          groupId: target.id,
+          groupCategory: cat,
+          customTagsJson: target.custom_tags_json || '[]',
+          configJson: JSON.stringify(nextCfg),
+        });
+      } else if (action === 'apply_preset' && presetPatch) {
+        const nextCfg = applyGroupConfigPatch(currentCfg, presetPatch);
+        await groupsRepository.updateGroupConfigJson(tenantId, target.id, JSON.stringify(nextCfg));
+      }
+      updatedIds.push(target.id);
+    }
+
+    await logService.record({
+      tenantId,
+      category: 'system',
+      severity: 'action',
+      actorName: req.user!.username,
+      title: `Ação em massa (${action}) aplicada em ${updatedIds.length} grupo(s)`,
+      actionTaken: `bulk_group_${action}`,
+      details: { action, updatedIds, groupCategory: req.body?.groupCategory, presetId: req.body?.presetId },
+    });
+
+    res.json({ success: true, action, updatedCount: updatedIds.length, updatedIds });
+  }
+
+  public async previewCopyGroupConfig(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const sourceGroupId = String(req.body?.sourceGroupId || '').trim();
+    const targetGroupIds: string[] = Array.from(
+      new Set<string>(
+        (Array.isArray(req.body?.targetGroupIds) ? req.body.targetGroupIds : [])
+          .map((x: any) => String(x || '').trim())
+          .filter(Boolean)
+      )
+    ).filter((id) => id !== sourceGroupId);
+
+    if (!sourceGroupId || targetGroupIds.length === 0) {
+      throw new ValidationError('Selecione o grupo de origem e pelo menos um grupo de destino.');
+    }
+
+    const sourceGroup = await groupsRepository.findGroupById(tenantId, sourceGroupId);
+    if (!sourceGroup) throw new NotFoundError('Grupo de origem não encontrado.');
+
+    const targets = await groupsRepository.findGroupsByIds(tenantId, targetGroupIds);
+    const sections = normalizeCopySections(req.body?.sections);
+
+    let sourceCfgRaw: any = {};
+    try {
+      sourceCfgRaw = JSON.parse(sourceGroup.config_json || '{}');
+    } catch {}
+
+    const previews = targets.map((t) => {
+      let targetCfgRaw: any = {};
+      try {
+        targetCfgRaw = JSON.parse(t.config_json || '{}');
+      } catch {}
+      const diffs = computeGroupCopyDiffPreview(sourceCfgRaw, targetCfgRaw, sections);
+      if (sections.includes('description_rules') && sourceGroup.description) {
+        const adapted = adaptDescriptionForTargetGroup({
+          sourceDescription: String(sourceGroup.description || ''),
+          sourceGroupName: String(sourceGroup.name || ''),
+          targetGroupName: String(t.name || ''),
+        });
+        if (adapted !== String(t.description || '').trim()) {
+          diffs.push({
+            section: 'description_rules',
+            sectionLabel: 'Descrição & Regras do Grupo',
+            field: 'description',
+            beforePreview: String(t.description || '(vazio)').slice(0, 60),
+            afterPreview: adapted.slice(0, 60),
+          });
+        }
+      }
+      return {
+        targetGroupId: t.id,
+        targetGroupName: t.name,
+        changesCount: diffs.length,
+        diffs,
+      };
+    });
+
+    res.json({
+      success: true,
+      sourceGroupId,
+      sourceGroupName: sourceGroup.name,
+      sections,
+      previews,
+    });
+  }
+
+  public async listGroupPresets(req: Request, res: Response): Promise<void> {
+    const rawGs = await tenantRepository.getGlobalSettingsJson(req.effectiveTenantId!).catch(() => '{}');
+    let gs: any = {};
+    try {
+      gs = rawGs ? JSON.parse(rawGs) : {};
+    } catch {}
+    const presets: SavedGroupPreset[] = Array.isArray(gs.savedGroupPresets) ? gs.savedGroupPresets : [];
+    res.json({ success: true, presets });
+  }
+
+  public async createGroupPreset(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const sourceGroup = await groupsRepository.findGroupById(tenantId, String(req.body?.sourceGroupId || ''));
+    if (!sourceGroup) throw new NotFoundError('Grupo de origem não encontrado para salvar o preset.');
+
+    let sourceCfgRaw: any = {};
+    try {
+      sourceCfgRaw = JSON.parse(sourceGroup.config_json || '{}');
+    } catch {}
+    const sections = normalizeCopySections(req.body?.sections);
+    const configPatch = pickGroupConfigSections(sourceCfgRaw, sections);
+
+    const rawGs = await tenantRepository.getGlobalSettingsJson(tenantId).catch(() => '{}');
+    let gs: any = {};
+    try {
+      gs = rawGs ? JSON.parse(rawGs) : {};
+    } catch {}
+    const existing: SavedGroupPreset[] = Array.isArray(gs.savedGroupPresets) ? gs.savedGroupPresets : [];
+
+    const preset: SavedGroupPreset = {
+      id: uuidv4(),
+      name: String(req.body?.name || 'Preset Personalizado').trim(),
+      description: String(req.body?.description || `Baseado em ${sourceGroup.name}`).trim(),
+      sections,
+      configPatch,
+      createdAt: new Date().toISOString(),
+    };
+
+    gs.savedGroupPresets = [preset, ...existing].slice(0, 30);
+    await tenantRepository.updateGlobalSettingsJson(tenantId, JSON.stringify(gs));
+
+    await logService.record({
+      tenantId,
+      category: 'system',
+      severity: 'info',
+      actorName: req.user!.username,
+      title: `Preset reutilizável "${preset.name}" salvo a partir de "${sourceGroup.name}"`,
+      actionTaken: 'group_preset_created',
+      details: { presetId: preset.id, sections },
+    });
+
+    res.json({ success: true, preset, presets: gs.savedGroupPresets });
+  }
+
+  public async deleteGroupPreset(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const presetId = String(req.params.id);
+    const rawGs = await tenantRepository.getGlobalSettingsJson(tenantId).catch(() => '{}');
+    let gs: any = {};
+    try {
+      gs = rawGs ? JSON.parse(rawGs) : {};
+    } catch {}
+    const existing: SavedGroupPreset[] = Array.isArray(gs.savedGroupPresets) ? gs.savedGroupPresets : [];
+    const next = existing.filter((p) => p.id !== presetId);
+    if (next.length === existing.length) {
+      throw new NotFoundError('Preset não encontrado.');
+    }
+    gs.savedGroupPresets = next;
+    await tenantRepository.updateGlobalSettingsJson(tenantId, JSON.stringify(gs));
+    res.json({ success: true, presets: next });
+  }
+
+  public async generateGroupImage(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const group = await groupsRepository.findGroupById(tenantId, String(req.params.id));
+    if (!group) throw new NotFoundError('Grupo não encontrado.');
+
+    const generated = await generateGroupCoverImage({
+      tenantId,
+      groupName: group.name,
+      groupDescription: group.description || '',
+      customPrompt: req.body?.customPrompt ? String(req.body.customPrompt) : undefined,
+      visualStyle: (req.body?.visualStyle || 'executive_clean') as AiVisualStyle,
+      imageEngine: (req.body?.imageEngine || 'auto_best') as AiImageEngine,
+    });
+
+    let appliedToWhatsApp = false;
+    if (req.body?.applyToWhatsApp) {
+      const conn = sessionManager.resolveSocketForGroup(tenantId, group.group_jid, group.assigned_instance_id || null);
+      if (conn) {
+        const cleanB64 = generated.dataUrl.replace(/^data:image\/[^;]+;base64,/i, '');
+        const imgBuf = await sharp(Buffer.from(cleanB64, 'base64'))
+          .rotate()
+          .resize(640, 640, { fit: 'cover' })
+          .jpeg({ quality: 90 })
+          .toBuffer();
+        await conn.sock.updateProfilePicture(group.group_jid, imgBuf);
+        appliedToWhatsApp = true;
+      }
+    }
+
+    await logService.record({
+      tenantId,
+      category: 'ai_decision',
+      severity: 'action',
+      groupJid: group.group_jid,
+      groupName: group.name,
+      actorName: req.user!.username,
+      title: `Foto/Capa gerada para "${group.name}" (${generated.modelUsed})${appliedToWhatsApp ? ' e aplicada no WhatsApp' : ''}`,
+      actionTaken: 'group_image_generated',
+      details: { modelUsed: generated.modelUsed, styleUsed: generated.styleUsed, appliedToWhatsApp },
+    });
+
+    res.json({
+      success: true,
+      imageDataUrl: generated.dataUrl,
+      source: generated.source,
+      modelUsed: generated.modelUsed,
+      styleUsed: generated.styleUsed,
+      appliedToWhatsApp,
+    });
+  }
+
+  public async generateGroupDescription(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const group = await groupsRepository.findGroupById(tenantId, String(req.params.id));
+    if (!group) throw new NotFoundError('Grupo não encontrado.');
+
+    let cfg: any = {};
+    try {
+      cfg = mergeGroupConfig(JSON.parse(group.config_json || '{}'));
+    } catch {
+      cfg = mergeGroupConfig({});
+    }
+
+    const generated = await fridayEngine.generateGroupDescription({
+      tenantId,
+      groupName: group.name,
+      category: group.group_category || cfg.groupCategory,
+      style: req.body?.style || 'acolhedor',
+      extraContext: req.body?.extraContext || group.description || '',
+      nightSchedule: cfg.nightModeEnabled ? `Fecha ${cfg.nightCloseTime} • Abre ${cfg.nightOpenTime}` : null,
+      presentationMinutes: cfg.presentationEnabled ? Number(cfg.presentationMinutes || 120) : null,
+      allowLinks: cfg.antiLinkMode === 'off',
+      mode: req.body?.mode === 'local' ? 'local' : 'ai',
+    });
+
+    let appliedToWhatsApp = false;
+    if (req.body?.applyToWhatsApp) {
+      const conn = sessionManager.resolveSocketForGroup(tenantId, group.group_jid, group.assigned_instance_id || null);
+      if (conn) {
+        await conn.sock.groupUpdateDescription(group.group_jid, generated.description);
+        await groupsRepository.updateGroupDescription(group.id, generated.description);
+        appliedToWhatsApp = true;
+      }
+    }
+
+    res.json({
+      success: true,
+      description: generated.description,
+      source: generated.source,
+      appliedToWhatsApp,
+    });
+  }
+
+  public async listGroupReports(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const reports = await reportsService.listReports({
+      tenantId,
+      groupJid: req.query.groupJid ? String(req.query.groupJid) : undefined,
+      status: (req.query.status as any) || 'ALL',
+      limit: Number(req.query.limit || 80),
+    });
+    res.json({ success: true, reports });
+  }
+
+  public async resolveGroupReport(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const updated = await reportsService.resolveReport({
+      tenantId,
+      codeOrId: String(req.params.id),
+      status: req.body?.status === 'DISMISSED' ? 'DISMISSED' : 'RESOLVED',
+      resolvedBy: req.user!.username || 'Admin',
+      resolutionNote: req.body?.resolutionNote || null,
+    });
+    if (!updated) throw new NotFoundError('Denúncia/ticket não encontrada.');
+    res.json({ success: true, report: updated });
   }
 }
 

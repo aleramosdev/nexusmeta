@@ -888,6 +888,148 @@ export function GroupAdvancedModal({
                   </div>
                 </div>
 
+                {/* Controles Super-Upgrade v2: Mini-App, Captcha, Anti-Scam, Figurinhas & Resumo */}
+                <div className="p-4 rounded-xl bg-[var(--accent)]/6 border border-[var(--accent)]/30 space-y-3">
+                  <div className="text-xs font-bold text-[var(--foreground)]">
+                    Mini-App Interativo (!menu), Captcha Anti-Bot, Anti-Scam &amp; Figurinhas
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    <AnimatedSwitch
+                      checked={draftConfig.miniApp?.enabled !== false}
+                      onCheckedChange={(v) =>
+                        setDraftConfig({
+                          ...draftConfig,
+                          miniApp: {
+                            enabled: v,
+                            allowAdminWebLink: draftConfig.miniApp?.allowAdminWebLink !== false,
+                            allowMemberWebLink: Boolean(draftConfig.miniApp?.allowMemberWebLink),
+                            sessionTimeoutSeconds: draftConfig.miniApp?.sessionTimeoutSeconds || 180,
+                          },
+                        })
+                      }
+                      label="Mini-App Interativo (!menu)"
+                    />
+                    <AnimatedSwitch
+                      checked={draftConfig.miniApp?.allowAdminWebLink !== false}
+                      onCheckedChange={(v) =>
+                        setDraftConfig({
+                          ...draftConfig,
+                          miniApp: {
+                            enabled: draftConfig.miniApp?.enabled !== false,
+                            allowAdminWebLink: v,
+                            allowMemberWebLink: Boolean(draftConfig.miniApp?.allowMemberWebLink),
+                            sessionTimeoutSeconds: draftConfig.miniApp?.sessionTimeoutSeconds || 180,
+                          },
+                        })
+                      }
+                      label="Link Web Mini-App p/ Admins"
+                    />
+                    <AnimatedSwitch
+                      checked={Boolean(draftConfig.miniApp?.allowMemberWebLink)}
+                      onCheckedChange={(v) =>
+                        setDraftConfig({
+                          ...draftConfig,
+                          miniApp: {
+                            enabled: draftConfig.miniApp?.enabled !== false,
+                            allowAdminWebLink: draftConfig.miniApp?.allowAdminWebLink !== false,
+                            allowMemberWebLink: v,
+                            sessionTimeoutSeconds: draftConfig.miniApp?.sessionTimeoutSeconds || 180,
+                          },
+                        })
+                      }
+                      label="Link Web Mini-App p/ Membros"
+                    />
+                    <AnimatedSwitch
+                      checked={Boolean(draftConfig.entryCaptcha?.enabled)}
+                      onCheckedChange={(v) =>
+                        setDraftConfig({
+                          ...draftConfig,
+                          entryCaptcha: {
+                            enabled: v,
+                            mode: draftConfig.entryCaptcha?.mode || 'math',
+                            timeoutMinutes: draftConfig.entryCaptcha?.timeoutMinutes || 5,
+                            kickOnFail: draftConfig.entryCaptcha?.kickOnFail !== false,
+                          },
+                        })
+                      }
+                      label="Captcha Anti-Bot na Entrada"
+                    />
+                    <AnimatedSwitch
+                      checked={draftConfig.antiScam?.enabled !== false}
+                      onCheckedChange={(v) =>
+                        setDraftConfig({
+                          ...draftConfig,
+                          antiScam: {
+                            enabled: v,
+                            blockShorteners: draftConfig.antiScam?.blockShorteners !== false,
+                            minTrustScoreForLinks: draftConfig.antiScam?.minTrustScoreForLinks ?? 55,
+                          },
+                        })
+                      }
+                      label="Anti-Scam & Trust Score (0 Tokens)"
+                    />
+                    <AnimatedSwitch
+                      checked={Boolean(draftConfig.allowAiStickerCommandsForMembers)}
+                      onCheckedChange={(v) =>
+                        setDraftConfig({ ...draftConfig, allowAiStickerCommandsForMembers: v })
+                      }
+                      label="Liberar !s IA / !figia p/ Membros"
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                    <div>
+                      <label className="block text-[var(--muted)] mb-1">Modelo Padrão de Figurinha (!s)</label>
+                      <select
+                        value={draftConfig.stickerStyleDefault || 'die_cut_clean'}
+                        onChange={(e) =>
+                          setDraftConfig({ ...draftConfig, stickerStyleDefault: e.target.value as any })
+                        }
+                        className="nwa-input nwa-select"
+                      >
+                        <option value="die_cut_clean">Recorte Clássico Die-Cut (0 Tokens)</option>
+                        <option value="meme_impact">Meme Clássico Impact (0 Tokens)</option>
+                        <option value="neon_cyber">Moldura Neon Gamer (0 Tokens)</option>
+                        <option value="minimal_badge">Selo Redondo Minimalista (0 Tokens)</option>
+                        <option value="brat_aesthetic">Brat / Tipográfico Viral (0 Tokens)</option>
+                        <option value="chibi_3d">Chibi 3D / Pixar (IA)</option>
+                        <option value="anime_pop">Anime / Mangá (IA)</option>
+                        <option value="cartoon_pop">Cartoon Pop / HQ (IA)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[var(--muted)] mb-1">Pré-Aviso Modo Noturno (min)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={60}
+                        value={Number(draftConfig.nightPreWarningMinutes ?? 10)}
+                        onChange={(e) =>
+                          setDraftConfig({
+                            ...draftConfig,
+                            nightPreWarningMinutes: Math.max(0, Math.min(60, Number(e.target.value || 0))),
+                          })
+                        }
+                        className="nwa-input"
+                      />
+                    </div>
+                    <div className="flex items-end">
+                      <AnimatedSwitch
+                        checked={Boolean(draftConfig.dailySummary?.enabled)}
+                        onCheckedChange={(v) =>
+                          setDraftConfig({
+                            ...draftConfig,
+                            dailySummary: {
+                              enabled: v,
+                              sendTime: draftConfig.dailySummary?.sendTime || '21:00',
+                            },
+                          })
+                        }
+                        label="Resumo Diário 21h (0 Tokens)"
+                      />
+                    </div>
+                  </div>
+                </div>
+
                 <div className="p-4 rounded-xl bg-[var(--surface-secondary)]/60 border border-[var(--border)] space-y-3">
                   <div className="text-xs font-bold text-[var(--foreground)]">Vínculo de Comunidade, Chip e Staff</div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

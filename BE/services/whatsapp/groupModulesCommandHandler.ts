@@ -2,6 +2,11 @@ import { env } from '../../config/env.js';
 import { groupsRepository } from '../../repositories/groupsRepository.js';
 import { inboxRepository } from '../../repositories/inboxRepository.js';
 import { BRAZIL_AND_GLOBAL_TIMEZONES, formatNowInTimezone, isValidTimezone } from '../../utils/timezone.js';
+import {
+  renderStyledStickerWebp,
+  resolveStickerModelStyle,
+  STICKER_MODEL_CATALOG,
+} from '../ai/aiAvatarService.js';
 import { paymentService } from '../billing/paymentService.js';
 import { automationExtrasService } from './automationExtrasService.js';
 import { casinoService } from './casinoService.js';
@@ -946,7 +951,22 @@ class GroupModulesCommandHandler {
     };
 
     if (cmd === 'sticker') {
+      const firstArg = (args[0] || '').toLowerCase();
+      if (firstArg === 'modelos' || firstArg === 'estilos' || firstArg === 'ajuda') {
+        const list = STICKER_MODEL_CATALOG.map(
+          (m, idx) => `${idx + 1}. \`!s ${m.aliases[0]}\` — *${m.label}* _(${m.shortTag})_`
+        ).join('\n');
+        await reply(
+          ctx,
+          `🎨 *MODELOS DE FIGURINHA (!s)*\n\n${list}\n\n_Envie ou responda uma imagem com \`!s neon\`, \`!s meme Legenda\`, \`!s redondo\`, ou apenas \`!s\` para o estilo padrão._`
+        );
+        return true;
+      }
+
+      const explicitStyle = resolveStickerModelStyle(firstArg);
+      const captionAfterStyle = (explicitStyle ? args.slice(1) : args).join(' ').trim();
       const media = await mediaStickerToolsService.extractMediaForStickerFromMsg(ctx.msg);
+
       if (media?.kind === 'video') {
         const animWebp = await mediaStickerToolsService.videoBufferToAnimatedWebp(media.buffer, stickerExif);
         if (animWebp) {
@@ -965,13 +985,51 @@ class GroupModulesCommandHandler {
         return true;
       }
       if (media?.kind === 'image') {
-        const webp = await mediaStickerToolsService.imageBufferToWebpSticker(media.buffer, stickerExif);
+        let webp: Buffer;
+        if (explicitStyle || (cfg.stickerStyleDefault && cfg.stickerStyleDefault !== 'die_cut_clean') || captionAfterStyle) {
+          const targetStyle = explicitStyle || cfg.stickerStyleDefault || 'die_cut_clean';
+          const spec = STICKER_MODEL_CATALOG.find((s) => s.id === targetStyle) || STICKER_MODEL_CATALOG[0];
+          const canUseAi =
+            spec.category === 'local_free' ||
+            ctx.isAdmin ||
+            Boolean(ctx.isOwner) ||
+            Boolean(cfg.allowAiStickerCommandsForMembers);
+          const rendered = await renderStyledStickerWebp({
+            inputBuffer: media.buffer,
+            style: targetStyle,
+            captionText: captionAfterStyle,
+            tenantId: ctx.tenantId,
+            allowAiGeneration: canUseAi,
+          });
+          webp = mediaStickerToolsService.injectWebpExif(rendered.webp, stickerExif);
+        } else {
+          webp = await mediaStickerToolsService.imageBufferToWebpSticker(media.buffer, stickerExif);
+        }
         await sendQueue.enqueue(ctx.instanceId, () =>
           ctx.sock.sendMessage(ctx.group.groupJid, { sticker: webp }, { quoted: ctx.msg })
         );
         if (cfg.autoSticker?.deleteOriginal && ctx.group.botIsAdmin) {
           await moderationEngine.deleteMessageSafely(ctx.sock, ctx.group.groupJid, ctx.msg);
         }
+        return true;
+      }
+      if (explicitStyle && captionAfterStyle) {
+        const spec = STICKER_MODEL_CATALOG.find((s) => s.id === explicitStyle) || STICKER_MODEL_CATALOG[0];
+        const canUseAi =
+          spec.category === 'local_free' ||
+          ctx.isAdmin ||
+          Boolean(ctx.isOwner) ||
+          Boolean(cfg.allowAiStickerCommandsForMembers);
+        const rendered = await renderStyledStickerWebp({
+          style: explicitStyle,
+          captionText: captionAfterStyle,
+          tenantId: ctx.tenantId,
+          allowAiGeneration: canUseAi,
+        });
+        const webp = mediaStickerToolsService.injectWebpExif(rendered.webp, stickerExif);
+        await sendQueue.enqueue(ctx.instanceId, () =>
+          ctx.sock.sendMessage(ctx.group.groupJid, { sticker: webp }, { quoted: ctx.msg })
+        );
         return true;
       }
       const textArg = args.join(' ').trim();
@@ -982,7 +1040,7 @@ class GroupModulesCommandHandler {
         );
         return true;
       }
-      await reply(ctx, '🎭 Envie ou responda a uma imagem/vídeo/GIF com `!s` (ou digite `!s seu texto` para criar figurinha de texto).');
+      await reply(ctx, '🎭 Envie ou responda a uma imagem/vídeo/GIF com `!s [modelo]` (digite `!s modelos` para ver os 8 estilos ou `!s seu texto`).');
       return true;
     }
 

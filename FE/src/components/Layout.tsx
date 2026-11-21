@@ -7,7 +7,7 @@ import { AccentColorSelector, ThemeTogglerButton } from '@/components/animate-ui
 import { WorkspaceSecurityModal } from '@/components/WorkspaceSecurityModal';
 import { AnimatedIconsax, type IconsaxName } from '@/components/icons/AnimatedIconsax';
 import { IconSwap, NotificationBadge, TextStatesSwap } from '@/components/transitions/TransitionsKit';
-import type { AppTab, SuperAdminTenant } from '@/types';
+import type { AppTab, EmergencyKillSwitchState, SuperAdminTenant } from '@/types';
 
 interface LayoutProps {
   activeTab: AppTab;
@@ -75,6 +75,14 @@ export function Layout({
   });
   const [localSecurityModalOpen, setLocalSecurityModalOpen] = useState(false);
   const [adminTenants, setAdminTenants] = useState<SuperAdminTenant[]>([]);
+  const [killSwitch, setKillSwitch] = useState<EmergencyKillSwitchState>({
+    active: false,
+    activatedAt: null,
+    activatedBy: null,
+    reason: null,
+    channel: null,
+  });
+  const [killSwitchBusy, setKillSwitchBusy] = useState(false);
 
   const isSecurityOpen = controlledSecurityOpen !== undefined ? controlledSecurityOpen : localSecurityModalOpen;
   const openSecurityModal = () => {
@@ -111,13 +119,54 @@ export function Layout({
     apiFetch<{ stats?: { pendingReviews?: number } }>('/api/moderation/stats')
       .then((res) => setPendingReviewCount(Number(res.stats?.pendingReviews || 0)))
       .catch(() => {});
+    apiFetch<{ emergencyKillSwitch?: EmergencyKillSwitchState }>('/api/groups/emergency-killswitch')
+      .then((res) => {
+        if (res?.emergencyKillSwitch) setKillSwitch(res.emergencyKillSwitch);
+      })
+      .catch(() => {});
   }, [user, effectiveTenantId, reviewsTick, setPendingReviewCount]);
+
+  const handleToggleGlobalKillSwitch = async (nextActive: boolean) => {
+    if (killSwitchBusy) return;
+    if (
+      nextActive &&
+      typeof window !== 'undefined' &&
+      !window.confirm(
+        'ATIVAR PAUSA GLOBAL DE EMERGÊNCIA?\n\nO bot deixará de responder, moderar e disparar agendamentos em TODOS os grupos até você clicar em "Retomar Bot" ou enviar !botgeral on.'
+      )
+    ) {
+      return;
+    }
+    setKillSwitchBusy(true);
+    try {
+      const res = await apiFetch<{ emergencyKillSwitch: EmergencyKillSwitchState }>(
+        '/api/groups/emergency-killswitch',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            active: nextActive,
+            reason: nextActive
+              ? 'Pausa global de segurança acionada pelo cabeçalho do painel'
+              : 'Bot retomado manualmente pelo cabeçalho do painel',
+          }),
+        }
+      );
+      if (res?.emergencyKillSwitch) {
+        setKillSwitch(res.emergencyKillSwitch);
+      }
+    } catch {
+      // Silencia erro transitório
+    } finally {
+      setKillSwitchBusy(false);
+    }
+  };
 
   const aiConfigured = Boolean(tenant?.hasCustomGeminiKey || plan?.allowGlobalAiKey);
   const navGroups: NavGroup[] = [
     {
       section: '1. Começo & Infraestrutura',
       items: [
+        { id: 'mcp_setup', step: '00', label: 'Assistente MCP', icon: 'flash', badge: 'AUTO' },
         { id: 'overview', step: '01', label: 'Visão Geral', icon: 'cpuSetting' },
         { id: 'multichip', step: '02', label: 'Chips WhatsApp', icon: 'mobileProg' },
         {
@@ -674,6 +723,32 @@ export function Layout({
                 </div>
               )}
 
+              <button
+                type="button"
+                disabled={killSwitchBusy}
+                onClick={() => handleToggleGlobalKillSwitch(!killSwitch.active)}
+                aria-label={
+                  killSwitch.active
+                    ? 'Bot Pausado Globalmente. Clique para retomar.'
+                    : 'Ativar Pausa de Emergência Global do Bot'
+                }
+                title={
+                  killSwitch.active
+                    ? 'Bot PAUSADO globalmente (Kill Switch ativo). Clique para retomar em todos os grupos.'
+                    : 'Botão de Emergência (Kill Switch): pausa imediatamente o bot em todos os grupos caso ocorra qualquer anomalia.'
+                }
+                className={`m-btn inline-flex items-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-[10px] border text-xs font-bold cursor-pointer transition ${
+                  killSwitch.active
+                    ? 'bg-rose-600 text-white border-rose-500 animate-pulse'
+                    : 'bg-rose-500/10 border-rose-500/35 text-rose-400 hover:bg-rose-500/20'
+                }`}
+              >
+                <AnimatedIconsax name="shieldSecurity" size={15} />
+                <span className="hidden lg:inline">
+                  {killSwitchBusy ? '...' : killSwitch.active ? 'BOT PAUSADO' : 'Pausa Geral'}
+                </span>
+              </button>
+
               {onOpenInstallModal && (
                 <button
                   type="button"
@@ -769,6 +844,28 @@ export function Layout({
             </div>
           </div>
         </header>
+
+        {killSwitch.active && (
+          <div className="bg-rose-600/15 border-b border-rose-500/50 px-3 sm:px-5 lg:px-6 xl:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 text-rose-300 font-semibold">
+              <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-ping shrink-0" />
+              <span>
+                <strong>MODO EMERGÊNCIA (KILL SWITCH ATIVO):</strong> O bot está pausado globalmente em TODOS os grupos.
+                {killSwitch.reason ? ` Motivo: ${killSwitch.reason}` : ''}
+                {killSwitch.activatedBy ? ` • Por: ${killSwitch.activatedBy}` : ''}
+              </span>
+            </div>
+            <Button
+              size="sm"
+              variant="danger"
+              isDisabled={killSwitchBusy}
+              onPress={() => handleToggleGlobalKillSwitch(false)}
+              className="rounded-lg text-xs font-bold"
+            >
+              {killSwitchBusy ? 'Retomando...' : 'Retomar Bot Agora'}
+            </Button>
+          </div>
+        )}
 
         {isImpersonating && (
           <div className="bg-[var(--surface-secondary)] border-b border-[var(--accent)]/30 px-3 sm:px-5 lg:px-6 xl:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">

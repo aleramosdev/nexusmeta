@@ -9,9 +9,27 @@ export const GROUP_COPY_SECTION_KEYS = [
   'ai',
   'templates',
   'modules',
+  'miniapp',
+  'stickers',
+  'captcha_scam',
+  'description_rules',
 ] as const;
 
 export type GroupCopySection = (typeof GROUP_COPY_SECTION_KEYS)[number];
+
+export const GROUP_COPY_SECTION_LABELS: Record<GroupCopySection, string> = {
+  ops: 'Operação, Links & Categoria',
+  intro: 'Apresentação & Boas-Vindas',
+  night: 'Modo Noturno & Avisos',
+  shield: 'Blindagem & Anti-Link',
+  ai: 'IA Conversacional & Persona Dual',
+  templates: 'Templates de Mensagens',
+  modules: 'X9, Gold, XP, Jogos & Aluguel',
+  miniapp: 'Mini-App !menu (Membro/Admin)',
+  stickers: 'Estúdio & Modelos de Figurinha',
+  captcha_scam: 'Captcha Anti-Bot & Anti-Scam',
+  description_rules: 'Descrição & Regras do Grupo',
+};
 
 const SECTION_FIELDS: Record<GroupCopySection, Array<keyof GroupConfig>> = {
   ops: [
@@ -23,9 +41,12 @@ const SECTION_FIELDS: Record<GroupCopySection, Array<keyof GroupConfig>> = {
     'historyMessagesCount',
     'inviteAutoRotateHours',
     'inviteAutoRevokeOnLeak',
+    'groupCategory',
+    'customTags',
   ],
   intro: [
     'welcomeBannerEnabled',
+    'welcomeCard',
     'presentationEnabled',
     'presentationMinutes',
     'presentationActionOnExpire',
@@ -41,7 +62,7 @@ const SECTION_FIELDS: Record<GroupCopySection, Array<keyof GroupConfig>> = {
     'reactOnApproved',
     'approvedEmoji',
   ],
-  night: ['nightModeEnabled', 'nightCloseTime', 'nightOpenTime', 'nightTimezone'],
+  night: ['nightModeEnabled', 'nightCloseTime', 'nightOpenTime', 'nightTimezone', 'nightPreWarningMinutes'],
   shield: [
     'antiLinkMode',
     'antiLinkPenalty',
@@ -52,6 +73,7 @@ const SECTION_FIELDS: Record<GroupCopySection, Array<keyof GroupConfig>> = {
     'antiStickerFloodEnabled',
     'blockFrequentForwards',
     'blockHiddenMentions',
+    'blockImage',
     'blockAudio',
     'blockVideo',
     'blockSticker',
@@ -81,13 +103,14 @@ const SECTION_FIELDS: Record<GroupCopySection, Array<keyof GroupConfig>> = {
     'aiAnalyzeAudio',
     'audioSecurityMode',
     'quarantineUncertainMedia',
+    'aiBehavior',
+    'dailySummary',
   ],
-  templates: ['templates'],
+  templates: ['templates', 'customBotTexts'],
   modules: [
     'x9',
     'greeting',
     'autoResponse',
-    'autoSticker',
     'autoDownload',
     'inactivity',
     'leveling',
@@ -97,7 +120,12 @@ const SECTION_FIELDS: Record<GroupCopySection, Array<keyof GroupConfig>> = {
     'disabledCommandKeys',
     'disabledModules',
     'commandOverrides',
+    'cooldownsConfig',
   ],
+  miniapp: ['miniApp'],
+  stickers: ['autoSticker', 'stickerStyleDefault', 'allowAiStickerCommandsForMembers'],
+  captcha_scam: ['entryCaptcha', 'antiScam'],
+  description_rules: [],
 };
 
 function cloneValue<T>(value: T): T {
@@ -107,7 +135,7 @@ function cloneValue<T>(value: T): T {
 
 export function normalizeCopySections(rawSections?: unknown): GroupCopySection[] {
   if (!Array.isArray(rawSections) || rawSections.length === 0) {
-    return [...GROUP_COPY_SECTION_KEYS];
+    return ['ops', 'intro', 'night', 'shield', 'ai', 'templates', 'modules', 'miniapp', 'stickers', 'captcha_scam'];
   }
   const valid = new Set<GroupCopySection>();
   for (const item of rawSections) {
@@ -116,7 +144,7 @@ export function normalizeCopySections(rawSections?: unknown): GroupCopySection[]
       valid.add(key);
     }
   }
-  return valid.size > 0 ? Array.from(valid) : [...GROUP_COPY_SECTION_KEYS];
+  return valid.size > 0 ? Array.from(valid) : ['ops', 'intro', 'night', 'shield', 'ai', 'templates', 'modules'];
 }
 
 export function pickGroupConfigSections(
@@ -143,4 +171,74 @@ export function applyGroupConfigPatch(targetRawConfig: unknown, patch: Partial<G
     ...cloneValue(patch),
   };
   return mergeGroupConfig(merged);
+}
+
+export interface GroupCopyDiffEntry {
+  section: GroupCopySection;
+  sectionLabel: string;
+  field: string;
+  beforePreview: string;
+  afterPreview: string;
+}
+
+function summarizeValue(val: unknown): string {
+  if (val === null || val === undefined) return '—';
+  if (typeof val === 'boolean') return val ? 'Ativo' : 'Desativado';
+  if (typeof val === 'number') return String(val);
+  if (typeof val === 'string') return val.length > 60 ? `${val.slice(0, 57)}...` : val || '(vazio)';
+  if (Array.isArray(val)) return `[${val.length} item(ns)]`;
+  if (typeof val === 'object') {
+    const entries = Object.entries(val as Record<string, any>)
+      .slice(0, 4)
+      .map(([k, v]) => `${k}:${typeof v === 'boolean' ? (v ? 'on' : 'off') : typeof v === 'object' ? '...' : String(v)}`);
+    return `{ ${entries.join(', ')} }`;
+  }
+  return String(val);
+}
+
+export function computeGroupCopyDiffPreview(
+  sourceRawConfig: unknown,
+  targetRawConfig: unknown,
+  sections?: GroupCopySection[]
+): GroupCopyDiffEntry[] {
+  const source = mergeGroupConfig(sourceRawConfig);
+  const target = mergeGroupConfig(targetRawConfig);
+  const selected = normalizeCopySections(sections);
+  const diffs: GroupCopyDiffEntry[] = [];
+
+  for (const section of selected) {
+    for (const field of SECTION_FIELDS[section]) {
+      const a = source[field];
+      const b = target[field];
+      if (JSON.stringify(a) !== JSON.stringify(b)) {
+        diffs.push({
+          section,
+          sectionLabel: GROUP_COPY_SECTION_LABELS[section],
+          field: String(field),
+          beforePreview: summarizeValue(b),
+          afterPreview: summarizeValue(a),
+        });
+      }
+    }
+  }
+
+  return diffs;
+}
+
+export function adaptDescriptionForTargetGroup(params: {
+  sourceDescription: string;
+  sourceGroupName: string;
+  targetGroupName: string;
+  targetCommunityName?: string | null;
+}): string {
+  let text = String(params.sourceDescription || '').trim();
+  if (!text) return '';
+  if (params.sourceGroupName && params.targetGroupName && params.sourceGroupName !== params.targetGroupName) {
+    const escaped = params.sourceGroupName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    text = text.replace(new RegExp(escaped, 'gi'), params.targetGroupName);
+  }
+  text = text
+    .replace(/\{grupo\}/gi, params.targetGroupName)
+    .replace(/\{comunidade\}/gi, params.targetCommunityName || params.targetGroupName);
+  return text;
 }

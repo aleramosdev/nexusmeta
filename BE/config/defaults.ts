@@ -291,6 +291,43 @@ export function createDefaultGroupConfig(): GroupConfig {
       byCategory: {},
       byCommand: {},
     },
+
+    groupCategory: 'admin_managed',
+    groupCategoryManual: false,
+    customTags: [],
+    miniApp: {
+      enabled: true,
+      allowAdminWebLink: true,
+      allowMemberWebLink: false,
+    },
+    stickerStyleDefault: 'die_cut_clean',
+    allowAiStickerCommandsForMembers: false,
+    aiBehavior: {
+      memberTone: 'natural, acolhedor, objetivo e bem-humorado na medida certa',
+      adminTone: 'executivo, direto, parceiro de staff e proativo em sugestões de gestão',
+      memoryWindow: 14,
+      maxReplyChars: 650,
+      reactWithEmoji: false,
+      antiLoopMaxReplies15s: 6,
+    },
+    entryCaptcha: {
+      enabled: false,
+      mode: 'math',
+      timeoutSeconds: 180,
+      actionOnFail: 'warn_only',
+    },
+    antiScam: {
+      enabled: false,
+      minTrustScoreForLinks: 45,
+      blockShorteners: true,
+      penalty: 'delete_warn',
+    },
+    nightPreWarningMinutes: 0,
+    dailySummary: {
+      enabled: false,
+      sendTime: '21:00',
+      minMessages: 20,
+    },
   };
 }
 
@@ -313,6 +350,14 @@ export const DEFAULT_GLOBAL_SETTINGS: TenantGlobalSettings = {
     byCategory: {},
     byCommand: {},
   },
+  emergencyKillSwitch: {
+    active: false,
+    activatedAt: null,
+    activatedBy: null,
+    reason: null,
+    channel: null,
+  },
+  savedGroupPresets: [],
 };
 
 export const DEFAULT_AI_SYSTEM_PROMPT = `Você é o Gege, um moderador destemido, veterano culto, inteligente, empático e articulado em Português do Brasil participando de conversas reais em grupos de WhatsApp.

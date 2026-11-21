@@ -6,8 +6,6 @@ import { AnimatedCard, AnimatedDialog } from '@/components/animate-ui/components
 import { GradientText } from '@/components/animate-ui/text/AnimatedText';
 import { AnimatedIconsax } from '@/components/icons/AnimatedIconsax';
 import { SectionGuideBanner } from '@/components/SectionGuideBanner';
-import { GlobalOwnerAntiPvPanel } from '@/components/GlobalOwnerAntiPvPanel';
-import { PanelInboxPanel } from '@/components/PanelInboxPanel';
 import { formatLiveClockInTimezone, NIGHT_TIMEZONE_OPTIONS } from '@/constants/timezones';
 import {
   GroupAdvancedModal,
@@ -16,11 +14,17 @@ import {
 } from '@/components/modals/GroupAdvancedModal';
 import { CommunityAdvancedModal } from '@/components/modals/CommunityAdvancedModal';
 import { AiConfigAdvisorModal, type AiAdvisorTarget } from '@/components/modals/AiConfigAdvisorModal';
+import { CommunitiesTreeView } from '@/components/groups/CommunitiesTreeView';
+import { GroupCardsGrid } from '@/components/groups/GroupCardsGrid';
+import { BulkActionBar } from '@/components/groups/BulkActionBar';
+import { GroupIdentityStudioModal } from '@/components/groups/GroupIdentityStudioModal';
+import { SecurityAndReportsPanel } from '@/components/groups/SecurityAndReportsPanel';
 import type {
   AppTab,
   Community,
   DeepNavigationTarget,
-  GroupConfig,
+  GroupCategory,
+  SavedGroupPreset,
   UpcomingGroupEvent,
   WhatsAppGroup,
   WhatsAppInstance,
@@ -34,52 +38,7 @@ function formatMinutesUntil(mins: number): string {
   return m > 0 ? `em ${h}h ${m}m` : `em ${h}h`;
 }
 
-type GroupsFilter = 'ALL' | 'COMMUNITIES' | 'ADMIN' | 'MEMBER';
-
-function countActiveFeatures(cfg: GroupConfig): number {
-  let count = 0;
-  if (cfg.botEnabled) count++;
-  if (cfg.presentationEnabled) count++;
-  if (cfg.nightModeEnabled) count++;
-  if (cfg.aiEnabled) count++;
-  if (cfg.antiLinkMode !== 'off') count++;
-  if (cfg.antiFloodEnabled) count++;
-  if (cfg.antiRaidEnabled) count++;
-  if (cfg.blockInternationalNumbers) count++;
-  if (cfg.enforceGlobalBlacklist) count++;
-  if (cfg.x9?.enabled) count++;
-  if (cfg.leveling?.enabled) count++;
-  if (cfg.economy?.enabled) count++;
-  if (cfg.fun?.enabled) count++;
-  if (cfg.groupRental?.enabled) count++;
-  return count;
-}
-
-function getGroupKindBadge(g: WhatsAppGroup, adminGroupJids: Set<string>): { label: string; cls: string } {
-  if (g.isCommunity) {
-    return { label: 'Comunidade Pai', cls: 'bg-teal-500/15 text-teal-400 border-teal-500/30' };
-  }
-  if (g.isCommunityAnnounce) {
-    return { label: 'Avisos', cls: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30' };
-  }
-  if (adminGroupJids.has(g.groupJid)) {
-    return { label: 'Grupo Staff', cls: 'bg-amber-500/15 text-amber-400 border-amber-500/30' };
-  }
-  if (g.communityId) {
-    return { label: 'Subgrupo', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' };
-  }
-  return { label: 'Avulso', cls: 'bg-[var(--surface-tertiary)] text-[var(--muted)] border-[var(--border)]' };
-}
-
-function getRoleBadge(g: WhatsAppGroup): { label: string; cls: string } {
-  if (g.botRole === 'OWNER') {
-    return { label: 'Dono / SuperAdmin', cls: 'bg-amber-500/15 text-amber-400 border-amber-500/30' };
-  }
-  if (g.botIsAdmin) {
-    return { label: 'Sou Admin', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' };
-  }
-  return { label: 'Sou Usuário', cls: 'bg-[var(--surface-tertiary)] text-[var(--muted)] border-[var(--border)]' };
-}
+type GroupsSubTab = 'COMMUNITIES' | 'ADMIN' | 'LINKS' | 'MEMBER' | 'SECURITY';
 
 export function GroupsTab({
   onNavigate,
@@ -94,6 +53,7 @@ export function GroupsTab({
   const [communities, setCommunities] = useState<Community[]>([]);
   const [groups, setGroups] = useState<WhatsAppGroup[]>([]);
   const [instances, setInstances] = useState<WhatsAppInstance[]>([]);
+  const [presets, setPresets] = useState<SavedGroupPreset[]>([]);
 
   const [botTimezone, setBotTimezone] = useState<string>(
     (tenant?.globalSettings as any)?.defaultTimezone || 'America/Sao_Paulo'
@@ -136,13 +96,16 @@ export function GroupsTab({
     }
   };
 
-  const [filter, setFilter] = useState<GroupsFilter>('ADMIN');
+  const [subTab, setSubTab] = useState<GroupsSubTab>('ADMIN');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [busyGroupId, setBusyGroupId] = useState<string | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // Estado dos Modais Avançados (Comunidade & Grupo)
+  // Modais
   const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [groupInitialSection, setGroupInitialSection] = useState<GroupSectionId | undefined>(undefined);
@@ -151,25 +114,28 @@ export function GroupsTab({
   const [commModalMode, setCommModalMode] = useState<'create' | 'edit'>('edit');
   const [activeCommunityId, setActiveCommunityId] = useState<string | null>(null);
 
+  const [studioGroup, setStudioGroup] = useState<WhatsAppGroup | null>(null);
   const [advisorTarget, setAdvisorTarget] = useState<AiAdvisorTarget | null>(null);
   const [revokeReport, setRevokeReport] = useState<RevokeReportState | null>(null);
   const [upcomingEvents, setUpcomingEvents] = useState<UpcomingGroupEvent[]>([]);
-  const [showAgenda, setShowAgenda] = useState(true);
+  const [showAgenda, setShowAgenda] = useState(false);
 
   const loadData = async () => {
     try {
-      const [cRes, gRes, iRes, eRes] = await Promise.all([
+      const [cRes, gRes, iRes, eRes, pRes] = await Promise.all([
         apiFetch<{ communities: Community[] }>('/api/groups/communities'),
         apiFetch<{ groups: WhatsAppGroup[] }>('/api/groups'),
         apiFetch<{ instances: WhatsAppInstance[] }>('/api/instances'),
         apiFetch<{ events: UpcomingGroupEvent[] }>('/api/groups/upcoming-events').catch(() => ({ events: [] })),
+        apiFetch<{ presets: SavedGroupPreset[] }>('/api/groups/presets').catch(() => ({ presets: [] })),
       ]);
       setCommunities(cRes.communities || []);
       setGroups(gRes.groups || []);
       setInstances(iRes.instances || []);
       setUpcomingEvents(eRes.events || []);
+      setPresets(pRes.presets || []);
     } catch {
-      // Silencia falha transitória; mensagem aparece apenas em ações explícitas
+      // Silencia falha transitória
     } finally {
       setLoading(false);
     }
@@ -179,19 +145,17 @@ export function GroupsTab({
     loadData();
   }, [groupsSyncedTick]);
 
-  // Processa navegação profunda vinda do Dashboard / Visão Geral
+  // Navegação profunda
   useEffect(() => {
     if (!initialTarget || loading) return;
     let handled = false;
-
     if (initialTarget.filter) {
       const f = initialTarget.filter.toUpperCase();
-      if (f === 'ALL' || f === 'COMMUNITIES' || f === 'ADMIN' || f === 'MEMBER') {
-        setFilter(f as GroupsFilter);
+      if (f === 'COMMUNITIES' || f === 'ADMIN' || f === 'LINKS' || f === 'MEMBER' || f === 'SECURITY') {
+        setSubTab(f as GroupsSubTab);
         handled = true;
       }
     }
-
     if (initialTarget.openGroupId && groups.some((g) => g.id === initialTarget.openGroupId)) {
       setActiveGroupId(initialTarget.openGroupId);
       setGroupInitialSection((initialTarget.subTab as GroupSectionId) || 'ops');
@@ -206,7 +170,6 @@ export function GroupsTab({
       setCommModalOpen(true);
       handled = true;
     }
-
     if (handled || Object.keys(initialTarget).length > 0) {
       onConsumeTarget?.();
     }
@@ -231,6 +194,86 @@ export function GroupsTab({
     }
   };
 
+  const handleToggleGroupBot = async (g: WhatsAppGroup) => {
+    setBusyGroupId(g.id);
+    try {
+      const nextState = !g.config.botEnabled;
+      await apiFetch(`/api/groups/${g.id}/bot-toggle`, {
+        method: 'POST',
+        body: JSON.stringify({ botEnabled: nextState }),
+      });
+      setGroups((prev) =>
+        prev.map((item) =>
+          item.id === g.id ? { ...item, config: { ...item.config, botEnabled: nextState } } : item
+        )
+      );
+      setFeedback({
+        type: 'ok',
+        text: nextState
+          ? `Bot REATIVADO no grupo "${g.name}".`
+          : `Bot PAUSADO no grupo "${g.name}" (nenhuma mensagem ou comando automático será disparado nele).`,
+      });
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err?.message || 'Erro ao alternar status do bot.' });
+    } finally {
+      setBusyGroupId(null);
+    }
+  };
+
+  const handleChangeGroupCategory = async (g: WhatsAppGroup, nextCategory: GroupCategory) => {
+    setBusyGroupId(g.id);
+    try {
+      await apiFetch(`/api/groups/${g.id}/classification`, {
+        method: 'PATCH',
+        body: JSON.stringify({ groupCategory: nextCategory, customTags: g.customTags || [] }),
+      });
+      setGroups((prev) =>
+        prev.map((item) =>
+          item.id === g.id
+            ? {
+                ...item,
+                groupCategory: nextCategory,
+                config: { ...item.config, groupCategory: nextCategory, groupCategoryManual: true },
+              }
+            : item
+        )
+      );
+      setFeedback({ type: 'ok', text: `Categoria de "${g.name}" atualizada com sucesso!` });
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err?.message || 'Erro ao atualizar categoria do grupo.' });
+    } finally {
+      setBusyGroupId(null);
+    }
+  };
+
+  const handleBulkAction = async (
+    action: 'enable_bot' | 'disable_bot' | 'set_category' | 'apply_preset',
+    extra?: { groupCategory?: GroupCategory; presetId?: string }
+  ) => {
+    if (selectedIds.length === 0) return;
+    setBulkBusy(true);
+    try {
+      const res = await apiFetch<{ updatedCount: number }>('/api/groups/bulk-action', {
+        method: 'POST',
+        body: JSON.stringify({
+          groupIds: selectedIds,
+          action,
+          ...(extra || {}),
+        }),
+      });
+      await loadData();
+      setSelectedIds([]);
+      setFeedback({
+        type: 'ok',
+        text: `Ação em massa aplicada com sucesso em ${res.updatedCount} grupo(s)!`,
+      });
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err?.message || 'Erro ao executar ação em massa.' });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
   const openGroupAdvanced = (groupId: string, section?: GroupSectionId) => {
     setActiveGroupId(groupId);
     setGroupInitialSection(section || 'ops');
@@ -249,16 +292,26 @@ export function GroupsTab({
     setCommModalOpen(true);
   };
 
-  const adminGroupJids = useMemo(
-    () => new Set(communities.map((c) => c.adminGroupJid).filter(Boolean) as string[]),
-    [communities]
+  const isAdminOrOwner = (g: WhatsAppGroup) => Boolean(g.botIsAdmin || g.botRole === 'OWNER');
+  const getCategory = (g: WhatsAppGroup): GroupCategory =>
+    (g.groupCategory || g.config.groupCategory || (isAdminOrOwner(g) ? 'admin_managed' : 'member_only')) as GroupCategory;
+
+  const linksGroups = useMemo(() => groups.filter((g) => getCategory(g) === 'links_promo'), [groups]);
+  const adminManagedGroups = useMemo(
+    () => groups.filter((g) => isAdminOrOwner(g) && getCategory(g) !== 'links_promo'),
+    [groups]
+  );
+  const memberOnlyGroups = useMemo(
+    () => groups.filter((g) => !isAdminOrOwner(g) && getCategory(g) !== 'links_promo'),
+    [groups]
   );
 
-  const isAdminOrOwner = (g: WhatsAppGroup) => Boolean(g.botIsAdmin || g.botRole === 'OWNER');
-  const adminGroups = useMemo(() => groups.filter(isAdminOrOwner), [groups]);
-  const memberOnlyGroups = useMemo(() => groups.filter((g) => !isAdminOrOwner(g)), [groups]);
-
   const query = search.trim().toLowerCase();
+  const matchSearch = (g: WhatsAppGroup) =>
+    !query ||
+    g.name.toLowerCase().includes(query) ||
+    g.groupJid.toLowerCase().includes(query) ||
+    (g.communityName || '').toLowerCase().includes(query);
 
   const filteredCommunities = useMemo(() => {
     if (!query) return communities;
@@ -270,32 +323,30 @@ export function GroupsTab({
     );
   }, [communities, query]);
 
-  const filteredGroups = useMemo(() => {
-    return groups.filter((g) => {
-      if (filter === 'ADMIN' && !isAdminOrOwner(g)) return false;
-      if (filter === 'MEMBER' && isAdminOrOwner(g)) return false;
-      if (filter === 'COMMUNITIES' && !g.communityId && !g.isCommunity) return false;
-      if (!query) return true;
-      return (
-        g.name.toLowerCase().includes(query) ||
-        g.groupJid.toLowerCase().includes(query) ||
-        (g.communityName || '').toLowerCase().includes(query)
-      );
-    });
-  }, [groups, filter, query]);
+  const currentTabGroups = useMemo(() => {
+    if (subTab === 'ADMIN') return adminManagedGroups.filter(matchSearch);
+    if (subTab === 'LINKS') return linksGroups.filter(matchSearch);
+    if (subTab === 'MEMBER') return memberOnlyGroups.filter(matchSearch);
+    return groups.filter(matchSearch);
+  }, [subTab, adminManagedGroups, linksGroups, memberOnlyGroups, groups, query]);
 
-  const modalGroupList = filteredGroups.length > 0 ? filteredGroups : groups;
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const modalGroupList = currentTabGroups.length > 0 ? currentTabGroups : groups;
   const cardBg = 'bg-[var(--surface)] border-[var(--border)]';
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      {/* HEADER */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-2xl font-bold tracking-tight">
-            <GradientText text="Comunidades & Grupos" />
+            <GradientText text="04 · Comunidades & Grupos" />
           </h2>
           <p className="text-xs text-[var(--muted)] mt-1">
-            Visão limpa de todas as comunidades e grupos sincronizados. Todas as ações e proteções ficam dentro de Configurações Avançadas.
+            Organização clara em 5 abas: Comunidades em árvore, Grupos Admin, Links/Divulgação, Apenas Participo e Segurança Global (Kill Switch + Denúncias).
           </p>
         </div>
 
@@ -308,8 +359,7 @@ export function GroupsTab({
               value={botTimezone}
               disabled={savingTz}
               onChange={(e) => handleTimezoneChange(e.target.value)}
-              className="bg-transparent text-xs text-[var(--foreground)] font-semibold focus:outline-none cursor-pointer max-w-[230px] truncate"
-              title="Escolha o fuso horário oficial de sincronização do bot (Brasil ou Personalizado)"
+              className="bg-transparent text-xs text-[var(--foreground)] font-semibold focus:outline-none cursor-pointer max-w-[200px] truncate"
             >
               {NIGHT_TIMEZONE_OPTIONS.map((tz) => (
                 <option key={tz.value} value={tz.value} className="bg-[var(--surface)] text-[var(--foreground)]">
@@ -318,467 +368,318 @@ export function GroupsTab({
               ))}
             </select>
           </div>
+          {onNavigate && (
+            <RippleButton variant="secondary" onClick={() => onNavigate('mcp_setup')}>
+              <AnimatedIconsax name="flash" size={15} />
+              <span>Auto-Setup MCP</span>
+            </RippleButton>
+          )}
           <RippleButton variant="secondary" onClick={handleSyncAll} disabled={syncing}>
-            <AnimatedIconsax name="refresh" size={16} spinning={syncing} />
-            <span>{syncing ? 'Sincronizando...' : 'Sincronizar do WhatsApp'}</span>
+            <AnimatedIconsax name="refresh" size={15} spinning={syncing} />
+            <span>{syncing ? 'Sincronizando...' : 'Sincronizar WhatsApp'}</span>
           </RippleButton>
           <RippleButton onClick={openCreateCommunity}>
-            <AnimatedIconsax name="add" size={16} />
+            <AnimatedIconsax name="add" size={15} />
             <span>Nova Comunidade</span>
           </RippleButton>
         </div>
       </div>
 
       <SectionGuideBanner
-        title="Guia Completo: Comunidades, Grupos, Estúdio 0-Tokens e Navegação Segura"
-        summary="A tela inicial fica intencionalmente limpa para impedir cliques acidentais. Abra Configurações Avançadas em qualquer comunidade ou grupo para acessar todos os controles com navegação por setas e trava automática."
+        title="Painel Organizado por Função + Controle Instantâneo de Segurança"
+        summary="Cada grupo agora possui botão liga/desliga direto no card (!bot off/on), classificação inteligente (Admin, Links/Divulgação, Participante), ações em massa e Estúdio de Capa/Descrição IA."
         faqCategory="grupos-comunidades"
         icon="people"
         onNavigate={onNavigate}
         steps={[
           {
-            title: '1. Sincronize & Filtre seus Grupos',
-            detail: 'Clique em "Sincronizar do WhatsApp" no topo ou filtre pelos 4 cartões (Comunidades, Total, Sou Admin, Sou Usuário).',
+            title: '04.1 · Comunidades em Árvore',
+            detail: 'Expanda qualquer comunidade para ver o Canal de Avisos, Grupo Staff e Subgrupos vinculados, além de copiar configurações entre comunidades.',
           },
           {
-            title: '2. Abra Configurações Avançadas ou Consultor IA',
-            detail: 'Dentro de Configurações Avançadas existem 7 seções completas, incluindo Estúdio de Apresentações, Rotação de Links e Regras PT-BR.',
+            title: '04.2 & 04.3 · Admin vs. Links/Divulgação',
+            detail: 'Seus grupos onde o bot modera ficam separados dos grupos de divulgação/links. Use os checkboxes para pausar, classificar ou aplicar presets em lote.',
           },
           {
-            title: '3. Navegue por Setas sem Perder Edições',
-            detail: 'As setas Anterior / Próximo no topo do modal possuem trava de salvamento: salve antes de avançar para o grupo seguinte.',
-          },
-        ]}
-        options={[
-          {
-            term: 'Consultor IA por Grupo/Comunidade',
-            explanation: 'Analisa descrição e contexto escolhendo tom (Animador, Sério, Criativo, Brincalhão) em modo Instantâneo (0 Tokens) ou IA Profunda.',
-          },
-          {
-            term: 'Histórico Recente Nativo (Sem PV)',
-            explanation: 'O envio de histórico no privado foi aposentado definitivamente. Ative o Histórico Recente Nativo direto no grupo do WhatsApp.',
+            title: '04.5 · Segurança & Kill Switch',
+            detail: 'Controle o botão de pânico global (!panico / !botgeral off), resolva denúncias (!reportar) e gerencie Multi-Donos e Inbox.',
           },
         ]}
         zeroTokenTips={[
-          'No Estúdio de Apresentações, escolha "Determinístico 0 Tokens" ou "Híbrido Econômico" para validar apresentações PT-BR sem gastar API.',
-          'Programe a Rotação Automática de Links (ex: 72h) e use "Formatar Regras Local (0 Tokens)" dentro do modal avançado.',
-        ]}
-        mistakesToAvoid={[
-          'Tentar usar !ban, !reset ou moderação em grupos onde o chip aparece como "Sou Usuário" (promova o chip a Admin no WhatsApp e resincronize).',
+          'Use o comando !menu dentro do grupo: membros veem o menu de usuário e admins veem o Mini-App administrativo separado.',
+          'Gere descrições locais 0-tokens ou salve Presets reutilizáveis ao copiar configurações entre grupos.',
         ]}
       />
 
       {feedback && (
         <div
-          className={`p-3 rounded-xl border text-xs flex items-center gap-2 ${
+          className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-2 ${
             feedback.type === 'ok'
               ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
               : 'bg-rose-500/10 border-rose-500/30 text-rose-400'
           }`}
         >
-          <AnimatedIconsax name={feedback.type === 'ok' ? 'tickCircle' : 'warning'} size={16} />
-          <span>{feedback.text}</span>
-        </div>
-      )}
-
-      {/* 4 Cartões de Resumo Clicáveis */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <AnimatedCard
-          onClick={() => setFilter('COMMUNITIES')}
-          className={`${cardBg} p-4 cursor-pointer transition ${
-            filter === 'COMMUNITIES' ? 'ring-1 ring-[var(--accent)] border-[var(--accent)]/60' : ''
-          }`}
-        >
-          <div className="flex items-center justify-between text-[var(--muted)] text-xs">
-            <span>Comunidades</span>
-            <AnimatedIconsax name="people" size={16} className="text-[var(--accent)]" />
-          </div>
-          <div className="text-2xl font-bold mt-1 text-[var(--foreground)]">{communities.length}</div>
-          <div className="text-[11px] text-[var(--muted)] mt-0.5">Gerenciadas no workspace</div>
-        </AnimatedCard>
-
-        <AnimatedCard
-          onClick={() => setFilter('ALL')}
-          className={`${cardBg} p-4 cursor-pointer transition ${
-            filter === 'ALL' ? 'ring-1 ring-[var(--accent)] border-[var(--accent)]/60' : ''
-          }`}
-        >
-          <div className="flex items-center justify-between text-[var(--muted)] text-xs">
-            <span>Total de Grupos</span>
-            <AnimatedIconsax name="message2" size={16} className="text-cyan-400" />
-          </div>
-          <div className="text-2xl font-bold mt-1 text-[var(--foreground)]">{groups.length}</div>
-          <div className="text-[11px] text-[var(--muted)] mt-0.5">Sincronizados dos chips</div>
-        </AnimatedCard>
-
-        <AnimatedCard
-          onClick={() => setFilter('ADMIN')}
-          className={`${cardBg} p-4 cursor-pointer transition ${
-            filter === 'ADMIN' ? 'ring-1 ring-emerald-500 border-emerald-500/60' : ''
-          }`}
-        >
-          <div className="flex items-center justify-between text-[var(--muted)] text-xs">
-            <span>Sou Admin</span>
-            <AnimatedIconsax name="shieldTick" size={16} className="text-emerald-400" />
-          </div>
-          <div className="text-2xl font-bold mt-1 text-emerald-400">{adminGroups.length}</div>
-          <div className="text-[11px] text-[var(--muted)] mt-0.5">Comandos &amp; moderação ativos</div>
-        </AnimatedCard>
-
-        <AnimatedCard
-          onClick={() => setFilter('MEMBER')}
-          className={`${cardBg} p-4 cursor-pointer transition ${
-            filter === 'MEMBER' ? 'ring-1 ring-amber-500 border-amber-500/60' : ''
-          }`}
-        >
-          <div className="flex items-center justify-between text-[var(--muted)] text-xs">
-            <span>Sou Usuário</span>
-            <AnimatedIconsax name="userTick" size={16} className="text-amber-400" />
-          </div>
-          <div className="text-2xl font-bold mt-1 text-amber-400">{memberOnlyGroups.length}</div>
-          <div className="text-[11px] text-[var(--muted)] mt-0.5">Apenas participação</div>
-        </AnimatedCard>
-      </div>
-
-      {/* Barra de Busca e Filtro */}
-      <AnimatedCard className={`${cardBg} p-3.5 flex flex-wrap items-center justify-between gap-3`}>
-        <div className="relative flex-1 min-w-[220px]">
-          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted)] pointer-events-none">
-            <AnimatedIconsax name="search" size={15} />
-          </span>
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Buscar comunidade, grupo ou JID..."
-            className="nwa-input !pl-9 text-xs"
-          />
-        </div>
-
-        <div className="flex flex-wrap gap-1.5">
-          {(
-            [
-              ['ADMIN', `Sou Admin / Dono (${adminGroups.length})`],
-              ['MEMBER', `Somente Usuário (${memberOnlyGroups.length})`],
-              ['COMMUNITIES', `Comunidades (${communities.length})`],
-              ['ALL', `Todos (${groups.length})`],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setFilter(id)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
-                filter === id
-                  ? 'bg-[var(--accent)] text-[var(--accent-foreground)] border-[var(--accent)]'
-                  : 'bg-[var(--surface-secondary)] text-[var(--muted)] border-[var(--border)] hover:text-[var(--foreground)]'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </AnimatedCard>
-
-      {/* AGENDA DE PRÓXIMOS EVENTOS AUTOMÁTICOS */}
-      <AnimatedCard className={`${cardBg} p-4 space-y-3`}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <AnimatedIconsax name="calendar" size={18} className="text-[var(--accent)]" />
-            <div>
-              <h3 className="text-xs font-bold text-[var(--foreground)]">
-                Agenda de Próximos Eventos ({upcomingEvents.length})
-              </h3>
-              <p className="text-[11px] text-[var(--muted)]">
-                Previsão em tempo real do Modo Noturno (por fuso IANA), prazos de apresentação e envios agendados.
-              </p>
-            </div>
+            <AnimatedIconsax name={feedback.type === 'ok' ? 'tickCircle' : 'warning'} size={16} />
+            <span>{feedback.text}</span>
           </div>
           <button
             type="button"
-            onClick={() => setShowAgenda((prev) => !prev)}
-            className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-[var(--surface-secondary)] border border-[var(--border)] text-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer flex items-center gap-1"
+            onClick={() => setFeedback(null)}
+            className="text-[11px] opacity-70 hover:opacity-100 cursor-pointer"
           >
-            <span>{showAgenda ? 'Ocultar Agenda' : 'Ver Agenda'}</span>
-            <AnimatedIconsax
-              name="arrowDown"
-              size={13}
-              className={`transition-transform ${showAgenda ? 'rotate-180' : ''}`}
-            />
+            ✕
           </button>
         </div>
+      )}
 
-        {showAgenda && (
-          upcomingEvents.length === 0 ? (
-            <div className="p-3 rounded-xl bg-[var(--surface-secondary)]/50 border border-[var(--border)] text-[11px] text-[var(--muted)]">
-              Nenhum evento programado no momento. Ative o Modo Noturno, Apresentação Obrigatória ou crie Mensagens Agendadas em Configurações Avançadas.
+      {/* 5 ABAS PRINCIPAIS SEPARADAS E NUMERADAS */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+        {(
+          [
+            {
+              id: 'COMMUNITIES' as const,
+              step: '04.1',
+              title: 'Comunidades',
+              count: communities.length,
+              hint: 'Visão em árvore + subgrupos',
+              accent: 'text-teal-400',
+              ring: 'ring-teal-500 border-teal-500/60',
+            },
+            {
+              id: 'ADMIN' as const,
+              step: '04.2',
+              title: 'Grupos Admin',
+              count: adminManagedGroups.length,
+              hint: 'Onde gerencio e modero',
+              accent: 'text-emerald-400',
+              ring: 'ring-emerald-500 border-emerald-500/60',
+            },
+            {
+              id: 'LINKS' as const,
+              step: '04.3',
+              title: 'Links & Divulgação',
+              count: linksGroups.length,
+              hint: 'Grupos de promo e links',
+              accent: 'text-violet-400',
+              ring: 'ring-violet-500 border-violet-500/60',
+            },
+            {
+              id: 'MEMBER' as const,
+              step: '04.4',
+              title: 'Apenas Participo',
+              count: memberOnlyGroups.length,
+              hint: 'Sem permissão de Admin',
+              accent: 'text-amber-400',
+              ring: 'ring-amber-500 border-amber-500/60',
+            },
+            {
+              id: 'SECURITY' as const,
+              step: '04.5',
+              title: 'Segurança & Inbox',
+              count: null,
+              hint: 'Kill Switch, Denúncias, PV',
+              accent: 'text-rose-400',
+              ring: 'ring-rose-500 border-rose-500/60',
+            },
+          ] as const
+        ).map((tab) => {
+          const active = subTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setSubTab(tab.id);
+                setSelectedIds([]);
+              }}
+              className={`text-left p-3.5 rounded-2xl border transition cursor-pointer ${
+                active
+                  ? `bg-[var(--surface)] ring-1 ${tab.ring}`
+                  : 'bg-[var(--surface)] border-[var(--border)] hover:border-[var(--accent)]/40'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-mono font-bold text-[var(--muted)]">{tab.step}</span>
+                {tab.count !== null && (
+                  <span className={`text-lg font-black leading-none ${tab.accent}`}>{tab.count}</span>
+                )}
+              </div>
+              <div className="text-xs font-bold text-[var(--foreground)] mt-1 truncate">{tab.title}</div>
+              <div className="text-[10px] text-[var(--muted)] mt-0.5 truncate">{tab.hint}</div>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* BARRA DE BUSCA + AGENDA COMPACTA */}
+      {subTab !== 'SECURITY' && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="relative flex-1 min-w-[220px]">
+            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted)] pointer-events-none">
+              <AnimatedIconsax name="search" size={15} />
+            </span>
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Buscar por nome do grupo, comunidade ou JID..."
+              className="nwa-input !pl-9 text-xs"
+            />
+          </div>
+
+          <div className="flex items-center gap-2">
+            {subTab !== 'COMMUNITIES' && currentTabGroups.length > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setSelectedIds((prev) =>
+                    prev.length === currentTabGroups.length ? [] : currentTabGroups.map((g) => g.id)
+                  )
+                }
+                className="px-3 py-2 rounded-xl text-xs font-semibold bg-[var(--surface)] border border-[var(--border)] text-[var(--foreground)] hover:border-[var(--accent)]/50 cursor-pointer"
+              >
+                {selectedIds.length === currentTabGroups.length ? 'Desmarcar Todos' : 'Selecionar Todos'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowAgenda((v) => !v)}
+              className="px-3 py-2 rounded-xl text-xs font-semibold bg-[var(--surface)] border border-[var(--border)] text-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer flex items-center gap-1.5"
+            >
+              <AnimatedIconsax name="calendar" size={14} className="text-[var(--accent)]" />
+              <span>Agenda ({upcomingEvents.length})</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* AGENDA EXPANSÍVEL */}
+      {showAgenda && subTab !== 'SECURITY' && (
+        <AnimatedCard className={`${cardBg} p-4 space-y-2.5`}>
+          <div className="text-xs font-bold text-[var(--foreground)]">
+            Próximos Eventos Automáticos ({upcomingEvents.length})
+          </div>
+          {upcomingEvents.length === 0 ? (
+            <div className="text-xs text-[var(--muted)]">
+              Nenhum evento agendado no momento (Modo Noturno, Apresentações ou Mensagens Programadas).
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
-              {upcomingEvents.slice(0, 9).map((ev) => {
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
+              {upcomingEvents.slice(0, 6).map((ev) => {
                 const matched = groups.find((g) => g.groupJid === ev.groupJid);
-                const sectionTarget: GroupSectionId =
-                  ev.eventType === 'night_close' || ev.eventType === 'night_open'
-                    ? 'night'
-                    : ev.eventType === 'presentation_expire'
-                    ? 'intro'
-                    : 'engagement';
-                const sevStyle =
-                  ev.severity === 'action'
-                    ? 'bg-rose-500/15 text-rose-400 border-rose-500/30'
-                    : ev.severity === 'warn'
-                    ? 'bg-amber-500/15 text-amber-400 border-amber-500/30'
-                    : 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30';
-                const iconName =
-                  ev.eventType === 'night_close'
-                    ? 'moon'
-                    : ev.eventType === 'night_open'
-                    ? 'sun'
-                    : ev.eventType === 'presentation_expire'
-                    ? 'userTick'
-                    : 'clock';
                 return (
                   <button
                     key={ev.id}
                     type="button"
-                    onClick={() => matched && openGroupAdvanced(matched.id, sectionTarget)}
-                    disabled={!matched}
-                    className="text-left p-3 rounded-xl bg-[var(--surface-secondary)]/60 border border-[var(--border)] hover:border-[var(--accent)]/50 transition cursor-pointer disabled:opacity-60 disabled:cursor-default space-y-1.5"
+                    onClick={() => matched && openGroupAdvanced(matched.id)}
+                    className="text-left p-2.5 rounded-xl bg-[var(--surface-secondary)]/60 border border-[var(--border)] hover:border-[var(--accent)]/50 cursor-pointer text-xs"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-1.5 text-xs font-bold text-[var(--foreground)] truncate">
-                        <AnimatedIconsax name={iconName} size={14} className="text-[var(--accent)] shrink-0" />
-                        <span className="truncate">{ev.title}</span>
-                      </span>
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${sevStyle}`}>
+                      <span className="font-bold text-[var(--foreground)] truncate">{ev.title}</span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[var(--accent)]/15 text-[var(--accent)] shrink-0">
                         {formatMinutesUntil(ev.minutesUntil)}
                       </span>
                     </div>
-                    <div className="text-[11px] font-semibold text-[var(--foreground)]/90 truncate">
-                      {ev.groupName}
-                    </div>
-                    <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--muted)]">
-                      <span className="truncate">{ev.subtitle}</span>
-                      <span className="font-mono shrink-0">{ev.timezone}</span>
-                    </div>
+                    <div className="text-[11px] text-[var(--muted)] truncate mt-0.5">{ev.groupName}</div>
                   </button>
                 );
               })}
             </div>
-          )
-        )}
-      </AnimatedCard>
-
-      {/* SEÇÃO 1: COMUNIDADES */}
-      {(filter === 'ALL' || filter === 'COMMUNITIES') && filteredCommunities.length > 0 && (
-        <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-[var(--foreground)] flex items-center gap-2">
-              <AnimatedIconsax name="people" size={17} className="text-[var(--accent)]" />
-              <span>Comunidades ({filteredCommunities.length})</span>
-            </h3>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {filteredCommunities.map((c) => (
-              <AnimatedCard
-                key={c.id}
-                className={`${cardBg} p-4 flex flex-col justify-between gap-4`}
-              >
-                <div className="space-y-2.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <h4 className="font-bold text-sm text-[var(--foreground)] truncate">{c.name}</h4>
-                      <div className="text-[11px] font-mono text-[var(--muted)] truncate mt-0.5">
-                        {c.waParentJid || 'Comunidade do Workspace'}
-                      </div>
-                    </div>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/30 shrink-0">
-                      {c.groupsCount} grupo(s)
-                    </span>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                    <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 font-semibold">
-                      {c.adminGroupsCount || 0} Admin
-                    </span>
-                    <span className="px-2 py-0.5 rounded-md bg-[var(--surface-secondary)] border border-[var(--border)] text-[var(--muted)]">
-                      {c.totalParticipants || 0} participações
-                    </span>
-                  </div>
-
-                  <div className="text-[11px] text-[var(--muted)] truncate">
-                    Grupo Staff:{' '}
-                    <strong className="text-[var(--foreground)]">
-                      {c.adminGroupName || 'Não definido'}
-                    </strong>
-                  </div>
-                </div>
-
-                <div className="pt-2 border-t border-[var(--separator)] grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <RippleButton
-                    type="button"
-                    variant="secondary"
-                    className="w-full justify-center"
-                    onClick={() => setAdvisorTarget({ type: 'community', community: c })}
-                  >
-                    <AnimatedIconsax name="magic" size={15} />
-                    <span>Sugestão IA</span>
-                  </RippleButton>
-                  <RippleButton
-                    type="button"
-                    className="w-full justify-center"
-                    onClick={() => openEditCommunity(c.id)}
-                  >
-                    <AnimatedIconsax name="setting" size={15} />
-                    <span>Configurações Avançadas</span>
-                  </RippleButton>
-                </div>
-              </AnimatedCard>
-            ))}
-          </div>
-        </section>
+          )}
+        </AnimatedCard>
       )}
 
-      {/* SEÇÃO 2: GRUPOS SINCRONIZADOS */}
-      <section className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-bold text-[var(--foreground)] flex items-center gap-2">
-            <AnimatedIconsax name="message2" size={17} className="text-cyan-400" />
-            <span>
-              {filter === 'ADMIN'
-                ? `Grupos onde Sou Admin / Dono (${filteredGroups.length})`
-                : filter === 'MEMBER'
-                  ? `Grupos onde Sou Somente Usuário (${filteredGroups.length})`
-                  : filter === 'COMMUNITIES'
-                    ? `Grupos de Comunidades (${filteredGroups.length})`
-                    : `Todos os Grupos (${filteredGroups.length})`}
-            </span>
-          </h3>
-        </div>
+      {/* BARRA DE AÇÕES EM MASSA */}
+      {subTab !== 'COMMUNITIES' && subTab !== 'SECURITY' && (
+        <BulkActionBar
+          selectedCount={selectedIds.length}
+          presets={presets}
+          busy={bulkBusy}
+          onEnableBot={() => handleBulkAction('enable_bot')}
+          onDisableBot={() => handleBulkAction('disable_bot')}
+          onSetCategory={(cat) => handleBulkAction('set_category', { groupCategory: cat })}
+          onApplyPreset={(presetId) => handleBulkAction('apply_preset', { presetId })}
+          onClear={() => setSelectedIds([])}
+        />
+      )}
 
-        {loading ? (
-          <AnimatedCard className={`${cardBg} p-10 text-center text-xs text-[var(--muted)]`}>
-            Carregando comunidades e grupos sincronizados...
-          </AnimatedCard>
-        ) : filteredGroups.length === 0 ? (
-          <AnimatedCard className={`${cardBg} p-10 text-center space-y-3`}>
-            <div className="font-bold text-sm text-[var(--foreground)]">
-              Nenhum grupo encontrado para este filtro
-            </div>
-            <div className="text-xs text-[var(--muted)]">
-              {groups.length === 0
-                ? 'Conecte um chip em Chips WhatsApp e clique em "Sincronizar do WhatsApp".'
-                : 'Tente limpar a busca ou selecionar "Todos".'}
-            </div>
-            {groups.length === 0 && onNavigate && (
-              <div className="pt-1 flex justify-center">
-                <RippleButton type="button" onClick={() => onNavigate('multichip')}>
-                  <AnimatedIconsax name="mobileProg" size={15} />
-                  <span>Conectar Chip Agora</span>
-                </RippleButton>
-              </div>
-            )}
-          </AnimatedCard>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {filteredGroups.map((g) => {
-              const kind = getGroupKindBadge(g, adminGroupJids);
-              const role = getRoleBadge(g);
-              const activeFeatures = countActiveFeatures(g.config);
-              return (
-                <AnimatedCard
-                  key={g.id}
-                  className={`${cardBg} p-4 flex flex-col justify-between gap-4`}
-                >
-                  <div className="space-y-2.5 min-w-0">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <h4 className="font-bold text-sm text-[var(--foreground)] truncate">{g.name}</h4>
-                        <div className="text-[11px] font-mono text-[var(--muted)] truncate mt-0.5">
-                          {g.groupJid}
-                        </div>
-                      </div>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${
-                          g.config.botEnabled
-                            ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                            : 'bg-[var(--surface-tertiary)] text-[var(--muted)] border-[var(--border)]'
-                        }`}
-                      >
-                        {g.config.botEnabled ? 'Bot Ativo' : 'Bot Pausado'}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border ${role.cls}`}>
-                        {role.label}
-                      </span>
-                      <span className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border ${kind.cls}`}>
-                        {kind.label}
-                      </span>
-                      <span
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border inline-flex items-center gap-1 ${
-                          g.isLocked
-                            ? 'bg-amber-500/15 text-amber-400 border-amber-500/30'
-                            : 'bg-[var(--surface-secondary)] text-[var(--muted)] border-[var(--border)]'
-                        }`}
-                      >
-                        <AnimatedIconsax name={g.isLocked ? 'lock' : 'unlock'} size={11} />
-                        <span>{g.isLocked ? 'Fechado' : 'Aberto'}</span>
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--muted)]">
-                      <span>{g.participantsCount} participantes</span>
-                      <span>{activeFeatures} módulo(s) ativo(s)</span>
-                    </div>
-
-                    {g.communityName && (
-                      <div className="text-[11px] text-[var(--accent)] truncate">
-                        Comunidade: <strong>{g.communityName}</strong>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="pt-2 border-t border-[var(--separator)] grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <RippleButton
-                      type="button"
-                      variant="secondary"
-                      className="w-full justify-center"
-                      onClick={() => setAdvisorTarget({ type: 'group', group: g })}
-                    >
-                      <AnimatedIconsax name="magic" size={15} />
-                      <span>Sugestão IA</span>
-                    </RippleButton>
-                    <RippleButton
-                      type="button"
-                      variant="secondary"
-                      className="w-full justify-center"
-                      onClick={() => openGroupAdvanced(g.id)}
-                    >
-                      <AnimatedIconsax name="setting" size={15} />
-                      <span>Configurações Avançadas</span>
-                    </RippleButton>
-                  </div>
-                </AnimatedCard>
-              );
-            })}
+      {/* CONTEÚDO DA ABA SELECIONADA */}
+      {subTab === 'SECURITY' ? (
+        <SecurityAndReportsPanel onFeedback={(fb) => setFeedback(fb)} />
+      ) : subTab === 'COMMUNITIES' ? (
+        <CommunitiesTreeView
+          communities={filteredCommunities}
+          groups={groups}
+          onEditCommunity={openEditCommunity}
+          onOpenCommunityAdvisor={(comm) => setAdvisorTarget({ type: 'community', community: comm })}
+          onOpenGroupAdvanced={(id) => openGroupAdvanced(id)}
+          onOpenStudio={(g) => setStudioGroup(g)}
+          onToggleGroupBot={handleToggleGroupBot}
+        />
+      ) : loading ? (
+        <AnimatedCard className={`${cardBg} p-10 text-center text-xs text-[var(--muted)]`}>
+          Carregando grupos sincronizados...
+        </AnimatedCard>
+      ) : currentTabGroups.length === 0 ? (
+        <AnimatedCard className={`${cardBg} p-10 text-center space-y-3`}>
+          <div className="font-bold text-sm text-[var(--foreground)]">
+            {subTab === 'LINKS'
+              ? 'Nenhum grupo classificado como Links & Divulgação ainda'
+              : subTab === 'MEMBER'
+              ? 'Nenhum grupo na aba Apenas Participo'
+              : 'Nenhum grupo encontrado para este filtro'}
           </div>
-        )}
-      </section>
+          <p className="text-xs text-[var(--muted)] max-w-lg mx-auto">
+            {subTab === 'LINKS'
+              ? 'Grupos com "links", "divulgação", "parcerias" no nome são detectados automaticamente — ou você pode alterar a categoria de qualquer grupo pelo seletor direto no card.'
+              : 'Conecte um chip em 02 · Chips WhatsApp e clique em "Sincronizar WhatsApp".'}
+          </p>
+        </AnimatedCard>
+      ) : (
+        <div className="space-y-3">
+          {subTab === 'LINKS' && (
+            <div className="p-3.5 rounded-2xl bg-violet-500/10 border border-violet-500/30 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="text-violet-200">
+                <strong>Central de Grupos de Links &amp; Divulgação:</strong> Grupos ideais para rotacionar suas ofertas e divulgações automáticas.
+              </div>
+              {onNavigate && (
+                <RippleButton type="button" variant="secondary" onClick={() => onNavigate('posts')}>
+                  <AnimatedIconsax name="send" size={14} />
+                  <span>Abrir 07 · Central de Postagens</span>
+                </RippleButton>
+              )}
+            </div>
+          )}
+          {subTab === 'MEMBER' && (
+            <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
+              <strong>Grupos onde você é Apenas Participante:</strong> O bot não executa moderação (ban/apagar) sem permissão de Admin. Se algum destes grupos for de divulgação, mude a categoria no card para <em>Links &amp; Divulgação</em> para usá-lo na Central de Postagens.
+            </div>
+          )}
 
-      {/* 04.4 MULTI-DONOS & ANTI-PV GLOBAL */}
-      <section className="space-y-4">
-        <GlobalOwnerAntiPvPanel />
-      </section>
+          <GroupCardsGrid
+            groups={currentTabGroups}
+            selectedIds={selectedIds}
+            onToggleSelect={toggleSelect}
+            onToggleBot={handleToggleGroupBot}
+            onChangeCategory={handleChangeGroupCategory}
+            onOpenAdvisor={(g) => setAdvisorTarget({ type: 'group', group: g })}
+            onOpenAdvanced={(id) => openGroupAdvanced(id)}
+            onOpenStudio={(g) => setStudioGroup(g)}
+            onNavigatePosts={onNavigate ? () => onNavigate('posts') : undefined}
+            busyGroupId={busyGroupId}
+          />
+        </div>
+      )}
 
-      {/* 04.5 CAIXA DE ENTRADA DO BOT (DM / PV & RESPOSTAS) */}
-      <section className="space-y-4">
-        <PanelInboxPanel />
-      </section>
+      {/* MODAIS */}
+      <GroupIdentityStudioModal
+        group={studioGroup}
+        onClose={() => setStudioGroup(null)}
+        onUpdated={loadData}
+        onFeedback={(fb) => setFeedback(fb)}
+      />
 
-      {/* MODAL AVANÇADO DO GRUPO COM SETAS E TRAVA DE SALVAMENTO */}
       <GroupAdvancedModal
         open={groupModalOpen}
         groups={modalGroupList}
@@ -797,7 +698,6 @@ export function GroupsTab({
         onOpenAiAdvisor={(group) => setAdvisorTarget({ type: 'group', group })}
       />
 
-      {/* MODAL AVANÇADO DA COMUNIDADE COM SETAS E TRAVA DE SALVAMENTO */}
       <CommunityAdvancedModal
         open={commModalOpen}
         mode={commModalMode}
@@ -814,7 +714,6 @@ export function GroupsTab({
         onOpenAiAdvisor={(community) => setAdvisorTarget({ type: 'community', community })}
       />
 
-      {/* CONSULTOR IA DE CONFIGURAÇÃO POR TOM */}
       <AiConfigAdvisorModal
         open={Boolean(advisorTarget)}
         target={advisorTarget}
@@ -825,7 +724,6 @@ export function GroupsTab({
         }}
       />
 
-      {/* DIALOG RESULTADO DE RESET DE LINKS */}
       <AnimatedDialog
         open={Boolean(revokeReport)}
         onClose={() => setRevokeReport(null)}

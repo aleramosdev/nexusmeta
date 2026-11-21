@@ -59,6 +59,8 @@ export const DEFAULT_SYSTEM_COMMANDS: DefaultCommandSeed[] = [
   // =========================================================================
   { commandKey: 'status', triggerName: 'status', aliases: ['estado', 'situacao'], prefix: '!', permission: 'ADMINS', description: 'Mostra o estado de proteções, IA, módulos e horários', category: 'grupo', moduleKey: 'moderation_core' },
   { commandKey: 'painel', triggerName: 'painel', aliases: ['dashboard', 'configbot'], prefix: '!', permission: 'ADMINS', description: 'Exibe resumo executivo, links do painel web e atalhos de gestão', category: 'grupo', moduleKey: 'moderation_core' },
+  { commandKey: 'menuadmin', triggerName: 'menuadmin', aliases: ['adminmenu', 'miniapp', 'gestao'], prefix: '!', permission: 'ADMINS', description: 'Abre o Mini-App interativo exclusivo de administração do grupo', category: 'grupo', moduleKey: 'core' },
+  { commandKey: 'bot', triggerName: 'bot', aliases: ['pausarbot', 'desativarbot', 'ativarbot', 'religarbot'], prefix: '!', permission: 'ADMINS', description: 'Liga ou desliga o bot somente neste grupo (!bot off|on|status)', category: 'grupo', moduleKey: 'core' },
   { commandKey: 'fechar', triggerName: 'fechar', aliases: ['trancar', 'lock'], prefix: '!', permission: 'ADMINS', description: 'Fecha o grupo permitindo mensagens apenas de admins', category: 'grupo', moduleKey: 'moderation_core', requiresBotAdmin: true },
   { commandKey: 'abrir', triggerName: 'abrir', aliases: ['liberar', 'destrancar', 'unlock'], prefix: '!', permission: 'ADMINS', description: 'Reabre o grupo para mensagens de todos os membros', category: 'grupo', moduleKey: 'moderation_core', requiresBotAdmin: true },
   { commandKey: 'promover', triggerName: 'promover', aliases: ['tornaradm', 'elevar'], prefix: '!', permission: 'ADMINS', description: 'Promove o membro marcado a administrador do grupo', category: 'grupo', moduleKey: 'moderation_core', requiresBotAdmin: true },
@@ -83,6 +85,8 @@ export const DEFAULT_SYSTEM_COMMANDS: DefaultCommandSeed[] = [
   { commandKey: 'mute', triggerName: 'mutar', aliases: ['mute', 'silenciar'], prefix: '!', permission: 'ADMINS', description: 'Silencia um membro apagando mensagens temporariamente (!mutar @membro 15)', category: 'moderacao', moduleKey: 'moderation_core' },
   { commandKey: 'desmute', triggerName: 'desmutar', aliases: ['desmute'], prefix: '!', permission: 'ADMINS', description: 'Remove o silenciamento ativo de um membro', category: 'moderacao', moduleKey: 'moderation_core' },
   { commandKey: 'mutados', triggerName: 'mutados', aliases: ['silenciados'], prefix: '!', permission: 'ADMINS', description: 'Lista todos os membros atualmente silenciados no grupo', category: 'moderacao', moduleKey: 'moderation_core' },
+  { commandKey: 'reportar', triggerName: 'reportar', aliases: ['denunciar', 'report'], prefix: '!', permission: 'ALL', description: 'Denuncia uma mensagem/membro para a equipe de administradores', category: 'moderacao', moduleKey: 'moderation_core' },
+  { commandKey: 'resolver', triggerName: 'resolver', aliases: ['fecharreport', 'resolvido'], prefix: '!', permission: 'ADMINS', description: 'Marca um ticket de denúncia REP-XXXX como resolvido ou descartado', category: 'moderacao', moduleKey: 'moderation_core' },
 
   // =========================================================================
   // 4. BLINDAGEM & LISTAS (7)
@@ -94,6 +98,7 @@ export const DEFAULT_SYSTEM_COMMANDS: DefaultCommandSeed[] = [
   { commandKey: 'internacional', triggerName: 'internacional', aliases: ['ddi', 'estrangeiros'], prefix: '!', permission: 'ADMINS', description: 'Liga ou desliga o bloqueio de números estrangeiros', category: 'seguranca', moduleKey: 'shield_media' },
   { commandKey: 'bloquear', triggerName: 'bloquear', aliases: ['rejeitar', 'recusar'], prefix: '!', permission: 'ADMINS', description: 'Bloqueia mídia em revisão (!bloquear REV-XXXX [banir])', category: 'seguranca', moduleKey: 'shield_media' },
   { commandKey: 'antiflood', triggerName: 'antiflood', aliases: ['rajada', 'travaspam'], prefix: '!', permission: 'ADMINS', description: 'Liga ou desliga proteção contra rajada de mensagens', category: 'seguranca', moduleKey: 'anti_spam' },
+  { commandKey: 'panico', triggerName: 'panico', aliases: ['botgeral', 'desativargeral', 'retomargeral', 'desativarpanico', 'killswitch'], prefix: '!', permission: 'OWNER', description: 'Desliga ou religa o bot em TODOS os grupos imediatamente (Kill Switch Geral)', category: 'seguranca', moduleKey: 'core' },
 
   // =========================================================================
   // 5. IA, MENSAGENS, STICKER-CMD & APRESENTAÇÃO (9)
@@ -107,6 +112,7 @@ export const DEFAULT_SYSTEM_COMMANDS: DefaultCommandSeed[] = [
   { commandKey: 'noturno', triggerName: 'noturno', aliases: ['modonoturno', 'dormir'], prefix: '!', permission: 'ADMINS', description: 'Agenda fechamento noturno (!noturno ligar 23:00 07:00)', category: 'automacao', moduleKey: 'night_mode' },
   { commandKey: 'apresentacao', triggerName: 'apresentacao', aliases: ['apresentar', 'boasvindas'], prefix: '!', permission: 'ADMINS', description: 'Configura apresentação obrigatória (!apresentacao ligar 120)', category: 'automacao', moduleKey: 'presentation' },
   { commandKey: 'stickercmd', triggerName: 'stickercmd', aliases: ['figcmd', 'figurinhacmd'], prefix: '!', permission: 'ADMINS', description: 'Vincula uma figurinha respondida a qualquer comando do bot', category: 'automacao', moduleKey: 'auto_sticker' },
+  { commandKey: 'figia', triggerName: 'figia', aliases: ['stickerai', 'figmodelo', 'figestilo'], prefix: '!', permission: 'ALL', description: 'Cria figurinha personalizada escolhendo modelo/estilo (!figia modelos)', category: 'diversao', moduleKey: 'auto_sticker' },
 
   // =========================================================================
   // 6. UTILIDADES, ANOTAÇÕES & AFK (5)

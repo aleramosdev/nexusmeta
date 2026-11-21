@@ -16,6 +16,9 @@ const FaqTutorialsTab = lazy(() =>
 );
 const GroupsTab = lazy(() => import('@/pages/GroupsTab').then((m) => ({ default: m.GroupsTab })));
 const LogsTab = lazy(() => import('@/pages/LogsTab').then((m) => ({ default: m.LogsTab })));
+const McpSetupHubTab = lazy(() =>
+  import('@/pages/McpSetupHubTab').then((m) => ({ default: m.McpSetupHubTab }))
+);
 const ModerationReviewTab = lazy(() =>
   import('@/pages/ModerationReviewTab').then((m) => ({ default: m.ModerationReviewTab }))
 );
@@ -232,6 +235,7 @@ function AppShell() {
           </div>
         }
       >
+        {activeTab === 'mcp_setup' && <McpSetupHubTab onNavigate={handleNavigate} />}
         {activeTab === 'overview' && (
           <OverviewTab
             onNavigate={handleNavigate}

@@ -13,6 +13,7 @@ import {
 } from './groupHelper.js';
 import { jidResolver } from './jidResolver.js';
 import { moderationEngine } from './moderationEngine.js';
+import { botSafetyGuardService } from './botSafetyGuardService.js';
 import { emojiGoldService } from './emojiGoldService.js';
 import { postSchedulerService } from '../posts/postSchedulerService.js';
 import { sendQueue } from './sendQueue.js';
@@ -28,6 +29,8 @@ class GroupScheduler {
   private isTicking = false;
   private resolveSocket: ResolveGroupSocketFn | null = null;
   private reconcileJoinRequestsFn: (() => Promise<void>) | null = null;
+  private readonly nightPreWarningSentDate = new Map<string, string>();
+  private readonly dailySummarySentDate = new Map<string, string>();
 
   public start(
     resolveSocketFn: ResolveGroupSocketFn,
@@ -121,8 +124,11 @@ class GroupScheduler {
 
       let opAllowed = tenantStatusCache.get(row.tenant_id);
       if (opAllowed === undefined) {
-        const op = await tenantService.isOperational(row.tenant_id);
-        opAllowed = op.allowed;
+        const [op, globallyPaused] = await Promise.all([
+          tenantService.isOperational(row.tenant_id),
+          botSafetyGuardService.isGloballyPaused(row.tenant_id),
+        ]);
+        opAllowed = op.allowed && !globallyPaused;
         tenantStatusCache.set(row.tenant_id, opAllowed);
       }
       if (!opAllowed) continue;
@@ -130,6 +136,54 @@ class GroupScheduler {
       const nowHHMM = this.getCurrentTimeInZone(cfg.nightTimezone || 'America/Sao_Paulo');
       const shouldBeClosed = this.isTimeInClosedWindow(nowHHMM, cfg.nightCloseTime, cfg.nightOpenTime);
       const desiredState: 'closed' | 'open' = shouldBeClosed ? 'closed' : 'open';
+
+      // Pré-aviso de fechamento noturno (ex: 10 min antes)
+      const preWarnMins = Number(cfg.nightPreWarningMinutes || 0);
+      if (!shouldBeClosed && preWarnMins > 0 && row.last_night_state !== 'closed') {
+        const minsUntilClose = this.minutesUntilClockTime(nowHHMM, cfg.nightCloseTime);
+        const clockInfo = this.getZoneClockInfo(cfg.nightTimezone || 'America/Sao_Paulo');
+        const warnKey = `${row.tenant_id}:${row.group_jid}`;
+        if (minsUntilClose > 0 && minsUntilClose <= preWarnMins && this.nightPreWarningSentDate.get(warnKey) !== clockInfo.dateStr) {
+          this.nightPreWarningSentDate.set(warnKey, clockInfo.dateStr);
+          const preConn = this.resolveSocket(row.tenant_id, row.group_jid, row.assigned_instance_id);
+          if (preConn) {
+            await sendQueue
+              .sendHumanizedText(
+                preConn.instanceId,
+                preConn.sock,
+                row.group_jid,
+                `🌙 *Aviso de Modo Noturno:* O grupo *${row.name}* será fechado em cerca de *${minsUntilClose} min* (às *${cfg.nightCloseTime}*). Reabertura prevista às *${cfg.nightOpenTime}*.`,
+                { simulateTyping: false }
+              )
+              .catch(() => {});
+          }
+        }
+      }
+
+      // Resumo Diário do Grupo (0-tokens estruturado)
+      if (cfg.dailySummary?.enabled && cfg.dailySummary.sendTime) {
+        const clockInfo = this.getZoneClockInfo(cfg.nightTimezone || 'America/Sao_Paulo');
+        const sumKey = `${row.tenant_id}:${row.group_jid}`;
+        if (clockInfo.hhmm === cfg.dailySummary.sendTime && this.dailySummarySentDate.get(sumKey) !== clockInfo.dateStr) {
+          this.dailySummarySentDate.set(sumKey, clockInfo.dateStr);
+          const sumConn = this.resolveSocket(row.tenant_id, row.group_jid, row.assigned_instance_id);
+          if (sumConn) {
+            const summaryLines = [
+              `📊 *RESUMO DIÁRIO — ${row.name}*`,
+              `📅 Data: ${clockInfo.dateStr.split('-').reverse().join('/')}`,
+              `👥 Participantes monitorados: *${Number(row.participants_count || 0)}*`,
+              cfg.antiLinkMode !== 'off' ? `🛡️ Blindagem Anti-Link ativa (${cfg.antiLinkMode})` : '',
+              cfg.nightModeEnabled ? `🌙 Modo Noturno: fecha ${cfg.nightCloseTime} • abre ${cfg.nightOpenTime}` : '',
+              `\n💡 Digite \`!menu\` para abrir o Mini-App interativo ou \`!top\` para conferir o ranking de engajamento.`,
+            ]
+              .filter(Boolean)
+              .join('\n');
+            await sendQueue
+              .sendHumanizedText(sumConn.instanceId, sumConn.sock, row.group_jid, summaryLines, { simulateTyping: false })
+              .catch(() => {});
+          }
+        }
+      }
 
       if (row.last_night_state === desiredState) continue;
 
@@ -207,8 +261,11 @@ class GroupScheduler {
     const nowMs = Date.now();
 
     for (const member of pendingRows) {
-      const op = await tenantService.isOperational(member.tenant_id);
-      if (!op.allowed) continue;
+      const [op, globallyPaused] = await Promise.all([
+        tenantService.isOperational(member.tenant_id),
+        botSafetyGuardService.isGloballyPaused(member.tenant_id),
+      ]);
+      if (!op.allowed || globallyPaused) continue;
 
       const group = await getGroupRecord(member.tenant_id, member.group_jid);
       if (!group ||!group.config.botEnabled ||!group.config.presentationEnabled) continue;
@@ -402,8 +459,11 @@ class GroupScheduler {
     const rows = await automationRepository.listActiveScheduledMessagesWithGroup().catch(() => []);
 
     for (const row of rows) {
-      const allowed = await tenantService.isOperational(row.tenant_id);
-      if (!allowed.allowed) continue;
+      const [allowed, globallyPaused] = await Promise.all([
+        tenantService.isOperational(row.tenant_id),
+        botSafetyGuardService.isGloballyPaused(row.tenant_id),
+      ]);
+      if (!allowed.allowed || globallyPaused) continue;
 
       const clock = this.getZoneClockInfo(row.timezone || 'America/Sao_Paulo');
       if (row.last_sent_date === clock.dateStr) continue;
@@ -486,8 +546,11 @@ class GroupScheduler {
     const dueGroups = await automationRepository.listDueInviteRotationGroups(15).catch(() => []);
 
     for (const row of dueGroups) {
-      const op = await tenantService.isOperational(row.tenant_id);
-      if (!op.allowed) continue;
+      const [op, globallyPaused] = await Promise.all([
+        tenantService.isOperational(row.tenant_id),
+        botSafetyGuardService.isGloballyPaused(row.tenant_id),
+      ]);
+      if (!op.allowed || globallyPaused) continue;
 
       const conn = this.resolveSocket(row.tenant_id, row.group_jid, row.assigned_instance_id);
       if (!conn) continue;

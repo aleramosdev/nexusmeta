@@ -201,6 +201,8 @@ CREATE TABLE IF NOT EXISTS whatsapp_groups (
   invite_auto_rotate_hours INTEGER NOT NULL DEFAULT 0,
   invite_auto_revoke_leak INTEGER NOT NULL DEFAULT 0,
   invite_last_reason TEXT NULL,
+  group_category TEXT NOT NULL DEFAULT 'admin_managed',
+  custom_tags_json TEXT NULL,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   UNIQUE (tenant_id, group_jid)
 );
@@ -232,6 +234,7 @@ CREATE TABLE IF NOT EXISTS community_members (
   reviewed_at DATETIME NULL,
   warns_count INTEGER NOT NULL DEFAULT 0,
   last_warn_at DATETIME NULL,
+  trust_score INTEGER NOT NULL DEFAULT 60,
   UNIQUE (tenant_id, group_jid, member_jid)
 );
 CREATE INDEX IF NOT EXISTS idx_members_status ON community_members (tenant_id, presentation_status, deadline_at);
@@ -1139,3 +1142,24 @@ CREATE TABLE IF NOT EXISTS group_rental_history (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_rental_hist_group ON group_rental_history (tenant_id, group_jid, created_at);
+
+CREATE TABLE IF NOT EXISTS group_reports (
+  id TEXT PRIMARY KEY,
+  ticket_code TEXT NOT NULL,
+  tenant_id TEXT NOT NULL,
+  group_jid TEXT NOT NULL,
+  group_name TEXT NULL,
+  reporter_jid TEXT NOT NULL,
+  reporter_name TEXT NULL,
+  reported_jid TEXT NULL,
+  reported_name TEXT NULL,
+  reason TEXT NOT NULL,
+  message_excerpt TEXT NULL,
+  status TEXT NOT NULL DEFAULT 'OPEN',
+  resolved_by TEXT NULL,
+  resolution_note TEXT NULL,
+  resolved_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (tenant_id, ticket_code)
+);
+CREATE INDEX IF NOT EXISTS idx_reports_group_status ON group_reports (tenant_id, group_jid, status, created_at);

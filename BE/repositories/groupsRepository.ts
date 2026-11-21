@@ -175,6 +175,30 @@ export class GroupsRepository extends BaseRepository {
     ]);
   }
 
+  public async updateGroupClassification(params: {
+    tenantId: string;
+    groupId: string;
+    groupCategory: string;
+    customTagsJson: string;
+    configJson?: string;
+  }): Promise<void> {
+    if (params.configJson !== undefined) {
+      await this.run(
+        `UPDATE whatsapp_groups
+         SET group_category = ?, custom_tags_json = ?, config_json = ?
+         WHERE id = ? AND tenant_id = ?`,
+        [params.groupCategory, params.customTagsJson, params.configJson, params.groupId, params.tenantId]
+      );
+      return;
+    }
+    await this.run(
+      `UPDATE whatsapp_groups
+       SET group_category = ?, custom_tags_json = ?
+       WHERE id = ? AND tenant_id = ?`,
+      [params.groupCategory, params.customTagsJson, params.groupId, params.tenantId]
+    );
+  }
+
   public async updateTenantGlobalSettings(tenantId: string, settingsJson: string): Promise<void> {
     await this.run(`UPDATE tenants SET global_settings_json = ? WHERE id = ?`, [settingsJson, tenantId]);
   }

@@ -36,6 +36,7 @@ describe('configCopyHelper', () => {
       nightCloseTime: '22:30',
       nightOpenTime: '06:30',
       nightTimezone: 'America/Fortaleza',
+      nightPreWarningMinutes: 0,
     });
 
     const applied = applyGroupConfigPatch(targetRaw, patch);
@@ -59,6 +60,9 @@ describe('configCopyHelper', () => {
       'ai',
       'templates',
       'modules',
+      'miniapp',
+      'stickers',
+      'captcha_scam',
     ]);
     expect(normalizeCopySections(['invalid'])).toEqual([
       'ops',

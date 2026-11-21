@@ -59,6 +59,42 @@ export interface GroupTemplates {
 
 export type ProtectionPenalty = 'delete' | 'warn' | 'delete_warn' | 'strike' | 'mute' | 'kick';
 
+export type GroupCategory =
+  | 'community_hub'
+  | 'admin_managed'
+  | 'links_promo'
+  | 'staff_ops'
+  | 'member_only'
+  | 'vip_paid';
+
+export type StickerModelStyle =
+  | 'die_cut_clean'
+  | 'meme_impact'
+  | 'neon_cyber'
+  | 'minimal_badge'
+  | 'brat_aesthetic'
+  | 'chibi_3d'
+  | 'anime_pop'
+  | 'cartoon_pop';
+
+export interface EmergencyKillSwitchState {
+  active: boolean;
+  activatedAt?: string | null;
+  activatedBy?: string | null;
+  reason?: string | null;
+  channel?: 'whatsapp' | 'panel' | 'auto_guard' | null;
+}
+
+export interface SavedGroupPreset {
+  id: string;
+  name: string;
+  description?: string;
+  category?: GroupCategory;
+  sections: string[];
+  configPatch: Partial<GroupConfig>;
+  createdAt: string;
+}
+
 export interface ShopCustomItem {
   id: string;
   code: string;
@@ -349,6 +385,44 @@ export interface GroupConfig {
     byCategory?: Record<string, number>;
     byCommand?: Record<string, number>;
   };
+
+  // === SUPER-UPGRADE v2: Classificação, Mini-App, Figurinhas, IA Dual, Captcha & Anti-Scam ===
+  groupCategory?: GroupCategory;
+  groupCategoryManual?: boolean;
+  customTags?: string[];
+  miniApp?: {
+    enabled: boolean;
+    allowAdminWebLink: boolean;
+    allowMemberWebLink: boolean;
+  };
+  stickerStyleDefault?: StickerModelStyle;
+  allowAiStickerCommandsForMembers?: boolean;
+  aiBehavior?: {
+    memberTone: string;
+    adminTone: string;
+    memoryWindow: number;
+    maxReplyChars: number;
+    reactWithEmoji: boolean;
+    antiLoopMaxReplies15s: number;
+  };
+  entryCaptcha?: {
+    enabled: boolean;
+    mode: 'math' | 'keyword';
+    timeoutSeconds: number;
+    actionOnFail: 'kick' | 'warn_only' | 'notify_admins';
+  };
+  antiScam?: {
+    enabled: boolean;
+    minTrustScoreForLinks: number;
+    blockShorteners: boolean;
+    penalty: ProtectionPenalty;
+  };
+  nightPreWarningMinutes?: number;
+  dailySummary?: {
+    enabled: boolean;
+    sendTime: string;
+    minMessages: number;
+  };
 }
 
 export interface TenantOnboardingState {
@@ -380,6 +454,8 @@ export interface TenantGlobalSettings {
     byCategory?: Record<string, number>;
     byCommand?: Record<string, number>;
   };
+  emergencyKillSwitch?: EmergencyKillSwitchState;
+  savedGroupPresets?: SavedGroupPreset[];
 }
 
 export interface Tenant {

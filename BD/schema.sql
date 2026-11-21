@@ -201,6 +201,8 @@ CREATE TABLE IF NOT EXISTS whatsapp_groups (
   invite_auto_rotate_hours INT NOT NULL DEFAULT 0,
   invite_auto_revoke_leak BOOLEAN NOT NULL DEFAULT FALSE,
   invite_last_reason VARCHAR(255) NULL,
+  group_category VARCHAR(32) NOT NULL DEFAULT 'admin_managed',
+  custom_tags_json TEXT NULL,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY uniq_tenant_group (tenant_id, group_jid),
   INDEX idx_groups_community (community_id),
@@ -232,6 +234,7 @@ CREATE TABLE IF NOT EXISTS community_members (
   reviewed_at DATETIME NULL,
   warns_count INT NOT NULL DEFAULT 0,
   last_warn_at DATETIME NULL,
+  trust_score INT NOT NULL DEFAULT 60,
   UNIQUE KEY uniq_member_group (tenant_id, group_jid, member_jid),
   INDEX idx_members_status (tenant_id, presentation_status, deadline_at),
   INDEX idx_members_phone (tenant_id, community_id, member_phone)
@@ -1152,4 +1155,25 @@ CREATE TABLE IF NOT EXISTS group_rental_history (
   renewed_by VARCHAR(120) NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   INDEX idx_rental_hist_group (tenant_id, group_jid, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS group_reports (
+  id VARCHAR(64) PRIMARY KEY,
+  ticket_code VARCHAR(32) NOT NULL,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  group_name VARCHAR(255) NULL,
+  reporter_jid VARCHAR(120) NOT NULL,
+  reporter_name VARCHAR(180) NULL,
+  reported_jid VARCHAR(120) NULL,
+  reported_name VARCHAR(180) NULL,
+  reason TEXT NOT NULL,
+  message_excerpt TEXT NULL,
+  status ENUM('OPEN', 'RESOLVED', 'DISMISSED') NOT NULL DEFAULT 'OPEN',
+  resolved_by VARCHAR(180) NULL,
+  resolution_note TEXT NULL,
+  resolved_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_report_code (tenant_id, ticket_code),
+  INDEX idx_reports_group_status (tenant_id, group_jid, status, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

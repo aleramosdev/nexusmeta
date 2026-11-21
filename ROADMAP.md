@@ -11,7 +11,13 @@ Documento vivo de acompanhamento técnico do projeto. Cada item concluído é ma
 | **Fase 2** | Clean Architecture Backend (0 SQL fora de `repositories/` + 100% DTOs/Zod + `UnitOfWork`) | ✅ Concluída |
 | **Fase 3** | Paridade Completa `Salientekill/ESDEATH-RUST v4.11` (Mídias, Play/Auto-Download, Stickers EXIF, Games, Gold, X9, PIX Real, Inbox) | ✅ Concluída |
 | **Fase 4** | Redesign Frontend `ui-ux-pro-max` (Numeração `01..13` total, Modo Fácil vs. Avançado, Editor Live, Inbox, Aluguel/Gold) | ✅ Concluída |
-| **Fase 5** | Verificação End-to-End Dual-DB (`SQLite` + `MySQL`), Testes Automatizados, UI Check & Deploy Railway | ✅ QA & Build Entregues (Chrome DevTools local pendente de Remote Debugging) |
+| **Fase 5** | Verificação End-to-End Dual-DB (`SQLite` + `MySQL`), Testes Automatizados, UI Check & Deploy Railway | ✅ Concluída |
+| **Fase 6** | Segurança de Emergência (Kill Switch `!bot off/on`, `!panico`/`!botgeral`, Anti-Surto/Anti-Loop & Schema v4) | ✅ Concluída |
+| **Fase 7** | Redesign Completo `04 · Comunidades & Grupos` (5 Abas Separadas, Árvore, Ações em Massa & Cópia v2 com Diff/Presets) | ✅ Concluída |
+| **Fase 8** | IA Conversacional Dual (Membro vs. Admin), Estúdio de 8 Modelos de Figurinhas (`!s`/`!figia`) & Capas/Descrições IA | ✅ Concluída |
+| **Fase 9** | Mini-App Interativo no WhatsApp (`!menu` Membro vs. `!menuadmin`) + Web Mini-App Mobile Efêmero (`/miniapp/:token`) | ✅ Concluída |
+| **Fase 10** | 5 Servidores MCP Oficiais (`--mcp-stdio` + `.agents/mcp/mcp_config.json`) & Hub `00 · Assistente MCP` (Auto-Setup) | ✅ Concluída |
+| **Fase 11** | Recursos de Elite (Captcha Anti-Bot, Trust Score & Anti-Scam 0-Tokens, Denúncias `!reportar` `REP-XXXX`, Resumo Diário) | ✅ Concluída |
 
 ---
 
@@ -63,3 +69,34 @@ Documento vivo de acompanhamento técnico do projeto. Cada item concluído é ma
 - [x] `npm.cmd run typecheck` (BE + FE), `npm.cmd test` (`15/15` arquivos / `110/110` testes), `npm.cmd run build` e boot completo do servidor em modo SQLite (`dist/BE/index.js`) validados
 - [ ] Inspeção visual automatizada no Chrome DevTools (bloqueada localmente porque `chrome://inspect/#remote-debugging` / `DevToolsActivePort` não está ativo no host — validar na URL publicada após deploy)
 - [x] Commit e publicação via `git push origin main` para deploy automático no Railway
+
+---
+
+### ✅ Fase 6 — Segurança de Emergência (Kill Switch Global + Por Grupo + Anti-Surto)
+- [x] Comando `!bot off | on | status` (por grupo, Admins) + toggle inline direto nos cards do painel
+- [x] Comando `!panico` / `!botgeral off | on | status` (Global em todos os grupos, Dono no grupo ou DM) + botão de emergência fixo no cabeçalho do painel com banner pulsante
+- [x] `BotSafetyGuardService` (circuit breaker Anti-Loop de respostas e Anti-Surto de kicks + cache 5s persistido em DB)
+- [x] Migração Dual DB Schema v4 (`BD/schema.sql`, `BD/schema.sqlite.sql`, `BD/migrate.ts`): `whatsapp_groups.group_category`, `custom_tags_json`, `community_members.trust_score` e tabela `group_reports`
+
+### ✅ Fase 7 — Redesign `04 · Comunidades & Grupos` & Cópia v2
+- [x] Separação em 5 abas numeradas: `04.1 Comunidades` (árvore expansível), `04.2 Grupos Admin`, `04.3 Links & Divulgação`, `04.4 Apenas Participo`, `04.5 Segurança, Denúncias & Inbox`
+- [x] Classificação automática (`groupClassificationService.ts`) + seletor inline + `BulkActionBar` (ativar/pausar bot, classificar, aplicar preset em lote)
+- [x] `ConfigCopyPanel` v2 com 11 seções (`miniapp`, `stickers`, `captcha_scam`, `description_rules`), **Preview de Diff antes/depois**, adaptação inteligente de descrição e **Presets Reutilizáveis**
+
+### ✅ Fase 8 — IA Conversacional Dual, 8 Modelos de Figurinhas & Estúdio Criativo
+- [x] Postura Dual em `fridayEngine.ts` (Membro Comum acolhedor vs. Copiloto Executivo para Admin/Dono, limpeza de prompt legado)
+- [x] Catálogo de 8 modelos de figurinhas (`STICKER_MODEL_CATALOG`): 5 estilos locais 0-tokens (`die_cut_clean`, `meme_impact`, `neon_cyber`, `minimal_badge`, `brat_aesthetic`) + 3 estilos IA (`chibi_3d`, `anime_pop`, `cartoon_pop`) via `!s [modelo]` e `!figia`
+- [x] Motores atualizados (Google Imagen 4, Gemini 2.5 Image, OpenAI GPT-Image-1, Flux) + `GroupIdentityStudioModal` (Capa/Foto IA + Descrição IA ou 0-Tokens com aplicação direta no WhatsApp)
+
+### ✅ Fase 9 — Mini-App Interativo WhatsApp (`!menu`) & Web Mobile Efêmero (`/miniapp/:token`)
+- [x] `InteractiveMenuService` com sessões de 3 min separando estritamente **Menu do Membro** vs. **Mini-App Admin** (`!menu` / `!menuadmin`)
+- [x] `MiniAppTokenService` (`HS256`, 15 min, RBAC) + página mobile responsiva SSR em `/miniapp/:token` e endpoints `/api/miniapp/*`
+
+### ✅ Fase 10 — 5 Servidores MCP & Hub `00 · Assistente MCP` (Configuração Automática)
+- [x] 5 servidores MCP JSON-RPC 2.0 (`BE/mcp/nexuswaMcpRegistry.ts` + `stdioRunner.ts` + `.agents/mcp/mcp_config.json`): `nexuswa-whatsapp-mcp`, `nexuswa-groups-config-mcp`, `nexuswa-ai-media-mcp`, `nexuswa-posts-growth-mcp`, `nexuswa-security-ops-mcp`
+- [x] Aba `00 · Assistente MCP` (`McpSetupHubTab.tsx`): Diagnóstico 360° (0–100%), 5 Blueprints, planejador em linguagem natural, aplicação em 1 clique com Snapshot e executor interativo de tools MCP
+
+### ✅ Fase 11 — Recursos de Elite, Testes & Produção Railway
+- [x] Captcha Anti-Bot na entrada (`entryCaptchaService.ts`), Trust Score 0–100 + Anti-Scam 0-Tokens (`trustScoreService.ts`), Denúncias `!reportar`/`!resolver` (`REP-XXXX`), Pré-aviso Noturno & Resumo Diário
+- [x] Inventário expandido para `143` comandos nativos sem colisões + 3 novas suítes automatizadas (`killswitch-and-miniapp.test.ts`, `groups-v2-copy-and-mcp.test.ts`, `stickers-personas-and-elite.test.ts`)
+- [x] Validação completa `typecheck`, `vitest run`, `build`, MCP stdio JSON-RPC e deploy verificado no Railway

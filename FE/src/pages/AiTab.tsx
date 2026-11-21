@@ -121,6 +121,17 @@ export function AiTab({
 
   const [usageBreakdown, setUsageBreakdown] = useState<AiUsageBreakdown | null>(null);
   const [usageDays, setUsageDays] = useState(30);
+  const [stickerModels, setStickerModels] = useState<
+    Array<{
+      id: string;
+      label: string;
+      shortTag: string;
+      category: 'local_free' | 'ai_generative';
+      description: string;
+      aliases: string[];
+      accentColor: string;
+    }>
+  >([]);
 
   interface RagDocItem {
     id: string;
@@ -194,6 +205,9 @@ export function AiTab({
     loadConfig();
     loadRagDocs();
     loadUsageBreakdown(usageDays);
+    apiFetch<{ models: any[] }>('/api/ai/sticker-models')
+      .then((res) => setStickerModels(res.models || []))
+      .catch(() => {});
   }, []);
 
   const handleRagFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -697,9 +711,11 @@ export function AiTab({
                       }
                       className="w-full px-3 py-2 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-[var(--foreground)]"
                     >
-                      <option value="auto_best">Automático (Melhor IA: Google Gemini Image → Imagen 3 → DALL-E 3 → Flux Pro)</option>
+                      <option value="auto_best">Automático (Melhor IA: Imagen 4 → Gemini Image → GPT-Image-1 → Flux)</option>
+                      <option value="google_imagen_4">Google Imagen 4 (Alta Definição 2026)</option>
                       <option value="google_gemini_image">Google Gemini 2.5 Flash Image (Nano Banana)</option>
-                      <option value="google_imagen_3">Google Imagen 3 (Alta Definição)</option>
+                      <option value="google_imagen_3">Google Imagen 3 (Clássico)</option>
+                      <option value="openai_gpt_image">OpenAI GPT-Image-1 (usa chave OpenAI do cofre)</option>
                       <option value="openai_dalle3">OpenAI DALL-E 3 (usa chave OpenAI do cofre)</option>
                       <option value="flux_pro">Flux Pro Realism &amp; Art (Sem consumir cota)</option>
                     </select>
@@ -898,6 +914,48 @@ export function AiTab({
                     ))}
                   </div>
                 )}
+
+                {stickerModels.length > 0 && (
+                  <div className="pt-3 border-t border-[var(--border)] space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-[var(--foreground)]">
+                        Catálogo de 8 Modelos de Figurinha no WhatsApp (!s [modelo] / !figia)
+                      </span>
+                      <span className="text-[10px] text-[var(--muted)]">Digite !s modelos no grupo</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {stickerModels.map((m) => (
+                        <div
+                          key={m.id}
+                          className="p-2.5 rounded-xl bg-[var(--field-background)] border border-[var(--border)] space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold text-[var(--foreground)] flex items-center gap-1.5">
+                              <span
+                                className="w-2.5 h-2.5 rounded-full shrink-0"
+                                style={{ backgroundColor: m.accentColor }}
+                              />
+                              <span>{m.label}</span>
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                m.category === 'local_free'
+                                  ? 'bg-emerald-500/15 text-emerald-400'
+                                  : 'bg-fuchsia-500/15 text-fuchsia-300'
+                              }`}
+                            >
+                              {m.shortTag}
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-[var(--muted)] leading-snug">{m.description}</div>
+                          <div className="text-[10px] font-mono text-[var(--accent)]">
+                            !s {m.aliases[0] || m.id}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </AnimatedCard>
@@ -908,10 +966,25 @@ export function AiTab({
       {activeSubTab === 'personalidade' && (
         <AnimatedCard className={`p-6 ${cardBg} space-y-5`}>
           <div>
-            <h2 className="text-base font-bold">Jeito de Falar, Humor & Regras</h2>
+            <h2 className="text-base font-bold">Jeito de Falar, Postura Dual (Membro vs. Admin) &amp; Regras</h2>
             <p className="text-xs text-[var(--muted)]">
               Ajuste o tom de voz, tamanho das respostas, bordões e o que a IA nunca deve responder.
             </p>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+            <div className="space-y-1">
+              <div className="font-bold text-emerald-300">👥 Modo Conversa com Membros Comuns</div>
+              <p className="text-[11px] text-[var(--muted)] leading-relaxed">
+                A IA responde com empatia, respeito e naturalidade, orienta sobre regras, sugere <code>!menu</code> e nunca revela dados internos de administração ou configurações sensíveis.
+              </p>
+            </div>
+            <div className="space-y-1">
+              <div className="font-bold text-cyan-300">🛡️ Modo Copiloto para Admins &amp; Donos</div>
+              <p className="text-[11px] text-[var(--muted)] leading-relaxed">
+                Quando um Admin ou Dono chama a IA, ela adota postura executiva e direta, sugerindo comandos rápidos (<code>!bot off</code>, <code>!fechar</code>, <code>!menuadmin</code>, <code>!resolver</code>) e protegida por Anti-Loop automático.
+              </p>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">

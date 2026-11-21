@@ -6,9 +6,17 @@ import {
   copyCommunityConfigBodyDto,
   copyGroupConfigBodyDto,
   createCommunityBodyDto,
+  createGroupPresetBodyDto,
   createScheduledMessageBodyDto,
+  emergencyKillSwitchBodyDto,
   emptyBodyDto,
   emptyQueryDto,
+  generateGroupDescriptionBodyDto,
+  generateGroupImageBodyDto,
+  groupBotToggleBodyDto,
+  groupBulkActionBodyDto,
+  groupClassificationBodyDto,
+  groupCopyPreviewBodyDto,
   groupEngagementQueryDto,
   groupInboxMsgIdParamDto,
   groupInboxQueryDto,
@@ -18,8 +26,10 @@ import {
   groupStrikeMemberParamsDto,
   idParamDto,
   joinRequestsActionBodyDto,
+  listReportsQueryDto,
   profilePictureBodyDto,
   recentMessagesQueryDto,
+  resolveReportBodyDto,
   schedIdParamDto,
   sendGroupMessageBodyDto,
   sendHistoryBodyDto,
@@ -116,10 +126,61 @@ router.post(
   asyncHandler(groupsController.replyInboxMessage.bind(groupsController))
 );
 router.post(
+  '/copy-config/preview',
+  requireActiveSubscription,
+  validateRequest({ body: groupCopyPreviewBodyDto }),
+  asyncHandler(groupsController.previewCopyGroupConfig.bind(groupsController))
+);
+router.post(
   '/copy-config',
   requireActiveSubscription,
   validateRequest({ body: copyGroupConfigBodyDto }),
   asyncHandler(groupsController.copyGroupConfig.bind(groupsController))
+);
+router.get(
+  '/emergency-killswitch',
+  validateRequest({ query: emptyQueryDto }),
+  asyncHandler(groupsController.getEmergencyStatus.bind(groupsController))
+);
+router.post(
+  '/emergency-killswitch',
+  requireActiveSubscription,
+  validateRequest({ body: emergencyKillSwitchBodyDto }),
+  asyncHandler(groupsController.setEmergencyKillSwitch.bind(groupsController))
+);
+router.post(
+  '/bulk-action',
+  requireActiveSubscription,
+  validateRequest({ body: groupBulkActionBodyDto }),
+  asyncHandler(groupsController.executeBulkGroupAction.bind(groupsController))
+);
+router.get(
+  '/presets',
+  validateRequest({ query: emptyQueryDto }),
+  asyncHandler(groupsController.listGroupPresets.bind(groupsController))
+);
+router.post(
+  '/presets',
+  requireActiveSubscription,
+  validateRequest({ body: createGroupPresetBodyDto }),
+  asyncHandler(groupsController.createGroupPreset.bind(groupsController))
+);
+router.delete(
+  '/presets/:id',
+  requireActiveSubscription,
+  validateRequest({ params: idParamDto }),
+  asyncHandler(groupsController.deleteGroupPreset.bind(groupsController))
+);
+router.get(
+  '/reports',
+  validateRequest({ query: listReportsQueryDto }),
+  asyncHandler(groupsController.listGroupReports.bind(groupsController))
+);
+router.patch(
+  '/reports/:id',
+  requireActiveSubscription,
+  validateRequest({ params: idParamDto, body: resolveReportBodyDto }),
+  asyncHandler(groupsController.resolveGroupReport.bind(groupsController))
 );
 
 router.get(
@@ -132,6 +193,32 @@ router.patch(
   requireActiveSubscription,
   validateRequest({ params: idParamDto, body: updateGroupBodyDto }),
   asyncHandler(groupsController.updateGroup.bind(groupsController))
+);
+router.post(
+  '/:id/bot-toggle',
+  requireActiveSubscription,
+  validateRequest({ params: idParamDto, body: groupBotToggleBodyDto }),
+  asyncHandler(groupsController.toggleGroupBot.bind(groupsController))
+);
+router.patch(
+  '/:id/classification',
+  requireActiveSubscription,
+  validateRequest({ params: idParamDto, body: groupClassificationBodyDto }),
+  asyncHandler(groupsController.updateGroupClassification.bind(groupsController))
+);
+router.post(
+  '/:id/generate-image',
+  requireActiveSubscription,
+  aiRateLimiter,
+  validateRequest({ params: idParamDto, body: generateGroupImageBodyDto }),
+  asyncHandler(groupsController.generateGroupImage.bind(groupsController))
+);
+router.post(
+  '/:id/generate-description',
+  requireActiveSubscription,
+  aiRateLimiter,
+  validateRequest({ params: idParamDto, body: generateGroupDescriptionBodyDto }),
+  asyncHandler(groupsController.generateGroupDescription.bind(groupsController))
 );
 router.post(
   '/:id/setting',

@@ -2,6 +2,7 @@ import { v4 as uuidv4 } from 'uuid';
 import sharp from 'sharp';
 import { aiRepository } from '../../repositories/aiRepository.js';
 import { resilientFetch } from '../../shared/resilience/httpResilience.js';
+import type { StickerModelStyle } from '../../types/index.js';
 import { cryptoService } from '../security/cryptoService.js';
 import { tenantService } from '../tenantService.js';
 
@@ -18,9 +19,116 @@ export type StickerExpression =
 export type AiImageEngine =
   | 'auto_best'
   | 'google_gemini_image'
+  | 'google_imagen_4'
   | 'google_imagen_3'
+  | 'openai_gpt_image'
   | 'openai_dalle3'
   | 'flux_pro';
+
+export interface StickerModelSpec {
+  id: StickerModelStyle;
+  label: string;
+  shortTag: string;
+  category: 'local_free' | 'ai_generative';
+  description: string;
+  aliases: string[];
+  accentColor: string;
+  promptHintEn?: string;
+}
+
+export const STICKER_MODEL_CATALOG: StickerModelSpec[] = [
+  {
+    id: 'die_cut_clean',
+    label: 'Recorte Clássico Die-Cut',
+    shortTag: '0 Tokens',
+    category: 'local_free',
+    description: 'Contorno branco profissional de adesivo oficial + sombra suave preservando 100% da foto.',
+    aliases: ['classico', 'diecut', 'recorte', 'branco', 'padrao', '1'],
+    accentColor: '#10b981',
+  },
+  {
+    id: 'meme_impact',
+    label: 'Meme Clássico (Impact)',
+    shortTag: '0 Tokens',
+    category: 'local_free',
+    description: 'Legenda viral topo/rodapé em fonte negrito branca com contorno preto forte.',
+    aliases: ['meme', 'impact', 'legenda', 'zoeira', '2'],
+    accentColor: '#f59e0b',
+  },
+  {
+    id: 'neon_cyber',
+    label: 'Moldura Neon Gamer',
+    shortTag: '0 Tokens',
+    category: 'local_free',
+    description: 'Brilho neon futurista adaptado à paleta dominante da foto com acabamento dark.',
+    aliases: ['neon', 'cyber', 'gamer', 'brilho', '3'],
+    accentColor: '#a855f7',
+  },
+  {
+    id: 'minimal_badge',
+    label: 'Selo Redondo Minimalista',
+    shortTag: '0 Tokens',
+    category: 'local_free',
+    description: 'Recorte circular elegante estilo selo/badge corporativo ou VIP.',
+    aliases: ['redondo', 'circulo', 'selo', 'minimal', 'minimalista', '4'],
+    accentColor: '#38bdf8',
+  },
+  {
+    id: 'brat_aesthetic',
+    label: 'Brat / Tipográfico Viral',
+    shortTag: '0 Tokens',
+    category: 'local_free',
+    description: 'Figurinha textual minimalista estilo Brat/TTP de alto impacto para frases rápidas.',
+    aliases: ['brat', 'texto', 'ttp', 'viral', '5'],
+    accentColor: '#84cc16',
+  },
+  {
+    id: 'chibi_3d',
+    label: 'Chibi 3D / Pixar IA',
+    shortTag: 'IA Generativa',
+    category: 'ai_generative',
+    description: 'Recria o rosto/tema em mascote 3D estilo Pixar/Disney expressivo para figurinha.',
+    aliases: ['chibi', '3d', 'pixar', 'boneco', '6'],
+    accentColor: '#ec4899',
+    promptHintEn:
+      'Cute expressive 3D Pixar-style chibi WhatsApp sticker character with thick clean white die-cut sticker outline, isolated centered bust, vivid colors, expressive face, studio lighting',
+  },
+  {
+    id: 'anime_pop',
+    label: 'Anime / Mangá Cel-Shading IA',
+    shortTag: 'IA Generativa',
+    category: 'ai_generative',
+    description: 'Transforma em ilustração anime moderna vibrante com contornos nítidos de figurinha.',
+    aliases: ['anime', 'manga', 'otaku', 'desenho', '7'],
+    accentColor: '#6366f1',
+    promptHintEn:
+      'Vibrant modern anime cel-shaded WhatsApp reaction sticker, thick clean white die-cut sticker border, bold expressive eyes, dynamic pop colors, crisp vector-like anime linework',
+  },
+  {
+    id: 'cartoon_pop',
+    label: 'Cartoon Pop / HQ IA',
+    shortTag: 'IA Generativa',
+    category: 'ai_generative',
+    description: 'Arte estilo quadrinhos/pop art com traço forte e cores vibrantes.',
+    aliases: ['cartoon', 'hq', 'pop', 'quadrinhos', 'comic', '8'],
+    accentColor: '#ef4444',
+    promptHintEn:
+      'Vibrant pop-art comic book style WhatsApp sticker illustration, bold ink outlines, halftone texture accents, thick white die-cut border, fun expressive character',
+  },
+];
+
+export function resolveStickerModelStyle(raw?: string | null): StickerModelStyle | null {
+  if (!raw) return null;
+  const clean = String(raw)
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  const found = STICKER_MODEL_CATALOG.find(
+    (s) => s.id === clean || s.aliases.includes(clean)
+  );
+  return found ? found.id : null;
+}
 
 export type AiVisualStyle =
   | 'realistic_photo'
@@ -302,7 +410,7 @@ async function tryGenerateWithGoogleImagen(
   apiKey: string,
   prompt: string
 ): Promise<{ png: Buffer; modelUsed: string } | null> {
-  const models = ['imagen-3.0-generate-002', 'imagen-3.0-generate-001'];
+  const models = ['imagen-4.0-generate-001', 'imagen-3.0-generate-002', 'imagen-3.0-generate-001'];
   for (const model of models) {
     try {
       const res = await resilientFetch(
@@ -343,37 +451,43 @@ async function tryGenerateWithOpenAiDalle(
   openAiKey: string,
   prompt: string
 ): Promise<{ png: Buffer; modelUsed: string } | null> {
-  try {
-    const res = await resilientFetch(
-      'openai-image',
-      'https://api.openai.com/v1/images/generations',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${openAiKey}`,
+  const models: Array<{ model: string; body: Record<string, any> }> = [
+    {
+      model: 'gpt-image-1',
+      body: { model: 'gpt-image-1', prompt, n: 1, size: '1024x1024' },
+    },
+    {
+      model: 'dall-e-3',
+      body: { model: 'dall-e-3', prompt, n: 1, size: '1024x1024', response_format: 'b64_json' },
+    },
+  ];
+  for (const item of models) {
+    try {
+      const res = await resilientFetch(
+        'openai-image',
+        'https://api.openai.com/v1/images/generations',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${openAiKey}`,
+          },
+          body: JSON.stringify(item.body),
         },
-        body: JSON.stringify({
-          model: 'dall-e-3',
-          prompt,
-          n: 1,
-          size: '1024x1024',
-          response_format: 'b64_json',
-        }),
-      },
-      { timeoutMs: 28000, retries: 0 }
-    );
-    if (!res.ok) return null;
-    const data: any = await res.json();
-    const b64 = data?.data?.[0]?.b64_json;
-    if (b64) {
-      const png = await sharp(Buffer.from(b64, 'base64'))
-        .resize(512, 512, { fit: 'cover' })
-        .png()
-        .toBuffer();
-      return { png, modelUsed: 'dall-e-3' };
-    }
-  } catch {}
+        { timeoutMs: 28000, retries: 0 }
+      );
+      if (!res.ok) continue;
+      const data: any = await res.json();
+      const b64 = data?.data?.[0]?.b64_json;
+      if (b64) {
+        const png = await sharp(Buffer.from(b64, 'base64'))
+          .resize(512, 512, { fit: 'cover' })
+          .png()
+          .toBuffer();
+        return { png, modelUsed: item.model };
+      }
+    } catch {}
+  }
   return null;
 }
 
@@ -455,8 +569,14 @@ export async function generateAiAvatarImage(
     }
   }
 
-  // 2. Google Imagen 3 (imagen-3.0-generate-002 / 001)
-  if ((engine === 'auto_best' || engine === 'google_imagen_3' || engine === 'google_gemini_image') && keyInfo.apiKey) {
+  // 2. Google Imagen 4 / Imagen 3
+  if (
+    (engine === 'auto_best' ||
+      engine === 'google_imagen_4' ||
+      engine === 'google_imagen_3' ||
+      engine === 'google_gemini_image') &&
+    keyInfo.apiKey
+  ) {
     const imagenRes = await tryGenerateWithGoogleImagen(keyInfo.apiKey, prompt);
     if (imagenRes) {
       return {
@@ -468,8 +588,8 @@ export async function generateAiAvatarImage(
     }
   }
 
-  // 3. OpenAI DALL-E 3 (se o cliente tiver chave OpenAI cadastrada ou solicitar)
-  if (engine === 'auto_best' || engine === 'openai_dalle3') {
+  // 3. OpenAI GPT-Image-1 / DALL-E 3
+  if (engine === 'auto_best' || engine === 'openai_gpt_image' || engine === 'openai_dalle3') {
     const openAiKey = await resolveTenantOpenAiKey(tenantId);
     if (openAiKey) {
       const dalleRes = await tryGenerateWithOpenAiDalle(openAiKey, prompt);
@@ -962,4 +1082,228 @@ export async function generateSingleCustomSticker(params: {
     tag: tagText,
     dataUrl: `data:image/webp;base64,${webp.toString('base64')}`,
   };
+}
+
+/**
+ * Renderiza uma figurinha WebP 512x512 usando um dos 8 modelos selecionáveis do Estúdio v2.
+ * Estilos locais são 100% 0-tokens; estilos generativos (chibi_3d, anime_pop, cartoon_pop)
+ * usam Gemini Image / Flux com fallback seguro local caso não haja chave ou permissão.
+ */
+export async function renderStyledStickerWebp(params: {
+  inputBuffer?: Buffer | null;
+  style: StickerModelStyle;
+  captionText?: string;
+  tenantId?: string;
+  allowAiGeneration?: boolean;
+}): Promise<{ webp: Buffer; styleUsed: StickerModelStyle; usedAi: boolean }> {
+  const spec = STICKER_MODEL_CATALOG.find((s) => s.id === params.style) || STICKER_MODEL_CATALOG[0];
+  const caption = String(params.captionText || '').trim();
+
+  // Estilo tipográfico Brat / Viral (funciona só com texto ou texto sobre foto)
+  if (spec.id === 'brat_aesthetic') {
+    const phrase = escapeXml((caption || 'NEXUSWA').toLowerCase().slice(0, 60));
+    const words = phrase.split(/\s+/);
+    const lines: string[] = [];
+    let cur = '';
+    for (const w of words) {
+      if ((cur + ' ' + w).trim().length <= 14) cur = (cur + ' ' + w).trim();
+      else {
+        if (cur) lines.push(cur);
+        cur = w;
+      }
+    }
+    if (cur) lines.push(cur);
+    const clipped = lines.slice(0, 4);
+    const fontSize = clipped.length <= 2 ? 64 : 48;
+    const startY = 256 - ((clipped.length - 1) * (fontSize + 10)) / 2 + fontSize * 0.35;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+      <rect x="20" y="20" width="472" height="472" rx="64" fill="#8ace00" stroke="#ffffff" stroke-width="14"/>
+      ${clipped
+        .map(
+          (line, idx) =>
+            `<text x="256" y="${Math.round(startY + idx * (fontSize + 10))}" text-anchor="middle" font-family="Arial Narrow, Helvetica, Arial, sans-serif" font-size="${fontSize}" font-weight="700" fill="#09090b">${line}</text>`
+        )
+        .join('')}
+    </svg>`;
+    const webp = await sharp(Buffer.from(svg)).webp({ quality: 88 }).toBuffer();
+    return { webp, styleUsed: 'brat_aesthetic', usedAi: false };
+  }
+
+  let workingPng: Buffer | null = null;
+  let usedAi = false;
+
+  if (spec.category === 'ai_generative' && params.allowAiGeneration !== false) {
+    const referenceB64 = params.inputBuffer
+      ? (await sharp(params.inputBuffer).rotate().resize(512, 512, { fit: 'cover' }).png().toBuffer()).toString('base64')
+      : undefined;
+    const aiPrompt = `${spec.promptHintEn || 'Vibrant WhatsApp sticker artwork'}. Subject: ${
+      caption || (referenceB64 ? 'transform the person/subject in the reference image preserving likeness' : 'friendly charismatic mascot character')
+    }. Square 1:1 sticker composition, no watermark.`;
+
+    if (params.tenantId) {
+      const keyInfo = await tenantService.resolveGeminiKey(params.tenantId).catch(() => ({ apiKey: '' }));
+      if (keyInfo.apiKey) {
+        const gen = await tryGenerateWithGoogleGeminiImage(keyInfo.apiKey, aiPrompt, referenceB64);
+        if (gen?.png) {
+          workingPng = gen.png;
+          usedAi = true;
+        }
+      }
+    }
+    if (!workingPng && !referenceB64) {
+      const fluxStyle: AiVisualStyle =
+        spec.id === 'anime_pop' ? 'anime_modern' : spec.id === 'chibi_3d' ? '3d_pixar' : 'comic_pop';
+      const flux = await tryGenerateWithFluxAi(aiPrompt, fluxStyle);
+      if (flux?.png) {
+        workingPng = flux.png;
+        usedAi = true;
+      }
+    }
+  }
+
+  if (!workingPng) {
+    if (params.inputBuffer) {
+      workingPng = await sharp(params.inputBuffer)
+        .rotate()
+        .resize(440, 440, { fit: 'cover' })
+        .png()
+        .toBuffer();
+    } else {
+      workingPng = await buildStylizedPortraitPng(caption.slice(0, 12) || 'NEXUS', caption || spec.label);
+    }
+  }
+
+  // Recorte circular minimalista
+  if (spec.id === 'minimal_badge') {
+    const circleMask = Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="440" height="440"><circle cx="220" cy="220" r="210" fill="#ffffff"/></svg>`
+    );
+    const circular = await sharp(workingPng)
+      .resize(440, 440, { fit: 'cover' })
+      .composite([{ input: circleMask, blend: 'dest-in' }])
+      .png()
+      .toBuffer();
+    const borderSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512">
+      <circle cx="256" cy="256" r="218" fill="none" stroke="#ffffff" stroke-width="18"/>
+      <circle cx="256" cy="256" r="218" fill="none" stroke="${spec.accentColor}" stroke-width="7"/>
+      ${
+        caption
+          ? `<rect x="76" y="424" width="360" height="62" rx="31" fill="#0f172a" stroke="#ffffff" stroke-width="6"/>
+             <text x="256" y="464" text-anchor="middle" font-family="Arial Black, Arial, sans-serif" font-size="26" font-weight="900" fill="#ffffff">${escapeXml(
+               caption.toUpperCase().slice(0, 18)
+             )}</text>`
+          : ''
+      }
+    </svg>`;
+    const webp = await sharp({
+      create: { width: 512, height: 512, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+    })
+      .composite([
+        { input: circular, top: 36, left: 36 },
+        { input: Buffer.from(borderSvg), top: 0, left: 0 },
+      ])
+      .webp({ quality: 88 })
+      .toBuffer();
+    return { webp, styleUsed: spec.id, usedAi };
+  }
+
+  // Meme Clássico Impact (topo / base)
+  if (spec.id === 'meme_impact') {
+    const parts = caption.includes('|') ? caption.split('|') : ['', caption];
+    const topLine = escapeXml((parts[0] || '').trim().toUpperCase().slice(0, 22));
+    const botLine = escapeXml((parts[1] || parts[0] || 'HAHAHA!').trim().toUpperCase().slice(0, 22));
+    const baseImg = await sharp(workingPng).resize(488, 488, { fit: 'cover' }).png().toBuffer();
+    const mask = Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="488" height="488"><rect x="0" y="0" width="488" height="488" rx="48" fill="#fff"/></svg>`
+    );
+    const rounded = await sharp(baseImg).composite([{ input: mask, blend: 'dest-in' }]).png().toBuffer();
+    const overlaySvg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512">
+      <rect x="12" y="12" width="488" height="488" rx="48" fill="none" stroke="#ffffff" stroke-width="10"/>
+      ${
+        topLine
+          ? `<text x="256" y="76" text-anchor="middle" font-family="Impact, Arial Black, sans-serif" font-size="42" font-weight="900" fill="#ffffff" stroke="#000000" stroke-width="8" paint-order="stroke">${topLine}</text>`
+          : ''
+      }
+      <text x="256" y="468" text-anchor="middle" font-family="Impact, Arial Black, sans-serif" font-size="44" font-weight="900" fill="#ffffff" stroke="#000000" stroke-width="9" paint-order="stroke">${botLine}</text>
+    </svg>`;
+    const webp = await sharp({
+      create: { width: 512, height: 512, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+    })
+      .composite([
+        { input: rounded, top: 12, left: 12 },
+        { input: Buffer.from(overlaySvg), top: 0, left: 0 },
+      ])
+      .webp({ quality: 88 })
+      .toBuffer();
+    return { webp, styleUsed: 'meme_impact', usedAi };
+  }
+
+  // Die-Cut Clean / Neon Cyber / IA estilizados com contorno branco + moldura
+  const borderCol = spec.id === 'neon_cyber' ? '#a855f7' : spec.accentColor;
+  const squircleMask = Buffer.from(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="436" height="436"><rect x="0" y="0" width="436" height="436" rx="92" fill="#ffffff"/></svg>`
+  );
+  const masked = await sharp(workingPng)
+    .resize(436, 436, { fit: 'cover' })
+    .composite([{ input: squircleMask, blend: 'dest-in' }])
+    .png()
+    .toBuffer();
+
+  const captionBar = caption
+    ? `<rect x="64" y="420" width="384" height="68" rx="34" fill="#090d16" stroke="#ffffff" stroke-width="7"/>
+       <rect x="64" y="420" width="384" height="68" rx="34" fill="none" stroke="${borderCol}" stroke-width="3"/>
+       <text x="256" y="464" text-anchor="middle" font-family="Arial Black, Impact, sans-serif" font-size="28" font-weight="900" fill="#ffffff">${escapeXml(
+         caption.toUpperCase().slice(0, 18)
+       )}</text>`
+    : '';
+
+  const frameSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512">
+    <rect x="38" y="28" width="436" height="436" rx="96" fill="none" stroke="#ffffff" stroke-width="20"/>
+    ${
+      spec.id === 'neon_cyber'
+        ? `<rect x="38" y="28" width="436" height="436" rx="96" fill="none" stroke="#c084fc" stroke-width="10"/>
+           <rect x="28" y="18" width="456" height="456" rx="104" fill="none" stroke="#22d3ee" stroke-width="4" stroke-opacity="0.75"/>`
+        : `<rect x="38" y="28" width="436" height="436" rx="96" fill="none" stroke="${borderCol}" stroke-width="6"/>`
+    }
+    ${captionBar}
+  </svg>`;
+
+  const webp = await sharp({
+    create: { width: 512, height: 512, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+  })
+    .composite([
+      { input: masked, top: 28, left: 38 },
+      { input: Buffer.from(frameSvg), top: 0, left: 0 },
+    ])
+    .webp({ quality: 88 })
+    .toBuffer();
+
+  return { webp, styleUsed: spec.id, usedAi };
+}
+
+/**
+ * Gera foto/capa personalizada em alta definição para Grupos e Comunidades WhatsApp.
+ */
+export async function generateGroupCoverImage(params: {
+  tenantId: string;
+  groupName: string;
+  groupDescription?: string;
+  customPrompt?: string;
+  visualStyle?: AiVisualStyle;
+  imageEngine?: AiImageEngine;
+}): Promise<{
+  dataUrl: string;
+  source: string;
+  modelUsed: string;
+  styleUsed: AiVisualStyle;
+}> {
+  const style: AiVisualStyle = params.visualStyle || 'executive_clean';
+  const styleSpec = VISUAL_STYLE_PROMPTS[style] || VISUAL_STYLE_PROMPTS.executive_clean;
+  const theme = params.customPrompt?.trim() || params.groupDescription?.slice(0, 180) || params.groupName;
+  const prompt = `Modern iconic square emblem/cover artwork for a WhatsApp community group named "${params.groupName}". Theme: ${theme}. Style: ${styleSpec.promptEn}. Centered crisp focal emblem, rich contrast, clean studio composition, readable at small circular avatar size, no small unreadable text.`;
+
+  return await generateAiAvatarImage(params.tenantId, params.groupName, prompt, {
+    imageEngine: params.imageEngine || 'auto_best',
+    visualStyle: style,
+  });
 }

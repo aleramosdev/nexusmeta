@@ -501,6 +501,34 @@ async function applyIncrementalColumns(): Promise<void> {
   );
   await ensureColumn('post_list_items', 'auto_delete_after_minutes_override', 'INT NULL');
   await ensureColumn('post_list_items', 'spintax_enabled', 'BOOLEAN NOT NULL DEFAULT TRUE');
+
+  // === Super-Upgrade v2: Classificação de Grupos, Trust Score & Denúncias (group_reports) ===
+  await ensureColumn('whatsapp_groups', 'group_category', "VARCHAR(32) NOT NULL DEFAULT 'admin_managed'");
+  await ensureColumn('whatsapp_groups', 'custom_tags_json', 'TEXT NULL');
+  await ensureColumn('community_members', 'trust_score', 'INT NOT NULL DEFAULT 60');
+  await ensureIndex('whatsapp_groups', 'idx_wg_tenant_category', 'tenant_id, group_category');
+  await exec(
+    `CREATE TABLE IF NOT EXISTS group_reports (
+      id VARCHAR(64) PRIMARY KEY,
+      ticket_code VARCHAR(32) NOT NULL,
+      tenant_id VARCHAR(64) NOT NULL,
+      group_jid VARCHAR(120) NOT NULL,
+      group_name VARCHAR(255) NULL,
+      reporter_jid VARCHAR(120) NOT NULL,
+      reporter_name VARCHAR(180) NULL,
+      reported_jid VARCHAR(120) NULL,
+      reported_name VARCHAR(180) NULL,
+      reason TEXT NOT NULL,
+      message_excerpt TEXT NULL,
+      status ENUM('OPEN', 'RESOLVED', 'DISMISSED') NOT NULL DEFAULT 'OPEN',
+      resolved_by VARCHAR(180) NULL,
+      resolution_note TEXT NULL,
+      resolved_at DATETIME NULL,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY uniq_report_code (tenant_id, ticket_code),
+      INDEX idx_reports_group_status (tenant_id, group_jid, status, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`
+  ).catch(() => {});
 }
 
 async function ensureUniversalColumn(tableName: string, columnName: string, columnDef: string): Promise<void> {

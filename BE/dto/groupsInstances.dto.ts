@@ -266,6 +266,72 @@ export const groupRentalRenewBodyDto = z.object({
   amount: z.coerce.number().min(1).max(50_000).optional(),
 });
 
+// === Super-Upgrade v2: Kill Switch, Classificação, Bulk, Copy Preview, Presets, Studio & Reports ===
+export const emergencyKillSwitchBodyDto = z.object({
+  active: z.boolean(),
+  reason: z.string().trim().max(300).optional(),
+});
+
+export const groupBotToggleBodyDto = z.object({
+  botEnabled: z.boolean(),
+});
+
+export const groupClassificationBodyDto = z.object({
+  groupCategory: z.enum(['community_hub', 'admin_managed', 'links_promo', 'staff_ops', 'member_only', 'vip_paid']),
+  customTags: z.array(z.string().trim().min(1).max(40)).max(12).optional(),
+});
+
+export const groupBulkActionBodyDto = z.object({
+  groupIds: z.array(safeStringParam(80)).min(1).max(200),
+  action: z.enum(['enable_bot', 'disable_bot', 'set_category', 'apply_preset']),
+  groupCategory: z.enum(['community_hub', 'admin_managed', 'links_promo', 'staff_ops', 'member_only', 'vip_paid']).optional(),
+  presetId: z.string().trim().max(80).optional(),
+});
+
+export const groupCopyPreviewBodyDto = z.object({
+  sourceGroupId: safeStringParam(80),
+  targetGroupIds: z.array(safeStringParam(80)).min(1).max(50),
+  sections: copySectionsDto,
+});
+
+export const createGroupPresetBodyDto = z.object({
+  name: z.string().trim().min(2).max(100),
+  description: z.string().trim().max(300).optional(),
+  sourceGroupId: safeStringParam(80),
+  sections: copySectionsDto,
+});
+
+export const generateGroupImageBodyDto = z.object({
+  customPrompt: z.string().trim().max(600).optional(),
+  visualStyle: z
+    .enum(['realistic_photo', '3d_pixar', 'anime_modern', 'cyberpunk_neon', 'executive_clean', 'comic_pop'])
+    .optional(),
+  imageEngine: z
+    .enum(['auto_best', 'google_gemini_image', 'google_imagen_4', 'google_imagen_3', 'openai_gpt_image', 'openai_dalle3', 'flux_pro'])
+    .optional(),
+  applyToWhatsApp: z.boolean().optional(),
+});
+
+export const generateGroupDescriptionBodyDto = z.object({
+  style: z
+    .enum(['executivo', 'acolhedor', 'divulgacao_links', 'vendas', 'gamer_descontraido', 'comunidade_vip'])
+    .optional(),
+  extraContext: z.string().trim().max(1500).optional(),
+  mode: z.enum(['ai', 'local']).optional(),
+  applyToWhatsApp: z.boolean().optional(),
+});
+
+export const listReportsQueryDto = z.object({
+  groupJid: z.string().trim().max(180).optional(),
+  status: z.enum(['OPEN', 'RESOLVED', 'DISMISSED', 'ALL']).optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+});
+
+export const resolveReportBodyDto = z.object({
+  status: z.enum(['RESOLVED', 'DISMISSED']).optional(),
+  resolutionNote: z.string().trim().max(500).optional(),
+});
+
 export function toPanelInboxMessageDto(row: any) {
   return {
     id: String(row.id),

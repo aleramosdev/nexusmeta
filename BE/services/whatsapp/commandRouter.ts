@@ -1,5 +1,10 @@
 import { groupsRepository } from '../../repositories/groupsRepository.js';
 import { moderationRepository } from '../../repositories/moderationRepository.js';
+import {
+  renderStyledStickerWebp,
+  resolveStickerModelStyle,
+  STICKER_MODEL_CATALOG,
+} from '../ai/aiAvatarService.js';
 import { fridayEngine } from '../ai/fridayEngine.js';
 import { logService } from '../audit/logService.js';
 import { webhookDispatcher } from '../audit/webhookDispatcher.js';
@@ -8,10 +13,15 @@ import { isSafeRegexPattern } from '../security/urlSafety.js';
 import { universalHashService } from '../security/universalHashService.js';
 import { tenantService } from '../tenantService.js';
 import { blacklistService } from './blacklistService.js';
+import { botSafetyGuardService } from './botSafetyGuardService.js';
 import { commandService, type TenantCommand } from './commandService.js';
 import { economyService, JOB_ROLES } from './economyService.js';
 import { groupModulesCommandHandler } from './groupModulesCommandHandler.js';
+import { interactiveMenuService } from './interactiveMenuService.js';
 import { getRankForLevel, levelingService } from './levelingService.js';
+import { mediaStickerToolsService } from './mediaStickerToolsService.js';
+import { reportsService } from './reportsService.js';
+import { trustScoreService } from './trustScoreService.js';
 import {
   type BulkRevokeTarget,
   formatMinutesHuman,
@@ -83,7 +93,23 @@ class CommandRouter {
       staff: 'staff',
       ping: 'ping',
       online: 'ping',
-      bot: 'ping',
+      bot: 'bot',
+      pausarbot: 'bot',
+      desativarbot: 'bot',
+      ativarbot: 'bot',
+      religarbot: 'bot',
+      panico: 'panico',
+      botgeral: 'panico',
+      desativargeral: 'panico',
+      retomargeral: 'panico',
+      desativarpanico: 'panico',
+      menuadmin: 'menuadmin',
+      miniapp: 'menuadmin',
+      reportar: 'reportar',
+      denunciar: 'reportar',
+      resolver: 'resolver',
+      figia: 'figia',
+      figmodelo: 'figia',
       menu: 'menu',
       help: 'menu',
       cmds: 'menu',
@@ -326,7 +352,13 @@ class CommandRouter {
         if (ctx.group.config.commandOverrides?.[c.commandKey]?.enabled === false) return false;
         return true;
       });
-      await this.executeCommand(ctx, effectiveCmd, args, visibleCommands);
+      await this.executeCommand(
+        { ...ctx, isAdmin: effectiveIsAdmin, isOwner: isMultiOwner },
+        effectiveCmd,
+        args,
+        visibleCommands,
+        typedCmd
+      );
       commandService.recordUsage(ctx.tenantId, effectiveCmd.id, 'exec');
       if (
         (ctx.group.config.deleteCommandMessages || effectiveCmd.deleteTriggerMsg) &&
@@ -413,7 +445,8 @@ class CommandRouter {
     ctx: CommandContext,
     matched: TenantCommand,
     args: string[],
-    allCommands: TenantCommand[]
+    allCommands: TenantCommand[],
+    typedCmd = ''
   ): Promise<void> {
     const cmd = matched.commandKey;
     const reply = async (text: string, mentions?: string[]) => {
@@ -466,11 +499,57 @@ class CommandRouter {
         : defaultText;
 
     switch (cmd) {
+      case 'menuadmin': {
+        const body = await interactiveMenuService.openMenu(
+          {
+            tenantId: ctx.tenantId,
+            instanceId: ctx.instanceId,
+            sock: ctx.sock,
+            group: ctx.group,
+            msg: ctx.msg,
+            senderJid: ctx.senderJid,
+            senderName: ctx.senderName,
+            isAdmin: ctx.isAdmin,
+            isOwner: Boolean(ctx.isOwner),
+          },
+          'ADMIN'
+        );
+        await reply(body);
+        return;
+      }
+
       case 'menu':
       case 'comandos':
       case 'ajuda': {
         if (customReplyIfSet) {
           await reply(customReplyIfSet);
+          return;
+        }
+        const wantsClassicList =
+          typedCmd === 'comandos' ||
+          typedCmd === 'comando' ||
+          typedCmd === 'lista' ||
+          typedCmd === 'cmds' ||
+          args.some((a) => ['lista', 'todos', 'completo', 'all'].includes(a.toLowerCase()));
+        if (!wantsClassicList && ctx.group.config.miniApp?.enabled !== false) {
+          const forceRole = args.some((a) => ['membro', 'usuario', 'user'].includes(a.toLowerCase()))
+            ? 'MEMBER'
+            : undefined;
+          const body = await interactiveMenuService.openMenu(
+            {
+              tenantId: ctx.tenantId,
+              instanceId: ctx.instanceId,
+              sock: ctx.sock,
+              group: ctx.group,
+              msg: ctx.msg,
+              senderJid: ctx.senderJid,
+              senderName: ctx.senderName,
+              isAdmin: ctx.isAdmin,
+              isOwner: Boolean(ctx.isOwner),
+            },
+            forceRole
+          );
+          await reply(body);
           return;
         }
         const enabled = allCommands.filter((c) => c.isEnabled);
@@ -598,6 +677,211 @@ class CommandRouter {
               `• \`!aluguel\` / \`!renovar\` — Mensalidade e PIX automático\n` +
               `• \`!comandos\` — Lista completa de comandos`
           )
+        );
+        return;
+      }
+
+      case 'bot': {
+        const sub = (args[0] || '').toLowerCase();
+        const isTriggerOff = ['pausarbot', 'desativarbot'].includes(typedCmd);
+        const isTriggerOn = ['ativarbot', 'religarbot'].includes(typedCmd);
+        const wantOff = isTriggerOff || ['off', 'desligar', 'desativar', 'pausar', 'parar', '0'].includes(sub);
+        const wantOn = isTriggerOn || ['on', 'ligar', 'ativar', 'religar', 'retomar', '1'].includes(sub);
+
+        if (!wantOff && !wantOn) {
+          const globalPaused = await botSafetyGuardService.isGloballyPaused(ctx.tenantId);
+          await reply(
+            `🤖 *CONTROLE DO BOT — ${ctx.group.name}*\n` +
+              `• Status neste grupo: *${ctx.group.config.botEnabled ? '🟢 ATIVO' : '🔴 PAUSADO'}*\n` +
+              `• Status Global (todos os grupos): *${globalPaused ? '🚨 PÂNICO ATIVO' : '🟢 NORMAL'}*\n\n` +
+              `_Use \`!bot off\` para desativar somente neste grupo ou \`!bot on\` para religar._`
+          );
+          return;
+        }
+
+        ctx.group.config.botEnabled = wantOn;
+        await this.saveConfig(ctx);
+        await logService.record({
+          tenantId: ctx.tenantId,
+          instanceId: ctx.instanceId,
+          category: 'security',
+          severity: wantOn ? 'action' : 'warn',
+          groupJid: ctx.group.groupJid,
+          groupName: ctx.group.name,
+          actorJid: ctx.senderJid,
+          actorName: ctx.senderName,
+          title: wantOn
+            ? `Bot REATIVADO neste grupo por ${ctx.senderName}`
+            : `Bot DESATIVADO neste grupo por ${ctx.senderName}`,
+          actionTaken: wantOn ? 'group_bot_enabled' : 'group_bot_disabled',
+        });
+        await reply(
+          wantOn
+            ? `▶️ *Bot REATIVADO em ${ctx.group.name}!* Moderação, comandos e IA voltaram a operar.`
+            : `⏸️ *Bot DESATIVADO em ${ctx.group.name}.* Nenhuma automação rodará aqui até um administrador enviar \`!bot on\`.`
+        );
+        return;
+      }
+
+      case 'panico': {
+        const sub = (args[0] || '').toLowerCase();
+        const isTriggerOn = ['retomargeral', 'desativarpanico'].includes(typedCmd);
+        const isTriggerOff = ['panico', 'desativargeral'].includes(typedCmd) && !['on', 'ligar', 'retomar', 'desativar', 'off'].includes(sub);
+        const turnGlobalPauseOff =
+          isTriggerOn ||
+          (typedCmd === 'botgeral' && ['on', 'ligar', 'ativar', 'retomar', '1'].includes(sub)) ||
+          (typedCmd === 'panico' && ['off', 'desativar', 'cancelar', 'fim'].includes(sub));
+        const turnGlobalPauseOn =
+          isTriggerOff ||
+          ['off', 'desligar', 'desativar', 'pausar', 'ativar', 'on'].includes(sub);
+
+        if (sub === 'status') {
+          const st = await botSafetyGuardService.getKillSwitchState(ctx.tenantId, true);
+          await reply(
+            st.active
+              ? `🚨 *KILL SWITCH GLOBAL ATIVO*\n• Acionado por: ${st.activatedBy || 'Dono'}\n• Motivo: ${st.reason || '-'}\n• Use \`!botgeral on\` para religar o bot em todos os grupos.`
+              : `🟢 *Bot operando normalmente em todos os grupos.*\nUse \`!panico [motivo]\` ou \`!botgeral off\` para pausar tudo imediatamente.`
+          );
+          return;
+        }
+
+        if (turnGlobalPauseOff) {
+          await botSafetyGuardService.setGlobalKillSwitch({
+            tenantId: ctx.tenantId,
+            active: false,
+            actorName: ctx.senderName,
+            reason: 'Retomado via WhatsApp',
+            channel: 'whatsapp',
+          });
+          await reply('✅ *KILL SWITCH GLOBAL DESATIVADO!* O bot voltou a operar normalmente em todos os grupos.');
+          return;
+        }
+
+        if (turnGlobalPauseOn) {
+          const reason = args.filter((a) => !['off', 'on', 'ativar', 'desligar'].includes(a.toLowerCase())).join(' ').trim();
+          await botSafetyGuardService.setGlobalKillSwitch({
+            tenantId: ctx.tenantId,
+            active: true,
+            actorName: ctx.senderName,
+            reason: reason || 'Botão de pânico acionado pelo Dono no WhatsApp',
+            channel: 'whatsapp',
+          });
+          await reply(
+            '🚨 *KILL SWITCH GLOBAL ATIVADO!* O bot foi imediatamente silenciado em *TODOS os grupos* (IA, moderação, postagens e agendadores pausados).\n\n' +
+              'Para religar quando estiver seguro, envie `!botgeral on` (ou `!desativarpanico`) ou desative no Painel Web.'
+          );
+          return;
+        }
+        return;
+      }
+
+      case 'reportar': {
+        const ci = ctx.msg.message?.extendedTextMessage?.contextInfo;
+        const reportedJid = ci?.participant || this.extractTargetJid(ctx, args);
+        const qMsg = ci?.quotedMessage;
+        const excerpt =
+          qMsg?.conversation ||
+          qMsg?.extendedTextMessage?.text ||
+          qMsg?.imageMessage?.caption ||
+          qMsg?.videoMessage?.caption ||
+          null;
+        const reason = argsJoined || (excerpt ? 'Conteúdo inadequado reportado por membro' : '');
+        if (!reason && !excerpt) {
+          await reply('🚨 Para denunciar, responda a mensagem suspeita com `!reportar motivo` ou digite `!reportar @membro motivo`.');
+          return;
+        }
+        const report = await reportsService.submitReport({
+          tenantId: ctx.tenantId,
+          instanceId: ctx.instanceId,
+          sock: ctx.sock,
+          group: ctx.group,
+          globalAdminGroupJid: ctx.globalAdminGroupJid,
+          reporterJid: ctx.senderJid,
+          reporterName: ctx.senderName,
+          reportedJid: reportedJid || null,
+          reportedName: reportedJid ? `@${cleanJidDigits(reportedJid)}` : null,
+          reason: reason || 'Denúncia de mensagem',
+          messageExcerpt: excerpt,
+        });
+        await reply(
+          `✅ Denúncia registrada com o protocolo *${report.ticketCode}*. A administração do grupo já foi notificada.`
+        );
+        return;
+      }
+
+      case 'resolver': {
+        const codeArg = args.find((a) => /^REP-[A-Z0-9]+$/i.test(a.trim())) || args[0];
+        if (!codeArg) {
+          await reply('Informe o protocolo: `!resolver REP-XXXX [descartar]`');
+          return;
+        }
+        const dismiss = args.some((a) => ['descartar', 'ignorar', 'dismiss'].includes(a.toLowerCase()));
+        const note = args.slice(1).filter((a) => !['descartar', 'ignorar', 'dismiss'].includes(a.toLowerCase())).join(' ').trim();
+        const updated = await reportsService.resolveReport({
+          tenantId: ctx.tenantId,
+          codeOrId: codeArg.toUpperCase(),
+          status: dismiss ? 'DISMISSED' : 'RESOLVED',
+          resolvedBy: ctx.senderName,
+          resolutionNote: note || null,
+        });
+        if (!updated) {
+          await reply(`⚠️ Protocolo *${codeArg}* não encontrado neste workspace.`);
+          return;
+        }
+        await reply(
+          `✅ Denúncia *${updated.ticketCode}* marcada como *${updated.status === 'DISMISSED' ? 'DESCARTADA' : 'RESOLVIDA'}* por ${ctx.senderName}.`
+        );
+        return;
+      }
+
+      case 'figia': {
+        const first = (args[0] || '').toLowerCase();
+        if (!first || first === 'modelos' || first === 'lista' || first === 'estilos') {
+          const list = STICKER_MODEL_CATALOG.map(
+            (m, idx) => `${idx + 1}. \`${m.aliases[0]}\` — *${m.label}* _(${m.shortTag})_\n   ${m.description}`
+          ).join('\n');
+          await reply(
+            `🎨 *ESTÚDIO DE FIGURINHAS — 8 MODELOS DISPONÍVEIS*\n\n${list}\n\n` +
+              `_Use respondendo uma foto ou escrevendo um texto:_\n` +
+              `• \`!figia neon Boa noite!\`\n` +
+              `• \`!figia meme EU FALEI | NINGUÉM OUVIU\`\n` +
+              `• \`!figia chibi gato programador\``
+          );
+          return;
+        }
+
+        const resolvedStyle =
+          resolveStickerModelStyle(first) || ctx.group.config.stickerStyleDefault || 'die_cut_clean';
+        const usedFirstAsStyle = Boolean(resolveStickerModelStyle(first));
+        const captionText = (usedFirstAsStyle ? args.slice(1) : args).join(' ').trim();
+        const spec = STICKER_MODEL_CATALOG.find((s) => s.id === resolvedStyle) || STICKER_MODEL_CATALOG[0];
+
+        const canUseAiStyle =
+          spec.category === 'local_free' ||
+          ctx.isAdmin ||
+          Boolean(ctx.isOwner) ||
+          Boolean(ctx.group.config.allowAiStickerCommandsForMembers);
+
+        const media = await mediaStickerToolsService.extractMediaForStickerFromMsg(ctx.msg);
+        if (!media && !captionText) {
+          await reply(`Envie ou responda uma imagem com \`!figia ${spec.aliases[0]}\` ou digite uma frase/tema após o modelo.`);
+          return;
+        }
+
+        const rendered = await renderStyledStickerWebp({
+          inputBuffer: media?.kind === 'image' ? media.buffer : null,
+          style: resolvedStyle,
+          captionText,
+          tenantId: ctx.tenantId,
+          allowAiGeneration: canUseAiStyle,
+        });
+        const finalWebp = mediaStickerToolsService.injectWebpExif(rendered.webp, {
+          packName: ctx.group.config.autoSticker?.packName || ctx.group.name || 'NexusWA',
+          authorName: ctx.group.config.autoSticker?.authorName || 'NexusWA Studio',
+        });
+
+        await sendQueue.enqueue(ctx.instanceId, () =>
+          ctx.sock.sendMessage(ctx.group.groupJid, { sticker: finalWebp }, { quoted: ctx.msg })
         );
         return;
       }
@@ -1032,7 +1316,11 @@ class CommandRouter {
       case 'meuperfil': {
         const targetJid = this.extractTargetJid(ctx, args) || ctx.senderJid;
         const targetLabel = targetJid === ctx.senderJid ? ctx.senderName : `@${cleanJidDigits(targetJid)}`;
-        const stats = await groupsRepository.getMemberProfileStats(ctx.tenantId, ctx.group.groupJid, targetJid);
+        const [stats, trustScore] = await Promise.all([
+          groupsRepository.getMemberProfileStats(ctx.tenantId, ctx.group.groupJid, targetJid),
+          trustScoreService.getTrustScore(ctx.tenantId, ctx.group.groupJid, targetJid),
+        ]);
+        const trustBadge = trustScoreService.getTrustBadge(trustScore);
         const pres = stats.presentationStatus;
         const warns = stats.warnsCount;
         const msgs = stats.messageCount;
@@ -1066,6 +1354,7 @@ class CommandRouter {
             `• Cargo no Grupo: ${ctx.isAdmin && targetJid === ctx.senderJid ? 'Administrador' : 'Membro'}\n` +
             `• Mensagens registradas: *${msgs}*\n` +
             `• Advertências: *${warns}/${ctx.group.config.maxStrikesBeforeKick || 3}*\n` +
+            `• Trust Score: *${trustScore}/100* (${trustBadge.emoji} ${trustBadge.label})\n` +
             `• Apresentação: ${pres}` +
             extraSections,
           targetJid !== ctx.senderJid ? [targetJid] : undefined

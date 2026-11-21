@@ -37,6 +37,8 @@ import groupModulesRoutes, { publicGamesRouter } from './routes/groupModules.rou
 import groupsRoutes from './routes/groups.routes.js';
 import instancesRoutes from './routes/instances.routes.js';
 import logsRoutes from './routes/logs.routes.js';
+import mcpAssistantRoutes from './routes/mcpAssistant.routes.js';
+import miniAppRoutes, { publicMiniAppRouter } from './routes/miniapp.routes.js';
 import moderationRoutes from './routes/moderation.routes.js';
 import modulesRoutes from './routes/modules.routes.js';
 import oauthRoutes from './routes/oauth.routes.js';
@@ -158,6 +160,8 @@ export function createApp() {
   apiRouter.use('/logs', logsRoutes);
   apiRouter.use('/modules', groupModulesRoutes);
   apiRouter.use('/system-modules', modulesRoutes);
+  apiRouter.use('/miniapp', miniAppRoutes);
+  apiRouter.use('/mcp-assistant', mcpAssistantRoutes);
   apiRouter.use('/gateway', gatewayRateLimiter, gatewayRoutes);
 
   apiRouter.all('*', (_req, res) => {
@@ -167,8 +171,9 @@ export function createApp() {
   app.use('/api/v1', apiRouter);
   app.use('/api', apiRouter);
 
-  // Páginas públicas interativas (Games WebApp)
+  // Páginas públicas interativas (Games WebApp & Mini-App WhatsApp Ephemeral)
   app.use('/games', publicGamesRouter);
+  app.use('/miniapp', publicMiniAppRouter);
 
   // Rotas públicas de SEO & PWA (manifest, Service Worker, robots.txt e sitemap.xml)
   const publicDir = path.resolve(process.cwd(), 'public');

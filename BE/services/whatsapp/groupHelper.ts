@@ -2,7 +2,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { createDefaultGroupConfig, DEFAULT_TEMPLATES } from '../../config/defaults.js';
 import { aiRepository } from '../../repositories/aiRepository.js';
 import { groupsRepository } from '../../repositories/groupsRepository.js';
-import type { GroupConfig } from '../../types/index.js';
+import type { GroupCategory, GroupConfig } from '../../types/index.js';
 import { formatNowInTimezone } from '../../utils/timezone.js';
 import { cleanJidDigits, jidResolver } from './jidResolver.js';
 import { sendQueue } from './sendQueue.js';
@@ -19,6 +19,8 @@ export interface GroupRecord {
   participantsCount: number;
   assignedInstanceId: string | null;
   botIsAdmin: boolean;
+  groupCategory?: GroupCategory;
+  customTags?: string[];
   config: GroupConfig;
   lastNightState: 'open' | 'closed' | null;
 }
@@ -146,6 +148,35 @@ export function mergeGroupConfig(raw: any): GroupConfig {
     disabledModules: Array.isArray(raw.disabledModules) ? raw.disabledModules : [],
     commandOverrides:
       raw.commandOverrides && typeof raw.commandOverrides === 'object' ? raw.commandOverrides : {},
+    groupCategory: raw.groupCategory || base.groupCategory,
+    groupCategoryManual: Boolean(raw.groupCategoryManual),
+    customTags: Array.isArray(raw.customTags) ? raw.customTags.map(String) : [],
+    miniApp: {
+      ...base.miniApp!,
+      ...(raw.miniApp || {}),
+    },
+    stickerStyleDefault: raw.stickerStyleDefault || base.stickerStyleDefault,
+    allowAiStickerCommandsForMembers: Boolean(raw.allowAiStickerCommandsForMembers),
+    aiBehavior: {
+      ...base.aiBehavior!,
+      ...(raw.aiBehavior || {}),
+    },
+    entryCaptcha: {
+      ...base.entryCaptcha!,
+      ...(raw.entryCaptcha || {}),
+    },
+    antiScam: {
+      ...base.antiScam!,
+      ...(raw.antiScam || {}),
+    },
+    nightPreWarningMinutes:
+      Number.isFinite(Number(raw.nightPreWarningMinutes))
+        ? Math.max(0, Math.min(60, Number(raw.nightPreWarningMinutes)))
+        : base.nightPreWarningMinutes,
+    dailySummary: {
+      ...base.dailySummary!,
+      ...(raw.dailySummary || {}),
+    },
   };
 }
 
@@ -156,6 +187,16 @@ export async function getGroupRecord(tenantId: string, groupJid: string): Promis
   try {
     parsedCfg = JSON.parse(r.config_json || '{}');
   } catch {}
+  let customTags: string[] = [];
+  try {
+    const parsedTags = r.custom_tags_json ? JSON.parse(r.custom_tags_json) : parsedCfg.customTags;
+    if (Array.isArray(parsedTags)) customTags = parsedTags.map(String);
+  } catch {}
+
+  const cfg = mergeGroupConfig(parsedCfg);
+  const effectiveCategory = (r.group_category || cfg.groupCategory || (r.bot_is_admin ? 'admin_managed' : 'member_only')) as GroupCategory;
+  cfg.groupCategory = effectiveCategory;
+  cfg.customTags = customTags;
 
   return {
     id: r.id,
@@ -169,7 +210,9 @@ export async function getGroupRecord(tenantId: string, groupJid: string): Promis
     participantsCount: Number(r.participants_count || 0),
     assignedInstanceId: r.assigned_instance_id || null,
     botIsAdmin: Boolean(r.bot_is_admin),
-    config: mergeGroupConfig(parsedCfg),
+    groupCategory: effectiveCategory,
+    customTags,
+    config: cfg,
     lastNightState: r.last_night_state || null,
   };
 }

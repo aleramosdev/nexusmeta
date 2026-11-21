@@ -127,6 +127,11 @@ export function usePwaInstallState(): PwaSnapshot {
 }
 
 const SEO_BY_TAB: Record<AppTab, { title: string; description: string }> = {
+  mcp_setup: {
+    title: '00 · Assistente MCP & Auto-Setup Inteligente',
+    description:
+      'Diagnóstico 360° do workspace, Blueprints de 1 clique, planejamento por linguagem natural com snapshot e catálogo dos 5 servidores MCP do NexusWA.',
+  },
   overview: {
     title: '01 · Visão Geral & Painel Central',
     description:

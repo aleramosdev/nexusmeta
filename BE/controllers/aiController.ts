@@ -13,6 +13,7 @@ import {
   generateExpressionStickerPack,
   generateSingleCustomSticker,
   parseAiCustomization,
+  STICKER_MODEL_CATALOG,
   type StickerExpression,
 } from '../services/ai/aiAvatarService.js';
 import { aiUsageService } from '../services/ai/aiUsageService.js';
@@ -570,6 +571,13 @@ class AiController {
     };
     await tenantRepository.updateGlobalSettingsJson(tenantId, JSON.stringify(merged));
     res.json({ success: true, sticker, stickerPack: nextPack });
+  }
+
+  public listStickerModels(_req: Request, res: Response): void {
+    res.json({
+      success: true,
+      models: STICKER_MODEL_CATALOG,
+    });
   }
 }
 

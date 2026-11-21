@@ -6,6 +6,13 @@ export class InstancesRepository extends BaseRepository {
     return await this.countRows(`SELECT COUNT(*) AS cnt FROM whatsapp_instances WHERE tenant_id = ?`, [tenantId]);
   }
 
+  public async listByTenant(tenantId: string): Promise<any[]> {
+    return await this.findAll<any>(
+      `SELECT * FROM whatsapp_instances WHERE tenant_id = ? ORDER BY created_at ASC`,
+      [tenantId]
+    );
+  }
+
   public async findIdForTenant(id: string, tenantId: string): Promise<{ id: string; name?: string } | null> {
     return await this.findOne<{ id: string; name?: string }>(
       `SELECT id, name FROM whatsapp_instances WHERE id = ? AND tenant_id = ? LIMIT 1`,

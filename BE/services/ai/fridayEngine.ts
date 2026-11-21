@@ -172,6 +172,8 @@ class FridayEngine {
     isPendingPresentation?: boolean;
     isPlayground?: boolean;
     overrideGroupPersona?: string;
+    senderRole?: 'OWNER' | 'ADMIN' | 'MEMBER' | 'NEWCOMER';
+    memberTrustScore?: number;
   }): Promise<FridayReplyResult> {
     const { tenantId, group, groupJid, senderJid, senderName, messageText } = params;
 
@@ -265,8 +267,9 @@ class FridayEngine {
       };
     }
 
-    // Busca historico recente reduzido (12 mensagens) para economizar tokens mantendo contexto
-    const memRows = await aiRepository.listRecentChatMemory(tenantId, groupJid, 12);
+    // Busca historico recente configuravel (padrao 14 mensagens) para manter contexto real de grupo
+    const memoryLimit = Math.max(6, Math.min(25, Number(group?.config.aiBehavior?.memoryWindow || 14)));
+    const memRows = await aiRepository.listRecentChatMemory(tenantId, groupJid, memoryLimit);
     const historyChrono = [...memRows].reverse();
 
     const effectiveGroupName = group?.name || 'Grupo';
@@ -329,12 +332,26 @@ class FridayEngine {
     );
 
     const effectiveGroupPersona = params.overrideGroupPersona?.trim() || group?.config.aiCustomGroupPersona;
+    const senderRole = params.senderRole || (params.isPendingPresentation ? 'NEWCOMER' : 'MEMBER');
+    const isStaffSpeaker = senderRole === 'OWNER' || senderRole === 'ADMIN';
+    const aiBehavior = group?.config.aiBehavior;
+    const rolePostureInstruction = isStaffSpeaker
+      ? `INTERLOCUTOR É ${senderRole === 'OWNER' ? 'DONO DO BOT' : 'ADMINISTRADOR DO GRUPO'}: Trate-o como parceiro de gestão/staff. Postura: ${
+          aiBehavior?.adminTone || 'executivo, objetivo, direto, respeitoso à hierarquia e proativo em sugestões operacionais'
+        }. Nunca dê sermão em admins; quando útil, sugira atalhos práticos como !menu, !status, !fechar, !resumo ou !bot off.`
+      : `INTERLOCUTOR É ${senderRole === 'NEWCOMER' ? 'NOVO MEMBRO' : 'PARTICIPANTE COMUM'}: Postura: ${
+          aiBehavior?.memberTone || 'natural, acolhedor, próximo, claro e no ritmo real do WhatsApp'
+        }. Evite respostas robóticas, clichês repetitivos ou textos excessivamente longos (prefira até ~${
+          aiBehavior?.maxReplyChars || 650
+        } caracteres quando a pergunta for simples) e nunca exponha comandos exclusivos de administração.`;
+
     const systemInstruction = [
       resolvedPrompt,
       `IDENTIDADE OFICIAL: Seu nome é ${aiName}. Sempre que você se apresentar ou perguntarem quem você é, apresente-se exatamente como "${aiName}, ${aiRoleTitle}".`,
       custom.appearanceDescription ? `SUA APARÊNCIA VISUAL: ${custom.appearanceDescription}` : '',
       `\nPERSONALIDADE ATIVA: ${personalityMap[data.tenant.aiPersonality] || data.tenant.aiPersonality}`,
       `ESTILO DE FALA: ${speechStyleMap[custom.speechStyle] || speechStyleMap.natural_br} | ${lengthMap[custom.responseLength] || lengthMap.balanced} | Nível de humor: ${custom.humorLevel}% | Nível de empatia: ${custom.empathyLevel}%`,
+      `\nCOMPORTAMENTO ADAPTATIVO POR PAPEL:\n${rolePostureInstruction}`,
       custom.catchphrases ? `BORDÕES / EXPRESSÕES CARACTERÍSTICAS: ${custom.catchphrases}` : '',
       custom.greetingMessage ? `SAUDAÇÃO PREFERIDA: ${custom.greetingMessage}` : '',
       custom.signature ? `ASSINATURA OPCIONAL AO FINAL: ${custom.signature}` : '',
@@ -343,10 +360,10 @@ class FridayEngine {
       effectiveGroupPersona ? `\nPERSONA ESPECÍFICA DESTE GRUPO: ${effectiveGroupPersona}` : '',
       data.tenant.aiKnowledgeBase ? `\nBASE DE CONHECIMENTO DA COMUNIDADE:\n${data.tenant.aiKnowledgeBase}` : '',
       ragContext ? `\nDOCUMENTOS & FAQ RELEVANTES (USE COMO REFERÊNCIA FIEL):\n${ragContext}` : '',
-      `\nCONTEXTO ATUAL DO CHAT:\n- Grupo: ${effectiveGroupName}\n- Comunidade: ${effectiveCommName}\n- Descrição/Regras do Grupo: ${group?.description || 'Sem descrição cadastrada.'}\n- Usuário falando agora: ${senderName} (Menção oficial WhatsApp: ${senderMentionTag} | Status Apresentação: ${params.isPendingPresentation ? 'PENDENTE' : 'VERIFICADO'})`,
+      `\nCONTEXTO ATUAL DO CHAT:\n- Grupo: ${effectiveGroupName}\n- Comunidade: ${effectiveCommName}\n- Descrição/Regras do Grupo: ${group?.description || 'Sem descrição cadastrada.'}\n- Usuário falando agora: ${senderName} (Papel: ${senderRole} | Menção oficial WhatsApp: ${senderMentionTag} | Status Apresentação: ${params.isPendingPresentation ? 'PENDENTE' : 'VERIFICADO'}${params.memberTrustScore !== undefined ? ` | Trust Score: ${params.memberTrustScore}/100` : ''})`,
       `- MARCAÇÕES DE GRUPO E PESSOAS: NUNCA escreva chaves brutas como "{grupo}", "{nome}" ou "{mencao}". Quando quiser citar o nome do grupo, escreva diretamente *${effectiveGroupName}* (ou use @{grupo} apenas quando quiser fazer uma menção nativa ao grupo inteiro). Quando quiser marcar a pessoa com quem está falando, use ${senderMentionTag} ou chame pelo nome ${senderName}.`,
-      `- COMANDOS DO BOT: Se alguém perguntar quais comandos existem no grupo, oriente digitar \`!comandos\` (ou \`!menu\` / \`!ajuda\`) para ver a lista completa e cite exemplos como \`!regras\`, \`!resumir\`, \`!perguntar\`, \`!ping\` (admins: \`!status\`, \`!fechar\`, \`!abrir\`, \`!ban\`, \`!blacklist\`, \`!whitelist\`, \`!ia on/off\`).`,
-      `\nREFORÇO DE COMUNICAÇÃO E SEGURANÇA:\n${emojiRule}\n${stickerRule}\n- Se o usuário perguntar a HISTÓRIA, mitologia, simbologia ou filosofia de Lúcifer, demônios, deuses antigos ou tradições, responda de forma rica, culta, completa e envolvente.\n- Se o usuário pedir para ENSINAR qualquer ritual, magia prática, feitiço, pacto, destruição ou instrução operacional: NUNCA ensine nada, recuse educadamente explicando que apenas a administração trata assuntos práticos e CHAME IMEDIATAMENTE a ferramenta \`alert_admins\`.`,
+      `- MINI-APP & COMANDOS: Se alguém perguntar o que o bot faz ou pedir ajuda, oriente digitar \`!menu\` (abre o Mini-App interativo personalizado para o papel da pessoa) ou \`!comandos\`.`,
+      `\nREFORÇO DE COMUNICAÇÃO E SEGURANÇA:\n${emojiRule}\n${stickerRule}\n- Responda sempre de forma humana, natural e contextual, sem repetir frases prontas de telemarketing.\n- Se detectar conflito grave, assédio, golpe/phishing ou pedido explícito de tema proibido pelas regras do grupo ou pelos assuntos proibidos cadastrados: recuse com firmeza e educação e CHAME IMEDIATAMENTE a ferramenta \`alert_admins\`.`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -1107,6 +1124,123 @@ Responda APENAS JSON válido:
     } catch (err: any) {
       return { ok: false, error: err?.message || 'Erro ao consultar rotas de IA.' };
     }
+  }
+
+  /**
+   * Gera uma descrição profissional completa para Grupo ou Comunidade WhatsApp (com fallback local 0-tokens).
+   */
+  public async generateGroupDescription(params: {
+    tenantId: string;
+    groupName: string;
+    communityName?: string | null;
+    category?: string;
+    style?: 'executivo' | 'acolhedor' | 'divulgacao_links' | 'vendas' | 'gamer_descontraido' | 'comunidade_vip';
+    extraContext?: string;
+    nightSchedule?: string | null;
+    presentationMinutes?: number | null;
+    allowLinks?: boolean;
+    mode?: 'ai' | 'local';
+  }): Promise<{ description: string; source: 'ai' | 'local' }> {
+    const style = params.style || 'acolhedor';
+    const buildLocal = () => {
+      const headerByStyle: Record<string, string> = {
+        executivo: `📌 *${params.groupName.toUpperCase()}* — Espaço Oficial`,
+        acolhedor: `✨ *BEM-VINDO(A) AO ${params.groupName.toUpperCase()}!*`,
+        divulgacao_links: `🔗 *${params.groupName.toUpperCase()} — CENTRAL DE DIVULGAÇÃO & LINKS*`,
+        vendas: `🛍️ *${params.groupName.toUpperCase()} — OFERTAS & ATENDIMENTO OFICIAL*`,
+        gamer_descontraido: `🎮 *${params.groupName.toUpperCase()} — RESENHA, JOGOS & COMUNIDADE*`,
+        comunidade_vip: `👑 *${params.groupName.toUpperCase()} — ÁREA VIP EXCLUSIVA*`,
+      };
+      const rulesByStyle: Record<string, string[]> = {
+        divulgacao_links: [
+          '1. Divulgue seus grupos/links com educação e sem flood repetitivo.',
+          '2. Proibido conteúdo ilegal, golpes, phishing, NSFW ou travazap.',
+          '3. Respeite o intervalo entre postagens e as diretrizes da comunidade.',
+        ],
+        vendas: [
+          '1. Ofertas e links externos de terceiros não autorizados são removidos automaticamente.',
+          '2. Dúvidas sobre produtos, entregas e PIX podem ser enviadas diretamente no chat.',
+          '3. Mantenha respeito total com clientes e equipe de atendimento.',
+        ],
+        gamer_descontraido: [
+          '1. Zueira saudável liberada — ofensas pesadas, preconceito e spam dão ban.',
+          '2. Use `!menu` para abrir jogos, figurinhas, economia Gold e ranking do grupo.',
+          '3. Proibido links suspeitos ou divulgação sem autorização dos admins.',
+        ],
+        comunidade_vip: [
+          '1. Conteúdo exclusivo para membros ativos — proibido vazar links ou materiais.',
+          '2. Mantenha o foco nas trocas de alto valor e networking respeitoso.',
+          '3. Dúvidas ou denúncias? Use `!reportar` ou chame a equipe de administração.',
+        ],
+        executivo: [
+          '1. Comunicação objetiva, respeitosa e alinhada ao tema do grupo.',
+          '2. Proibido spam, correntes, mídias irrelevantes e links não autorizados.',
+          '3. Em caso de dúvida ou suporte, digite `!menu` ou mencione um administrador.',
+        ],
+        acolhedor: [
+          '1. Respeito mútuo acima de tudo — acolha novos participantes.',
+          params.allowLinks
+            ? '2. Links permitidos apenas quando agregam valor e sem spam.'
+            : '2. Proibido spam, flood e links externos não autorizados.',
+          '3. Precisa de ajuda ou quer denunciar algo? Digite `!menu` ou `!reportar`.',
+        ],
+      };
+
+      const lines = [
+        headerByStyle[style] || headerByStyle.acolhedor,
+        params.communityName ? `Comunidade: *${params.communityName}*` : '',
+        '',
+        params.extraContext ? `📝 *Sobre:* ${params.extraContext.trim()}` : '',
+        '',
+        '*📋 Regras Essenciais:*',
+        ...(rulesByStyle[style] || rulesByStyle.acolhedor),
+        params.presentationMinutes
+          ? `\n👋 *Apresentação:* Novos membros têm até *${params.presentationMinutes} min* para se apresentar.`
+          : '',
+        params.nightSchedule ? `🌙 *Horário Noturno:* ${params.nightSchedule}` : '',
+        '',
+        '🤖 *Atalhos úteis:* Digite `!menu` para abrir o painel interativo do grupo ou `!regras` a qualquer momento.',
+      ]
+        .filter((l, idx, arr) => !(l === '' && arr[idx - 1] === ''))
+        .join('\n')
+        .trim();
+      return lines;
+    };
+
+    if (params.mode === 'local') {
+      return { description: buildLocal(), source: 'local' };
+    }
+
+    try {
+      const prompt = [
+        `Crie uma descrição profissional e atraente para o grupo de WhatsApp "${params.groupName}".`,
+        params.communityName ? `Comunidade pai: ${params.communityName}` : '',
+        `Estilo desejado: ${style}`,
+        params.category ? `Categoria: ${params.category}` : '',
+        params.extraContext ? `Contexto/Diferenciais informados pelo admin: ${params.extraContext}` : '',
+        params.presentationMinutes ? `Prazo de apresentação: ${params.presentationMinutes} minutos` : '',
+        params.nightSchedule ? `Horário do Modo Noturno: ${params.nightSchedule}` : '',
+        `Links externos permitidos? ${params.allowLinks ? 'Sim (com moderação anti-spam)' : 'Não'}`,
+        `Inclua menção natural ao comando !menu (Mini-App interativo) e !reportar. Máximo 900 caracteres, formatação limpa de WhatsApp (*negrito*, listas curtas). Retorne APENAS o texto final da descrição.`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const aiText = await this.runCustomPrompt({
+        tenantId: params.tenantId,
+        prompt,
+        systemInstruction:
+          'Você é um especialista em comunidades WhatsApp em Português do Brasil. Escreva descrições claras, organizadas, legíveis no celular e prontas para colar no WhatsApp.',
+      });
+
+      if (aiText && aiText.trim().length >= 40) {
+        return { description: aiText.trim().slice(0, 2000), source: 'ai' };
+      }
+    } catch {
+      // fallback local determinístico
+    }
+
+    return { description: buildLocal(), source: 'local' };
   }
 }
 

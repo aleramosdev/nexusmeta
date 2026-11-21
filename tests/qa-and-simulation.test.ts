@@ -1517,7 +1517,14 @@ describe('Simulacao Completa do Bot WhatsApp (Ataques, N8N/Mod, DDI, NSFW, QR, I
     }
 
     expect(sentMessages.length).toBe(triggers.length);
-    for (const msg of sentMessages) {
+    for (let i = 0; i < sentMessages.length; i++) {
+      const msg = sentMessages[i];
+      if (triggers[i] === '/menu') {
+        expect(msg.text).toContain('MINI-APP DO MEMBRO');
+        expect(msg.text).toContain('Estúdio de Figurinhas');
+        expect(msg.text).not.toContain('MINI-APP ADMIN');
+        continue;
+      }
       expect(msg.text).toContain('CENTRAL DE COMANDOS');
       expect(msg.text).toContain(`Total de *${DEFAULT_SYSTEM_COMMANDS.length}* comandos ativos`);
       expect(msg.text).toContain('!comandos');

@@ -2,6 +2,7 @@ import { mapPostListRow, postsRepository } from '../../repositories/postsReposit
 import type { PostListRecord, UpcomingPostSlot } from '../../types/index.js';
 import { logService } from '../audit/logService.js';
 import { tenantService } from '../tenantService.js';
+import { botSafetyGuardService } from '../whatsapp/botSafetyGuardService.js';
 import { sessionManager } from '../whatsapp/sessionManager.js';
 import { postPublisherService } from './postPublisherService.js';
 
@@ -160,8 +161,11 @@ class PostSchedulerService {
 
       let opAllowed = tenantOpCache.get(list.tenantId);
       if (opAllowed === undefined) {
-        const op = await tenantService.isOperational(list.tenantId);
-        opAllowed = op.allowed;
+        const [op, globallyPaused] = await Promise.all([
+          tenantService.isOperational(list.tenantId),
+          botSafetyGuardService.isGloballyPaused(list.tenantId),
+        ]);
+        opAllowed = op.allowed && !globallyPaused;
         tenantOpCache.set(list.tenantId, opAllowed);
       }
       if (!opAllowed) continue;

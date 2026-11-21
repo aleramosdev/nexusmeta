@@ -121,6 +121,60 @@ export interface AutoResponsePresetItem {
   isEdited: boolean;
 }
 
+export type GroupCategory =
+  | 'community_hub'
+  | 'admin_managed'
+  | 'links_promo'
+  | 'staff_ops'
+  | 'member_only'
+  | 'vip_paid';
+
+export type StickerModelStyle =
+  | 'die_cut_clean'
+  | 'meme_impact'
+  | 'neon_cyber'
+  | 'minimal_badge'
+  | 'brat_aesthetic'
+  | 'chibi_3d'
+  | 'anime_pop'
+  | 'cartoon_pop';
+
+export interface EmergencyKillSwitchState {
+  active: boolean;
+  activatedAt: string | null;
+  activatedBy: string | null;
+  reason: string | null;
+  channel: 'whatsapp' | 'panel' | 'auto_guard' | null;
+}
+
+export interface SavedGroupPreset {
+  id: string;
+  name: string;
+  description: string;
+  sections: string[];
+  configPatch: Partial<GroupConfig>;
+  createdAt: string;
+}
+
+export interface GroupReportItem {
+  id: string;
+  ticketCode: string;
+  tenantId: string;
+  groupJid: string;
+  groupName: string | null;
+  reporterJid: string;
+  reporterName: string | null;
+  reportedJid: string | null;
+  reportedName: string | null;
+  reason: string;
+  messageExcerpt: string | null;
+  status: 'OPEN' | 'RESOLVED' | 'DISMISSED';
+  resolvedBy: string | null;
+  resolutionNote: string | null;
+  resolvedAt: string | null;
+  createdAt: string | null;
+}
+
 export interface TenantGlobalSettings {
   globalAdminGroupJid: string | null;
   defaultTemplates: GroupTemplates;
@@ -137,6 +191,8 @@ export interface TenantGlobalSettings {
     byCategory?: Record<string, number>;
     byCommand?: Record<string, number>;
   };
+  emergencyKillSwitch?: EmergencyKillSwitchState;
+  savedGroupPresets?: SavedGroupPreset[];
 }
 
 export interface TenantInfo {
@@ -572,6 +628,40 @@ export interface GroupConfig {
     byCategory?: Record<string, number>;
     byCommand?: Record<string, number>;
   };
+  groupCategory?: GroupCategory;
+  groupCategoryManual?: boolean;
+  customTags?: string[];
+  miniApp?: {
+    enabled: boolean;
+    allowAdminWebLink: boolean;
+    allowMemberWebLink: boolean;
+    sessionTimeoutSeconds: number;
+  };
+  stickerStyleDefault?: StickerModelStyle;
+  allowAiStickerCommandsForMembers?: boolean;
+  aiBehavior?: {
+    memberTone: 'acolhedor' | 'amigavel' | 'formal' | 'descontraido' | 'objetivo';
+    adminTone: 'executivo' | 'tecnico' | 'direto' | 'parceiro';
+    memoryWindow: number;
+    maxReplyChars: number;
+    autoPauseOnLoopCount: number;
+  };
+  entryCaptcha?: {
+    enabled: boolean;
+    mode: 'math' | 'keyword';
+    timeoutMinutes: number;
+    kickOnFail: boolean;
+  };
+  antiScam?: {
+    enabled: boolean;
+    blockShorteners: boolean;
+    minTrustScoreForLinks: number;
+  };
+  nightPreWarningMinutes?: number;
+  dailySummary?: {
+    enabled: boolean;
+    sendTime: string;
+  };
 }
 
 export interface PanelInboxMessage {
@@ -623,6 +713,8 @@ export interface WhatsAppGroup {
   waParentJid?: string | null;
   isCommunity?: boolean;
   isCommunityAnnounce?: boolean;
+  groupCategory?: GroupCategory;
+  customTags?: string[];
   adminGroupJidOverride: string | null;
   effectiveAdminGroupJid: string | null;
   name: string;
@@ -796,6 +888,7 @@ export interface SuperAdminTenant {
 }
 
 export type AppTab =
+  | 'mcp_setup'
   | 'overview'
   | 'multichip'
   | 'groups'
