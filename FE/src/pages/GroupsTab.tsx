@@ -49,7 +49,7 @@ export function GroupsTab({
   initialTarget?: DeepNavigationTarget | null;
   onConsumeTarget?: () => void;
 }) {
-  const { groupsSyncedTick, tenant, refreshMe } = useAuth();
+  const { groupsSyncedTick, tenant, refreshSession } = useAuth();
   const [communities, setCommunities] = useState<Community[]>([]);
   const [groups, setGroups] = useState<WhatsAppGroup[]>([]);
   const [instances, setInstances] = useState<WhatsAppInstance[]>([]);
@@ -84,7 +84,7 @@ export function GroupsTab({
         method: 'PATCH',
         body: JSON.stringify({ defaultTimezone: nextTz }),
       });
-      await refreshMe?.();
+      await refreshSession?.();
       setFeedback({
         type: 'ok',
         text: `Fuso horário oficial do bot sincronizado para ${nextTz} (${formatLiveClockInTimezone(nextTz)}).`,

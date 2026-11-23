@@ -126,6 +126,17 @@ export function Layout({
       .catch(() => {});
   }, [user, effectiveTenantId, reviewsTick, setPendingReviewCount]);
 
+  useEffect(() => {
+    const onKillSwitchEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<EmergencyKillSwitchState>).detail;
+      if (detail && typeof detail.active === 'boolean') {
+        setKillSwitch(detail);
+      }
+    };
+    window.addEventListener('nexuswa:killswitch-changed', onKillSwitchEvent);
+    return () => window.removeEventListener('nexuswa:killswitch-changed', onKillSwitchEvent);
+  }, []);
+
   const handleToggleGlobalKillSwitch = async (nextActive: boolean) => {
     if (killSwitchBusy) return;
     if (
@@ -153,6 +164,7 @@ export function Layout({
       );
       if (res?.emergencyKillSwitch) {
         setKillSwitch(res.emergencyKillSwitch);
+        window.dispatchEvent(new CustomEvent('nexuswa:killswitch-changed', { detail: res.emergencyKillSwitch }));
       }
     } catch {
       // Silencia erro transitório

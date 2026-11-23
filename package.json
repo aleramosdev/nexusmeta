@@ -9,7 +9,7 @@
     "build": "tsc && node -e \"const fs=require('fs'); fs.mkdirSync('dist/BD', {recursive:true}); for (const f of ['schema.sql','universalSchema.sql','schema.sqlite.sql','universalSchema.sqlite.sql']) fs.copyFileSync('BD/' + f, 'dist/BD/' + f);\" && npm --prefix FE run build",
     "build:backend": "tsc && node -e \"const fs=require('fs'); fs.mkdirSync('dist/BD', {recursive:true}); for (const f of ['schema.sql','universalSchema.sql','schema.sqlite.sql','universalSchema.sqlite.sql']) fs.copyFileSync('BD/' + f, 'dist/BD/' + f);\"",
     "build:frontend": "npm --prefix FE run build",
-    "typecheck": "npx tsc --noEmit -p tsconfig.json && npx tsc --noEmit -p tsconfig.tests.json && npm --prefix FE exec tsc -- --noEmit",
+    "typecheck": "npx tsc --noEmit -p tsconfig.json && npx tsc --noEmit -p tsconfig.tests.json && npx tsc --noEmit -p FE/tsconfig.json",
     "start": "node dist/BE/index.js",
     "test": "vitest run"
   },

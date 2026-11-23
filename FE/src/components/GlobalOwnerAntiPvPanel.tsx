@@ -80,7 +80,7 @@ export function GlobalOwnerAntiPvPanel() {
             </p>
           </div>
         </div>
-        <RippleButton size="sm" disabled={saving} onPress={handleSave}>
+        <RippleButton size="sm" disabled={saving} onClick={handleSave}>
           {saving ? 'Salvando...' : 'Salvar Regras Globais'}
         </RippleButton>
       </div>

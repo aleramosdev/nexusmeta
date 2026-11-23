@@ -105,7 +105,7 @@ export const grantDaysLegacyDto = z.object({
 export const updateUserBySuperAdminBodyDto = z.object({
   isActive: z.boolean().optional(),
   newPassword: z.string().min(6).max(120).optional().or(z.literal('')),
-  role: z.enum(['SUPER_ADMIN', 'TENANT_OWNER', 'TENANT_OPERATOR']).optional(),
+  role: z.enum(['SUPER_ADMIN', 'TENANT_OWNER', 'TENANT_MODERATOR', 'TENANT_OPERATOR']).optional(),
   name: z.string().trim().max(160).optional(),
   email: z.string().trim().email().max(180).optional(),
   phone: z.string().trim().max(32).nullable().optional(),

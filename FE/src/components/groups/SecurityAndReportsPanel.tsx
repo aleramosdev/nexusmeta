@@ -47,6 +47,17 @@ export function SecurityAndReportsPanel({
     loadSecurity(statusFilter);
   }, [statusFilter]);
 
+  useEffect(() => {
+    const onKillSwitchEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<EmergencyKillSwitchState>).detail;
+      if (detail && typeof detail.active === 'boolean') {
+        setKillSwitch(detail);
+      }
+    };
+    window.addEventListener('nexuswa:killswitch-changed', onKillSwitchEvent);
+    return () => window.removeEventListener('nexuswa:killswitch-changed', onKillSwitchEvent);
+  }, []);
+
   const handleSetKillSwitch = async (active: boolean) => {
     setKillBusy(true);
     try {
@@ -60,7 +71,10 @@ export function SecurityAndReportsPanel({
           }),
         }
       );
-      if (res?.emergencyKillSwitch) setKillSwitch(res.emergencyKillSwitch);
+      if (res?.emergencyKillSwitch) {
+        setKillSwitch(res.emergencyKillSwitch);
+        window.dispatchEvent(new CustomEvent('nexuswa:killswitch-changed', { detail: res.emergencyKillSwitch }));
+      }
       setKillReason('');
       onFeedback({
         type: 'ok',

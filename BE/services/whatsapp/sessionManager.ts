@@ -2650,6 +2650,23 @@ class WhatsAppSessionManager {
                 const dmParts = dmClean.split(/\s+/);
                 const dmHead = dmParts[0] || '';
                 const dmArg = dmParts[1] || '';
+
+                if (dmArg === 'status' || (dmHead === 'botgeral' && !dmArg)) {
+                  const st = await botSafetyGuardService.getKillSwitchState(rt.tenantId, true);
+                  await sendQueue
+                    .sendHumanizedText(
+                      rt.id,
+                      rt.sock,
+                      remoteJid,
+                      st.active
+                        ? `🚨 *KILL SWITCH GLOBAL ATIVO* (${st.reason || 'sem motivo'}). Envie \`!botgeral on\` para religar.`
+                        : '🟢 *Bot operando normalmente em todos os grupos.* Envie `!panico` ou `!botgeral off` para pausar tudo.',
+                      { quoted: msg, simulateTyping: false }
+                    )
+                    .catch(() => {});
+                  continue;
+                }
+
                 const turnOffPanic =
                   dmHead === 'retomargeral' ||
                   dmHead === 'desativarpanico' ||

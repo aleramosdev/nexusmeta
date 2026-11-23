@@ -947,8 +947,8 @@ export function GroupAdvancedModal({
                           entryCaptcha: {
                             enabled: v,
                             mode: draftConfig.entryCaptcha?.mode || 'math',
-                            timeoutMinutes: draftConfig.entryCaptcha?.timeoutMinutes || 5,
-                            kickOnFail: draftConfig.entryCaptcha?.kickOnFail !== false,
+                            timeoutSeconds: draftConfig.entryCaptcha?.timeoutSeconds || 180,
+                            actionOnFail: draftConfig.entryCaptcha?.actionOnFail || 'warn_only',
                           },
                         })
                       }
@@ -963,6 +963,7 @@ export function GroupAdvancedModal({
                             enabled: v,
                             blockShorteners: draftConfig.antiScam?.blockShorteners !== false,
                             minTrustScoreForLinks: draftConfig.antiScam?.minTrustScoreForLinks ?? 55,
+                            penalty: draftConfig.antiScam?.penalty || 'delete_warn',
                           },
                         })
                       }
@@ -1021,6 +1022,7 @@ export function GroupAdvancedModal({
                             dailySummary: {
                               enabled: v,
                               sendTime: draftConfig.dailySummary?.sendTime || '21:00',
+                              minMessages: draftConfig.dailySummary?.minMessages ?? 15,
                             },
                           })
                         }
@@ -1028,6 +1030,76 @@ export function GroupAdvancedModal({
                       />
                     </div>
                   </div>
+                  {(draftConfig.entryCaptcha?.enabled || draftConfig.antiScam?.enabled !== false) && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[var(--border)]/60">
+                      <div>
+                        <label className="block text-[var(--muted)] mb-1">Modo do Captcha</label>
+                        <select
+                          value={draftConfig.entryCaptcha?.mode || 'math'}
+                          onChange={(e) =>
+                            setDraftConfig({
+                              ...draftConfig,
+                              entryCaptcha: {
+                                enabled: Boolean(draftConfig.entryCaptcha?.enabled),
+                                mode: e.target.value as 'math' | 'keyword',
+                                timeoutSeconds: draftConfig.entryCaptcha?.timeoutSeconds || 180,
+                                actionOnFail: draftConfig.entryCaptcha?.actionOnFail || 'warn_only',
+                              },
+                            })
+                          }
+                          className="nwa-input nwa-select"
+                        >
+                          <option value="math">Conta Matemática (Ex: 4 + 3)</option>
+                          <option value="keyword">Palavra-Chave Humana</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[var(--muted)] mb-1">Ação se falhar no Captcha</label>
+                        <select
+                          value={draftConfig.entryCaptcha?.actionOnFail || 'warn_only'}
+                          onChange={(e) =>
+                            setDraftConfig({
+                              ...draftConfig,
+                              entryCaptcha: {
+                                enabled: Boolean(draftConfig.entryCaptcha?.enabled),
+                                mode: draftConfig.entryCaptcha?.mode || 'math',
+                                timeoutSeconds: draftConfig.entryCaptcha?.timeoutSeconds || 180,
+                                actionOnFail: e.target.value as 'kick' | 'warn_only' | 'notify_admins',
+                              },
+                            })
+                          }
+                          className="nwa-input nwa-select"
+                        >
+                          <option value="warn_only">Apenas Avisar</option>
+                          <option value="notify_admins">Alertar Admins (Staff)</option>
+                          <option value="kick">Remover Automaticamente</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[var(--muted)] mb-1">Punição Anti-Scam</label>
+                        <select
+                          value={draftConfig.antiScam?.penalty || 'delete_warn'}
+                          onChange={(e) =>
+                            setDraftConfig({
+                              ...draftConfig,
+                              antiScam: {
+                                enabled: draftConfig.antiScam?.enabled !== false,
+                                blockShorteners: draftConfig.antiScam?.blockShorteners !== false,
+                                minTrustScoreForLinks: draftConfig.antiScam?.minTrustScoreForLinks ?? 55,
+                                penalty: e.target.value as any,
+                              },
+                            })
+                          }
+                          className="nwa-input nwa-select"
+                        >
+                          <option value="delete_warn">Apagar + Aviso</option>
+                          <option value="strike">Aplicar Strike</option>
+                          <option value="mute">Silenciar (Mute)</option>
+                          <option value="kick">Expulsar (Kick)</option>
+                        </select>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="p-4 rounded-xl bg-[var(--surface-secondary)]/60 border border-[var(--border)] space-y-3">

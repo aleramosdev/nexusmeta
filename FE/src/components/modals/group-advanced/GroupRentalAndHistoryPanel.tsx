@@ -158,14 +158,14 @@ export function GroupRentalAndHistoryPanel({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <RippleButton size="sm" disabled={busyMode !== null} onPress={() => handleRenew('manual')}>
+        <RippleButton size="sm" disabled={busyMode !== null} onClick={() => handleRenew('manual')}>
           {busyMode === 'manual' ? 'Renovando...' : 'Renovar +30 Dias (Manual)'}
         </RippleButton>
         <RippleButton
           size="sm"
           variant="secondary"
           disabled={busyMode !== null}
-          onPress={() => handleRenew('pix')}
+          onClick={() => handleRenew('pix')}
         >
           {busyMode === 'pix' ? 'Gerando PIX...' : 'Gerar PIX QR + Copia e Cola'}
         </RippleButton>
@@ -210,7 +210,7 @@ export function GroupRentalAndHistoryPanel({
             </div>
             <div className="flex items-center gap-2">
               <input type="text" readOnly value={pixData.qrCode} className="nwa-input text-xs font-mono flex-1" />
-              <CopyButton text={pixData.qrCode} />
+              <CopyButton content={pixData.qrCode} />
             </div>
           </div>
         </div>

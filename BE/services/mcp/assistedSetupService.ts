@@ -159,6 +159,7 @@ class AssistedSetupService {
       name: m.name,
       version: m.version,
       description: m.description,
+      toolsCount: m.tools.length,
       stdioCommand: `node ${m.scriptPath} --server=${m.id} --mcp-stdio`,
       tools: m.tools.map((t) => ({
         name: t.name,
@@ -296,12 +297,39 @@ class AssistedSetupService {
     ];
 
     const overallScore = Math.round(pillars.reduce((acc, p) => acc + p.score, 0) / pillars.length);
+    const healthLabel =
+      killState.active
+        ? 'Bot Pausado (Kill Switch Ativo)'
+        : overallScore >= 85
+          ? 'Excelente — Pronto para Produção'
+          : overallScore >= 60
+            ? 'Operacional — Ajustes Recomendados'
+            : 'Configuração Inicial Pendente';
 
     return {
       overallScore,
+      healthLabel,
+      killSwitchActive: Boolean(killState.active),
       emergencyKillSwitch: killState,
+      stats: {
+        chipsConnected: connectedChips,
+        chipsTotal: instances.length,
+        groupsTotal: groups.length,
+        adminGroups: adminGroups.length,
+        linksGroups: linksGroups.length,
+        communities: communities.length,
+        postLists: postLists.length,
+      },
       pillars,
-      blueprints: ASSISTED_SETUP_BLUEPRINTS,
+      blueprints: ASSISTED_SETUP_BLUEPRINTS.map((b) => ({
+        id: b.id,
+        name: b.name,
+        badge: b.badge,
+        tagline: b.description,
+        description: b.description,
+        idealFor: b.recommendedFor,
+        recommendedFor: b.recommendedFor,
+      })),
     };
   }
 
@@ -372,20 +400,77 @@ class AssistedSetupService {
       }
     }
 
+    const actions: string[] = [];
+    if (patch.botEnabled) actions.push('Ativar Bot nos grupos selecionados');
+    if (patch.groupCategory) actions.push(`Classificar categoria como "${patch.groupCategory}"`);
+    if (patch.antiLinkMode) actions.push(`Anti-Link → ${patch.antiLinkMode}`);
+    if (patch.antiFloodEnabled) actions.push(`Anti-Flood → ATIVO (máx. ${patch.antiFloodMaxMessages || 5} msgs)`);
+    if (patch.antiRaidEnabled) actions.push('Anti-Raid contra invasões em massa → ATIVO');
+    if (patch.entryCaptcha?.enabled) {
+      actions.push(
+        `Captcha Anti-Bot na entrada → ATIVO (${patch.entryCaptcha.mode === 'keyword' ? 'Palavra-chave' : 'Matemático'}, ${patch.entryCaptcha.timeoutSeconds || 180}s)`
+      );
+    }
+    if (patch.antiScam?.enabled) {
+      actions.push(`Anti-Scam & Trust Score (0 Tokens) → ATIVO (score mín. ${patch.antiScam.minTrustScoreForLinks})`);
+    }
+    if (patch.nightModeEnabled) {
+      actions.push(`Modo Noturno → ${patch.nightCloseTime || '22:00'} até ${patch.nightOpenTime || '08:00'}`);
+    }
+    if (patch.presentationEnabled) {
+      actions.push(`Apresentação Obrigatória → ATIVA (${patch.presentationMinutes || 120} min)`);
+    }
+    if (patch.aiEnabled) {
+      actions.push(`IA Conversacional Dual → ATIVA (${patch.aiTriggerMode || 'mention_or_reply'})`);
+    }
+    if (patch.miniApp?.enabled) {
+      actions.push(
+        `Mini-App Interativo (!menu) → Admin Web ${patch.miniApp.allowAdminWebLink ? 'ON' : 'OFF'} / Membro Web ${patch.miniApp.allowMemberWebLink ? 'ON' : 'OFF'}`
+      );
+    }
+    if (patch.x9?.enabled) actions.push('Modo X9 (Auditoria de Staff) → ATIVO');
+    if (patch.leveling?.enabled) actions.push('Sistema de XP, Patentes & Ranking → ATIVO');
+    if (patch.fun?.enabled) actions.push('Jogos de Chat & 216 Jogos Arcade HTML5 → ATIVOS');
+    if (patch.stickerStyleDefault) actions.push(`Modelo Padrão de Figurinha (!s) → ${patch.stickerStyleDefault}`);
+
+    const warnings: string[] = [];
+    if (matchedGroups.length === 0) {
+      warnings.push(
+        scope === 'links_groups'
+          ? 'Nenhum grupo está classificado como "Links & Divulgação" ainda. Classifique grupos na aba 04 ou execute a tool MCP "classify_groups".'
+          : scope === 'selected_groups'
+            ? 'Selecione pelo menos 1 grupo na lista acima antes de gerar/aplicar o plano.'
+            : 'Nenhum grupo onde o bot é Admin foi encontrado. Sincronize seus grupos na aba 04 · Comunidades & Grupos ou promova o chip a Admin.'
+      );
+    }
+    const killState = await botSafetyGuardService.getKillSwitchState(params.tenantId);
+    if (killState.active) {
+      warnings.push('O Kill Switch Global está ATIVO (bot pausado em todos os grupos). As configurações serão salvas, mas o bot só atuará após retomar.');
+    }
+
+    const mappedTargets = matchedGroups.slice(0, 50).map((g: any) => ({
+      id: g.id,
+      name: g.name,
+      groupCategory: g.group_category || 'admin_managed',
+    }));
+
     return {
       blueprint: {
         id: selectedBlueprint.id,
         name: selectedBlueprint.name,
         badge: selectedBlueprint.badge,
+        tagline: selectedBlueprint.description,
         description: selectedBlueprint.description,
+        idealFor: selectedBlueprint.recommendedFor,
+        recommendedFor: selectedBlueprint.recommendedFor,
       },
       targetScope: scope,
       targetGroupsCount: matchedGroups.length,
-      targetGroups: matchedGroups.slice(0, 50).map((g: any) => ({
-        id: g.id,
-        name: g.name,
-        groupCategory: g.group_category || 'admin_managed',
-      })),
+      targetGroups: mappedTargets,
+      targetGroupIds: mappedTargets.map((g) => g.id),
+      targetGroupNames: mappedTargets.map((g) => g.name),
+      actions,
+      warnings,
       configPatch: patch,
       mcpSteps: [
         { serverId: 'nexuswa-whatsapp-mcp', toolName: 'classify_groups', label: 'Reclassificar grupos (Admin / Links / Membro)' },
@@ -464,8 +549,10 @@ class AssistedSetupService {
 
     return {
       blueprint: plan.blueprint,
+      blueprintName: plan.blueprint.name,
       updatedCount: rows.length,
       snapshotId: rows.length > 0 ? snapshotId : null,
+      targetGroupNames: rows.map((r: any) => String(r.name || r.group_jid)),
     };
   }
 }

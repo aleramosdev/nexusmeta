@@ -735,7 +735,7 @@ class CommandRouter {
           isTriggerOff ||
           ['off', 'desligar', 'desativar', 'pausar', 'ativar', 'on'].includes(sub);
 
-        if (sub === 'status') {
+        if (sub === 'status' || (!turnGlobalPauseOff && !turnGlobalPauseOn)) {
           const st = await botSafetyGuardService.getKillSwitchState(ctx.tenantId, true);
           await reply(
             st.active

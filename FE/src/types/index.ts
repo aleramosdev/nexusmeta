@@ -635,32 +635,35 @@ export interface GroupConfig {
     enabled: boolean;
     allowAdminWebLink: boolean;
     allowMemberWebLink: boolean;
-    sessionTimeoutSeconds: number;
+    sessionTimeoutSeconds?: number;
   };
   stickerStyleDefault?: StickerModelStyle;
   allowAiStickerCommandsForMembers?: boolean;
   aiBehavior?: {
-    memberTone: 'acolhedor' | 'amigavel' | 'formal' | 'descontraido' | 'objetivo';
-    adminTone: 'executivo' | 'tecnico' | 'direto' | 'parceiro';
+    memberTone: string;
+    adminTone: string;
     memoryWindow: number;
     maxReplyChars: number;
-    autoPauseOnLoopCount: number;
+    reactWithEmoji?: boolean;
+    antiLoopMaxReplies15s: number;
   };
   entryCaptcha?: {
     enabled: boolean;
     mode: 'math' | 'keyword';
-    timeoutMinutes: number;
-    kickOnFail: boolean;
+    timeoutSeconds: number;
+    actionOnFail: 'kick' | 'warn_only' | 'notify_admins';
   };
   antiScam?: {
     enabled: boolean;
     blockShorteners: boolean;
     minTrustScoreForLinks: number;
+    penalty: ProtectionPenalty;
   };
   nightPreWarningMinutes?: number;
   dailySummary?: {
     enabled: boolean;
     sendTime: string;
+    minMessages: number;
   };
 }
 

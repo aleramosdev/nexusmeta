@@ -27,7 +27,7 @@ export function BlacklistTab() {
   const [communities, setCommunities] = useState<Community[]>([]);
   const [groups, setGroups] = useState<WhatsAppGroup[]>([]);
 
-  const [entryType, setEntryType] = useState<'PHONE' | 'DDI_BLOCK' | 'WHITELIST_EXCEPTION'>('PHONE');
+  const [entryType, setEntryType] = useState<'PHONE' | 'DDI_BLOCK' | 'DDD_BLOCK' | 'WHITELIST_EXCEPTION'>('PHONE');
   const [scope, setScope] = useState<'GLOBAL' | 'COMMUNITY' | 'GROUP'>('GLOBAL');
   const [targetScopeId, setTargetScopeId] = useState('');
   const [phoneOrDdi, setPhoneOrDdi] = useState('');

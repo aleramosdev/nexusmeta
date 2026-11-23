@@ -227,7 +227,7 @@ export function PanelInboxPanel({ compact = false }: { compact?: boolean }) {
                   <RippleButton
                     size="sm"
                     disabled={sendingId === m.id || !(replyDrafts[m.id] || '').trim()}
-                    onPress={() => handleReply(m.id)}
+                    onClick={() => handleReply(m.id)}
                   >
                     {sendingId === m.id ? 'Enviando...' : 'Responder'}
                   </RippleButton>

@@ -176,8 +176,11 @@ export const createGatewayApiKeyBodyDto = z.object({
 export const updateBlacklistBodyDto = z.object({
   scope: z.enum(['GLOBAL', 'COMMUNITY', 'GROUP']).optional(),
   targetScopeId: z.string().trim().max(180).nullable().optional(),
-  entryType: z.enum(['PHONE', 'DDI', 'DDD']).optional(),
-  phoneOrDdi: z.string().trim().max(40).optional(),
+  entryType: z
+    .enum(['PHONE', 'DDI', 'DDD', 'DDI_BLOCK', 'DDD_BLOCK', 'WHITELIST_EXCEPTION'])
+    .transform((v) => (v === 'DDI' ? 'DDI_BLOCK' : v === 'DDD' ? 'DDD_BLOCK' : v))
+    .optional(),
+  phoneOrDdi: z.string().trim().max(60).optional(),
   reason: z.string().trim().max(400).optional(),
 });
 
@@ -207,10 +210,13 @@ export const universalListQueryDto = z.object({
 
 export const addUniversalListBodyDto = z.object({
   listType: z.enum(['BLACKLIST', 'WHITELIST']).optional(),
-  matchType: z.enum(['PHONE', 'DDD', 'DDI']).optional(),
-  patternValue: safeStringParam(60),
+  matchType: z.enum(['PHONE', 'DDD', 'DDI', 'DOMAIN', 'REGEX', 'KEYWORD']).optional(),
+  patternValue: safeStringParam(300),
   reason: z.string().trim().max(400).optional(),
-  severity: z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']).optional(),
+  severity: z
+    .enum(['low', 'medium', 'high', 'critical', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL'])
+    .transform((v) => v.toLowerCase())
+    .optional(),
 });
 
 export const createModerationMuteBodyDto = z.object({
@@ -225,11 +231,13 @@ export function toModerationHashDto(h: any) {
     id: String(h.id),
     sha256_hash: String(h.sha256_hash || ''),
     perceptual_hash: h.perceptual_hash || null,
+    dhash_u64: h.dhash_u64 || null,
     media_type: String(h.media_type || 'image'),
     verdict: String(h.verdict || 'PENDING_REVIEW'),
     risk_category: h.risk_category || null,
     confidence: Number(h.confidence || 0),
     ai_summary: h.ai_summary || null,
+    sample_preview: h.sample_preview || null,
     hit_count: Number(h.hit_count || 0),
     tokens_saved_estimate: Number(h.tokens_saved_estimate || 0),
     source_tenant_id: h.source_tenant_id || null,

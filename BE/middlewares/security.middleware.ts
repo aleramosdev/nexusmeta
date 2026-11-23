@@ -86,6 +86,7 @@ export function buildCorsOptions(): CorsOptions {
       'X-Request-Id',
       'X-Impersonate-Tenant',
       'X-API-Key',
+      'X-MiniApp-Token',
       'Idempotency-Key',
       'X-Idempotency-Key',
     ],

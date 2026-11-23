@@ -70,16 +70,18 @@ export const createInboundWebhookBodyDto = z.object({
 });
 
 export function toWebhookDeliveryDto(d: any) {
+  const eventName = String(d.event_name || d.event_type || '');
   return {
     id: String(d.id),
     webhook_id: String(d.webhook_id || ''),
     webhook_name: d.webhook_name || null,
-    event_type: String(d.event_type || ''),
+    event_name: eventName,
+    event_type: eventName,
     target_url: String(d.target_url || ''),
     status_code: d.status_code !== undefined ? Number(d.status_code) : null,
     success: Boolean(d.success),
     attempt: Number(d.attempt || 1),
-    response_excerpt: d.response_excerpt || null,
+    response_excerpt: d.response_excerpt || (d.response_body ? String(d.response_body).slice(0, 300) : null),
     error_message: d.error_message || null,
     duration_ms: Number(d.duration_ms || 0),
     created_at: d.created_at || null,

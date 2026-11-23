@@ -1534,18 +1534,24 @@ export function AiTab({
               </select>
             </div>
 
-            {(usageBreakdown?.totals?.totalCalls ?? 0) > 0 ? (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            {(usageBreakdown?.totalCalls ?? 0) > 0 || (usageBreakdown?.callsSavedTotal ?? 0) > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
                 <div className="p-3 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)]">
-                  <div className="text-[var(--muted)]">Chamadas</div>
+                  <div className="text-[var(--muted)]">Chamadas IA</div>
                   <div className="text-lg font-extrabold text-[var(--foreground)]">
-                    {(usageBreakdown?.totals?.totalCalls ?? 0).toLocaleString('pt-BR')}
+                    {(usageBreakdown?.totalCalls ?? 0).toLocaleString('pt-BR')}
                   </div>
                 </div>
                 <div className="p-3 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)]">
                   <div className="text-[var(--muted)]">Tokens Estimados</div>
                   <div className="text-lg font-extrabold text-cyan-400">
-                    {(usageBreakdown?.totals?.totalTokens ?? 0).toLocaleString('pt-BR')}
+                    {(usageBreakdown?.totalEstimatedTokens ?? 0).toLocaleString('pt-BR')}
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)]">
+                  <div className="text-[var(--muted)]">Tokens Economizados (0 Tokens)</div>
+                  <div className="text-lg font-extrabold text-emerald-400">
+                    {(usageBreakdown?.tokensSavedTotal ?? 0).toLocaleString('pt-BR')}
                   </div>
                 </div>
                 <div className="p-3 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)]">

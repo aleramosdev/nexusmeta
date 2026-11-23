@@ -81,6 +81,7 @@ h1{font-size:18px;margin:0 0 8px}p{font-size:13px;color:#94a3b8;line-height:1.5}
 <script>
 const TOKEN = ${JSON.stringify(token)};
 const IS_ADMIN = ${JSON.stringify(isAdmin)};
+function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]||c;});}
 function showToast(msg, ok=true){const t=document.getElementById('toast');t.textContent=msg;t.className='toast '+(ok?'ok':'err');}
 async function api(url, opts={}){
   const r = await fetch(url, { ...opts, headers: { 'Content-Type':'application/json', 'x-miniapp-token': TOKEN, ...(opts.headers||{}) }});
@@ -104,7 +105,7 @@ async function load(){
     const root = document.getElementById('app');
     if(IS_ADMIN){
       const c = data.group.config;
-      const reps = (data.openReports||[]).map(r=>'<div class="row"><div><b>'+r.ticketCode+'</b> — '+r.reason+'</div><button onclick="adminAct(\\'resolve_report\\',{reportCode:\\''+r.ticketCode+'\\'})">Resolver</button></div>').join('') || '<div class="sub">Nenhuma denúncia aberta 🎉</div>';
+      const reps = (data.openReports||[]).map(r=>'<div class="row"><div><b>'+esc(r.ticketCode)+'</b> — '+esc(r.reason)+'</div><button onclick="adminAct(\\'resolve_report\\',{reportCode:\\''+esc(r.ticketCode)+'\\'})">Resolver</button></div>').join('') || '<div class="sub">Nenhuma denúncia aberta 🎉</div>';
       root.innerHTML =
         '<div class="card"><h2>⚡ Controle Rápido do Grupo</h2><div class="grid">'+
           '<button onclick="adminAct(\\'close_group\\')">🔒 Fechar Grupo</button>'+

@@ -12,6 +12,7 @@ interface RippleButtonProps {
   className?: string;
   children: React.ReactNode;
   onClick?: (e?: any) => void;
+  onPress?: (e?: any) => void;
   disabled?: boolean;
   type?: 'button' | 'submit' | 'reset';
   form?: string;
@@ -24,6 +25,7 @@ export function RippleButton({
   className,
   children,
   onClick,
+  onPress,
   disabled,
   type = 'button',
   form,
@@ -47,7 +49,10 @@ export function RippleButton({
       size={size}
       variant={heroVariant}
       isDisabled={disabled}
-      onPress={() => onClick?.()}
+      onPress={(e) => {
+        onClick?.(e);
+        onPress?.(e);
+      }}
       aria-label={title}
       className={cn(
         'm-btn font-semibold rounded-[10px]',
@@ -67,12 +72,14 @@ export function LiquidButton({
   className,
   children,
   onClick,
+  onPress,
   disabled,
   type = 'button',
 }: {
   className?: string;
   children: React.ReactNode;
   onClick?: () => void;
+  onPress?: () => void;
   disabled?: boolean;
   type?: 'button' | 'submit' | 'reset';
 }) {
@@ -82,7 +89,10 @@ export function LiquidButton({
       size="sm"
       variant="outline"
       isDisabled={disabled}
-      onPress={() => onClick?.()}
+      onPress={() => {
+        onClick?.();
+        onPress?.();
+      }}
       className={cn(
         'm-btn font-semibold rounded-[10px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-secondary)] text-[var(--foreground)]',
         className
@@ -126,17 +136,20 @@ export function FlipButton({
 
 export function CopyButton({
   content,
+  text,
   label,
   className,
 }: {
-  content: string;
+  content?: string;
+  text?: string;
   label?: string;
   className?: string;
 }) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = () => {
-    navigator.clipboard.writeText(content);
+    const value = content ?? text ?? '';
+    navigator.clipboard.writeText(value);
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   };
