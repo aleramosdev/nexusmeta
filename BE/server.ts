@@ -27,25 +27,31 @@ import {
   twoFactorRateLimiter,
 } from './middlewares/security.middleware.js';
 import aiRoutes from './routes/ai.routes.js';
+import analyticsRoutes from './routes/analytics.routes.js';
 import authRoutes from './routes/auth.routes.js';
 import billingRoutes from './routes/billing.routes.js';
 import blacklistRoutes from './routes/blacklist.routes.js';
 import commandsRoutes from './routes/commands.routes.js';
 import credentialsRoutes from './routes/credentials.routes.js';
+import crmRoutes from './routes/crm.routes.js';
 import gatewayRoutes from './routes/gateway.routes.js';
 import groupModulesRoutes, { publicGamesRouter } from './routes/groupModules.routes.js';
 import groupsRoutes from './routes/groups.routes.js';
+import growthPostsRoutes, { publicShortLinkRouter } from './routes/growthPosts.routes.js';
 import instancesRoutes from './routes/instances.routes.js';
 import logsRoutes from './routes/logs.routes.js';
 import mcpAssistantRoutes from './routes/mcpAssistant.routes.js';
 import miniAppRoutes, { publicMiniAppRouter } from './routes/miniapp.routes.js';
 import moderationRoutes from './routes/moderation.routes.js';
 import modulesRoutes from './routes/modules.routes.js';
+import nexusMindRoutes from './routes/nexusMind.routes.js';
 import oauthRoutes from './routes/oauth.routes.js';
+import omnichannelRoutes from './routes/omnichannel.routes.js';
 import overviewRoutes from './routes/overview.routes.js';
 import postsRoutes from './routes/posts.routes.js';
 import presentationsRoutes from './routes/presentations.routes.js';
 import superAdminRoutes from './routes/superAdmin.routes.js';
+import vipClubRoutes, { publicVipClubRouter } from './routes/vipClub.routes.js';
 import webhooksRoutes from './routes/webhooks.routes.js';
 import workflowsRoutes from './routes/workflows.routes.js';
 
@@ -162,6 +168,12 @@ export function createApp() {
   apiRouter.use('/system-modules', modulesRoutes);
   apiRouter.use('/miniapp', miniAppRoutes);
   apiRouter.use('/mcp-assistant', mcpAssistantRoutes);
+  apiRouter.use('/vip-club', vipClubRoutes);
+  apiRouter.use('/growth-posts', growthPostsRoutes);
+  apiRouter.use('/crm', crmRoutes);
+  apiRouter.use('/omnichannel', omnichannelRoutes);
+  apiRouter.use('/nexus-mind', nexusMindRoutes);
+  apiRouter.use('/analytics', analyticsRoutes);
   apiRouter.use('/gateway', gatewayRateLimiter, gatewayRoutes);
 
   apiRouter.all('*', (_req, res) => {
@@ -171,9 +183,11 @@ export function createApp() {
   app.use('/api/v1', apiRouter);
   app.use('/api', apiRouter);
 
-  // Páginas públicas interativas (Games WebApp & Mini-App WhatsApp Ephemeral)
+  // Páginas públicas interativas (Games WebApp, Mini-App, Clube VIP Checkout & Links Rastreados /r/:code)
   app.use('/games', publicGamesRouter);
   app.use('/miniapp', publicMiniAppRouter);
+  app.use('/vip', publicVipClubRouter);
+  app.use('/r', publicShortLinkRouter);
 
   // Rotas públicas de SEO & PWA (manifest, Service Worker, robots.txt e sitemap.xml)
   const publicDir = path.resolve(process.cwd(), 'public');

@@ -100,3 +100,44 @@ Documento vivo de acompanhamento técnico do projeto. Cada item concluído é ma
 - [x] Captcha Anti-Bot na entrada (`entryCaptchaService.ts`), Trust Score 0–100 + Anti-Scam 0-Tokens (`trustScoreService.ts`), Denúncias `!reportar`/`!resolver` (`REP-XXXX`), Pré-aviso Noturno & Resumo Diário
 - [x] Inventário expandido para `143` comandos nativos sem colisões + 3 novas suítes automatizadas (`killswitch-and-miniapp.test.ts`, `groups-v2-copy-and-mcp.test.ts`, `stickers-personas-and-elite.test.ts`)
 - [x] Validação completa `typecheck`, `vitest run`, `build`, MCP stdio JSON-RPC e deploy verificado no Railway
+
+---
+
+## Fase 12 — Clube VIP Automático (Assinatura de Membros via PIX) ✅
+- [x] Dual DB Schema v5 (`vip_plans`, `vip_member_subscriptions`) em `BD/schema.sql` e `BD/schema.sqlite.sql`
+- [x] Página pública mobile SSR de checkout PIX (`/vip/:slug` e `POST /vip/:slug/checkout`) integrada ao webhook Mercado Pago (`paymentService.ts`)
+- [x] Ciclo de vida automático no `billingScheduler.ts` (lembretes 72h/24h e auto-expulsão após carência)
+- [x] Comando nativo `!vip` (`!assinar`/`!clubevip`/`!meuvip`) + Painel `Clube VIP` em `13 · Assinatura & Clube VIP`
+
+## Fase 13 — Postagens v2 (Rastreador de Cliques, Teste A/B, Cloner de Ofertas & Status WA) ✅
+- [x] Encurtador/rastreador próprio `/r/:code` com detecção de cliques únicos (IP hash) e filtro anti-preview do WhatsApp
+- [x] Análise de Variante Vencedora A/B/C por grupo e link (`GET /api/growth-posts/links/analytics`)
+- [x] Cloner automático de ofertas com troca de tags de afiliado (Amazon, Mercado Livre, Shopee, Magalu, UTM) + simulador
+- [x] Publicação direta no Status WhatsApp (`status@broadcast`) + sub-aba `Cliques, Cloner & Status` em `07 · Central de Postagens`
+
+## Fase 14 — CRM 360° de Leads & Atendimento (Kanban + Handoff IA ↔ Humano) ✅
+- [x] Funil Kanban de 5 estágios (`NEW`, `IN_PROGRESS`, `NEGOTIATING`, `VIP_CONVERTED`, `ARCHIVED`) em `08 · CRM 360° & Leads`
+- [x] Ficha 360° com histórico de grupos, Trust Score, assinaturas VIP, LTV e anotações
+- [x] Handoff Humano ↔ IA (`pauseAiMinutes`) respeitado automaticamente pelo motor de IA no `sessionManager.ts`
+- [x] Biblioteca de Respostas Rápidas (`/macros`) e disparo direto no WhatsApp via CRM
+
+## Fase 15 — Ponte Omnichannel Real (WhatsApp ↔ Telegram & Discord) ✅
+- [x] Cofre AES-256-GCM de canais Telegram Bot API e Discord Webhooks (`09 · Ponte Omnichannel`)
+- [x] Espelhamento WhatsApp ↔ Telegram/Discord (bidirecional, alertas de Staff) + Webhook Telegram verificado com `X-Telegram-Bot-Api-Secret-Token`
+- [x] Novos nós `omnichannel.send_telegram` e `omnichannel.send_discord` no motor visual n8n (`workflowEngine.ts`)
+
+## Fase 16 — IA Própria Evolutiva NexusMind + Voz PTT + RAG (URL/PDF/TXT/MD) ✅
+- [x] Memória viva isolada por grupo (`ai_group_memories`, `ai_person_profiles`, `ai_group_moments`) — sem vazar assuntos entre grupos
+- [x] Reconhecimento unificado de Admins/Donos entre múltiplos grupos (`__ADMIN_GLOBAL__`) mantendo privacidade de membros comuns
+- [x] Motor interno NexusMind (0 tokens) integrado como fallback nativo + injeção automática de contexto em TODAS as IAs externas (`fridayEngine.ts`)
+- [x] Hall da Fama (`!momento`), Criador de Memes WebP 512×512 (`!memegrupo`), Memórias (`!memorias`), Perfil IA (`!perfilia`)
+- [x] Síntese de Voz PTT (0-Tokens Google TTS + OpenAI TTS + ElevenLabs) e Importador RAG por URL pública e arquivo (PDF/TXT/MD/CSV)
+- [x] Aba `03.6 · NexusMind, Memes & Voz` + controles no `GroupAdvancedModal.tsx`
+
+## Fase 17 — Analytics Executivo, Heatmap 24×7 & Relatório Semanal ✅
+- [x] Agregação horária `group_activity_hourly` (mensagens, entradas, saídas, churn, moderação, comandos, IA)
+- [x] Heatmap 7×24 de engajamento + Top 3 Melhores Horários sugeridos + Ranking de grupos na `01 · Visão Geral`
+- [x] Disparo de Relatório Semanal Executivo para o Grupo Staff (0 Tokens)
+- [x] 6º Servidor MCP Oficial (`nexuswa-growth-mind-mcp`) e suíte E2E v3 (`tests/v3-growth-crm-omnichannel-nexusmind.test.ts`)
+
+> Nota: A Fase 18 (SaaS Growth / Landing pública / White-Label Revendedor) foi explicitamente dispensada a pedido do proprietário.

@@ -328,6 +328,23 @@ export function createDefaultGroupConfig(): GroupConfig {
       sendTime: '21:00',
       minMessages: 20,
     },
+    nexusMind: {
+      enabled: true,
+      learnFromMessages: true,
+      rememberPeople: true,
+      adminCrossGroupMemory: true,
+      autoCaptureMoments: true,
+      autoCreateMemes: true,
+      organicMomentCooldownMinutes: 45,
+      useInternalBrainFallback: true,
+      allowAdminToolCalling: true,
+    },
+    voiceReply: {
+      enabled: false,
+      replyAudioWithAudio: false,
+      provider: 'auto_free',
+      voiceName: 'pt-BR-AntonioNeural',
+    },
   };
 }
 

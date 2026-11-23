@@ -7,9 +7,10 @@ import { GradientText, TypingText } from '@/components/animate-ui/text/AnimatedT
 import { AnimatedIconsax } from '@/components/icons/AnimatedIconsax';
 import { SectionGuideBanner } from '@/components/SectionGuideBanner';
 import { AiRouterPanel } from '@/components/AiRouterPanel';
+import { NexusMindBrainPanel } from '@/components/ai/NexusMindBrainPanel';
 import type { AiUsageBreakdown, AppTab, DeepNavigationTarget, WhatsAppGroup } from '@/types';
 
-type AiSectionTab = 'identidade' | 'personalidade' | 'conhecimento' | 'playground' | 'chaves';
+type AiSectionTab = 'identidade' | 'personalidade' | 'conhecimento' | 'playground' | 'chaves' | 'nexusmind';
 
 const FEATURE_LABELS: Record<string, string> = {
   chat_grupo: 'Respostas nos Grupos',
@@ -526,6 +527,7 @@ export function AiTab({
     { id: 'conhecimento', label: '03.3 · Conhecimento & FAQ', hint: 'O que sua IA sabe sobre seu negócio' },
     { id: 'playground', label: '03.4 · Testar IA', hint: 'Converse e teste antes de usar nos grupos' },
     { id: 'chaves', label: '03.5 · Chaves API & Consumo', hint: 'Gemini, outros provedores e uso' },
+    { id: 'nexusmind', label: '03.6 · NexusMind, Memes & Voz', hint: 'Memória por grupo, admins, memes, RAG e PTT' },
   ];
 
   return (
@@ -609,7 +611,7 @@ export function AiTab({
       />
 
       {/* Navegação por passos simples */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
         {SUB_TABS.map((tab) => {
           const isActive = activeSubTab === tab.id;
           return (
@@ -1571,6 +1573,9 @@ export function AiTab({
           </AnimatedCard>
         </div>
       )}
+
+      {/* ABA 6: NEXUSMIND (MEMÓRIA INDIVIDUAL, ADMINS CROSS-GROUP, MEMES, VOZ PTT & RAG) */}
+      {activeSubTab === 'nexusmind' && <NexusMindBrainPanel groups={groups} />}
     </div>
   );
 }

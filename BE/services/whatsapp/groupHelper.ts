@@ -177,6 +177,14 @@ export function mergeGroupConfig(raw: any): GroupConfig {
       ...base.dailySummary!,
       ...(raw.dailySummary || {}),
     },
+    nexusMind: {
+      ...base.nexusMind!,
+      ...(raw.nexusMind || {}),
+    },
+    voiceReply: {
+      ...base.voiceReply!,
+      ...(raw.voiceReply || {}),
+    },
   };
 }
 

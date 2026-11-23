@@ -112,9 +112,17 @@ export class CredentialsRepository extends BaseRepository {
   }
 
   public async findFallbackGeminiKey(tenantId: string, tx?: UnitOfWorkClient): Promise<string | null> {
+    return await this.findActiveEncryptedKeyByProvider(tenantId, 'gemini', tx);
+  }
+
+  public async findActiveEncryptedKeyByProvider(
+    tenantId: string,
+    provider: string,
+    tx?: UnitOfWorkClient
+  ): Promise<string | null> {
     const row = await this.findOne<{ encrypted_key: string }>(
-      `SELECT encrypted_key FROM tenant_api_credentials WHERE tenant_id = ? AND provider = 'gemini' AND is_active = 1 LIMIT 1`,
-      [tenantId],
+      `SELECT encrypted_key FROM tenant_api_credentials WHERE tenant_id = ? AND provider = ? AND is_active = 1 LIMIT 1`,
+      [tenantId, provider],
       tx
     );
     return row?.encrypted_key ?? null;

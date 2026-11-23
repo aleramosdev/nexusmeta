@@ -629,9 +629,9 @@ function seedBaseWorkspace() {
   commandService.invalidateCache(TENANT_ID);
 }
 
-describe('Inventário Completo de 143 Comandos, Catálogo Modular & Zero Colisões', () => {
-  it('inclui todos os 143 comandos no DEFAULT_SYSTEM_COMMANDS e os 19 módulos sem colisões de gatilho', () => {
-    expect(DEFAULT_SYSTEM_COMMANDS.length).toBe(143);
+describe('Inventário Completo de 148 Comandos, Catálogo Modular & Zero Colisões', () => {
+  it('inclui todos os 148 comandos no DEFAULT_SYSTEM_COMMANDS e os 19 módulos sem colisões de gatilho', () => {
+    expect(DEFAULT_SYSTEM_COMMANDS.length).toBe(148);
     expect(SYSTEM_MODULES_CATALOG.length).toBe(19);
 
     // Todos triggers e aliases em caixa baixa e prefixo combinados devem ser únicos
@@ -680,7 +680,7 @@ describe('Tombstones de Comandos Nativos, Clone, Bulk & Overrides por Grupo', ()
 
   it('permite excluir comando nativo com tombstone, bloqueia execução, oculta do !comandos e restaura individualmente', async () => {
     const cmds = await commandService.listCommands(TENANT_ID, false);
-    expect(cmds.length).toBe(143);
+    expect(cmds.length).toBe(148);
 
     const slotCmd = cmds.find((c) => c.commandKey === 'slot')!;
     const pingCmd = cmds.find((c) => c.commandKey === 'ping')!;
@@ -695,7 +695,7 @@ describe('Tombstones de Comandos Nativos, Clone, Bulk & Overrides por Grupo', ()
     expect(deletedKeys).toContain('slot');
 
     const afterDelete = await commandService.listCommands(TENANT_ID, false);
-    expect(afterDelete.length).toBe(142);
+    expect(afterDelete.length).toBe(147);
     expect(afterDelete.some((c) => c.commandKey === 'slot')).toBe(false);
 
     // Tentativa de executar !slot deve retornar false (não tratado) e !comandos não deve listá-lo
@@ -730,7 +730,7 @@ describe('Tombstones de Comandos Nativos, Clone, Bulk & Overrides por Grupo', ()
       isAdmin: true,
     });
     const menuMsg = mockEnv.sentMessages[mockEnv.sentMessages.length - 1]?.text || '';
-    expect(menuMsg).toContain('Total de *142* comandos ativos');
+    expect(menuMsg).toContain('Total de *147* comandos ativos');
     expect(menuMsg).not.toContain('!slot');
 
     // Restaurar comando nativo individualmente
@@ -893,7 +893,7 @@ describe('API HTTP Completa: /api/commands, /api/system-modules e PATCH de módu
 
     const listRes = await request(app).get('/api/commands').set('Authorization', auth);
     expect(listRes.status).toBe(200);
-    expect(listRes.body.commands.length).toBe(143);
+    expect(listRes.body.commands.length).toBe(148);
     expect(Array.isArray(listRes.body.availableActionKeys)).toBe(true);
 
     // Cria 2 comandos conflitantes (!v6dup) e um regex inválido via estado simulado

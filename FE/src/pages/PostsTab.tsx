@@ -7,6 +7,7 @@ import { AnimatedIconsax } from '@/components/icons/AnimatedIconsax';
 import { SectionGuideBanner } from '@/components/SectionGuideBanner';
 import { AuthenticatedMediaPreview } from '@/components/posts/AuthenticatedMediaPreview';
 import { GroupPromoGeneratorModal } from '@/components/posts/GroupPromoGeneratorModal';
+import { GrowthPostsPanel } from '@/components/posts/GrowthPostsPanel';
 import { PostAnalyticsAndLogsPanel } from '@/components/posts/PostAnalyticsAndLogsPanel';
 import { PostListSettingsModal } from '@/components/posts/PostListSettingsModal';
 import { PostWhatsappPreview } from '@/components/posts/PostWhatsappPreview';
@@ -89,7 +90,7 @@ function readFileAsDataUrl(file: File): Promise<string> {
 }
 
 export function PostsTab() {
-  const [subTab, setSubTab] = useState<'lists' | 'studio' | 'schedule' | 'analytics'>('lists');
+  const [subTab, setSubTab] = useState<'lists' | 'studio' | 'schedule' | 'analytics' | 'growth'>('lists');
   const [loading, setLoading] = useState(true);
   const [lists, setLists] = useState<PostList[]>([]);
   const [groups, setGroups] = useState<WhatsAppGroup[]>([]);
@@ -783,6 +784,7 @@ export function PostsTab() {
           { id: 'studio', label: `Estúdio & IA (${items.length})`, icon: 'magic' },
           { id: 'schedule', label: `Agenda (${upcoming.length})`, icon: 'calendar' },
           { id: 'analytics', label: 'Relatórios & Logs', icon: 'chart' },
+          { id: 'growth', label: 'Cliques, Cloner & Status', icon: 'link' },
         ]}
       />
 
@@ -1635,6 +1637,9 @@ export function PostsTab() {
           onRetryLog={handleRetryLog}
         />
       )}
+
+      {/* SUB-ABA 5: POSTAGENS V2 — RASTREADOR /r/:code, A/B, CLONER DE OFERTAS & STATUS WA */}
+      {subTab === 'growth' && <GrowthPostsPanel groups={groups} />}
 
       {/* Modal Criar/Editar Lista */}
       <PostListSettingsModal

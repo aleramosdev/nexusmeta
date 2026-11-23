@@ -12,6 +12,7 @@ import { AnimatedIconsax, type IconsaxName } from '@/components/icons/AnimatedIc
 import { RippleButton } from '@/components/animate-ui/buttons/AnimatedButtons';
 import { NumberPopIn, TextStatesSwap } from '@/components/transitions/TransitionsKit';
 import { PanelInboxPanel } from '@/components/PanelInboxPanel';
+import { ExecutiveAnalyticsPanel } from '@/components/overview/ExecutiveAnalyticsPanel';
 import { SectionGuideBanner } from '@/components/SectionGuideBanner';
 import type { AppTab, DeepNavigationTarget, OverviewSummary } from '@/types';
 
@@ -902,6 +903,9 @@ export function OverviewTab({
           )}
         </div>
       </HeroSurfaceCard>
+
+      {/* 01.8 ANALYTICS EXECUTIVO & HEATMAP 24x7 */}
+      <ExecutiveAnalyticsPanel />
 
       {/* 01.9 CAIXA DE ENTRADA DO BOT (PV & RESPOSTAS) */}
       <PanelInboxPanel compact />

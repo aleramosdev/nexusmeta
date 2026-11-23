@@ -3,15 +3,22 @@ import { v4 as uuidv4 } from 'uuid';
 import { env } from '../config/env.js';
 import { groupsRepository } from '../repositories/groupsRepository.js';
 import { instancesRepository } from '../repositories/instancesRepository.js';
+import { nexusMindRepository } from '../repositories/nexusMindRepository.js';
+import { omnichannelRepository } from '../repositories/omnichannelRepository.js';
 import { postsRepository } from '../repositories/postsRepository.js';
 import { reportsRepository } from '../repositories/reportsRepository.js';
 import { tenantRepository } from '../repositories/tenantRepository.js';
+import { vipClubRepository } from '../repositories/vipClubRepository.js';
+import { crmRepository } from '../repositories/crmRepository.js';
 import {
   generateGroupCoverImage,
   STICKER_MODEL_CATALOG,
 } from '../services/ai/aiAvatarService.js';
 import { aiRouterService } from '../services/ai/aiRouterService.js';
 import { fridayEngine } from '../services/ai/fridayEngine.js';
+import { nexusMindService } from '../services/ai/nexusMindService.js';
+import { analyticsService } from '../services/audit/analyticsService.js';
+import { linkTrackerService } from '../services/posts/linkTrackerService.js';
 import { emailService } from '../services/emailService.js';
 import { tenantService } from '../services/tenantService.js';
 import { botSafetyGuardService } from '../services/whatsapp/botSafetyGuardService.js';
@@ -420,6 +427,99 @@ export function buildNexusWaMcpManifests(): McpServerManifest[] {
     },
   ];
 
+  // 6. MCP GROWTH, CLUBE VIP, CRM, OMNICHANNEL, NEXUSMIND & ANALYTICS (v3)
+  const growthMindTools: McpToolDefinition[] = [
+    {
+      name: 'audit_vip_and_clicks',
+      serverId: 'nexuswa-growth-mind-mcp',
+      description: 'Audita Clube VIP (planos, assinantes, MRR) e cliques rastreados (/r/:code) com ranking A/B.',
+      inputSchema: { type: 'object', properties: { tenantId: { type: 'string' } } },
+      handler: async (args, ctx) => {
+        const tenantId = requireTenantId(args, ctx);
+        const [vipStats, clickStats] = await Promise.all([
+          vipClubRepository.getStats(tenantId),
+          linkTrackerService.getAnalytics(tenantId),
+        ]);
+        return { vipStats, clickStats };
+      },
+    },
+    {
+      name: 'inspect_group_brain',
+      serverId: 'nexuswa-growth-mind-mcp',
+      description: 'Inspeciona memórias individuais aprendidas pela NexusMind IA, pessoas conhecidas e Hall da Fama de um grupo.',
+      inputSchema: {
+        type: 'object',
+        properties: { groupId: { type: 'string' } },
+      },
+      handler: async (args, ctx) => {
+        const tenantId = requireTenantId(args, ctx);
+        const stats = await nexusMindRepository.getBrainOverviewStats(tenantId);
+        if (args.groupId) {
+          const row = await groupsRepository.findGroupById(tenantId, String(args.groupId));
+          if (row) {
+            const [memories, moments] = await Promise.all([
+              nexusMindRepository.listGroupMemories(tenantId, row.group_jid, 15),
+              nexusMindRepository.listGroupMoments(tenantId, row.group_jid, 10),
+            ]);
+            return { stats, groupName: row.name, memoriesCount: memories.length, momentsCount: moments.length, memories, moments };
+          }
+        }
+        return { stats };
+      },
+    },
+    {
+      name: 'create_group_meme',
+      serverId: 'nexuswa-growth-mind-mcp',
+      description: 'Gera um meme contextualizado + figurinha WebP usando memórias e momentos reais de um grupo.',
+      inputSchema: {
+        type: 'object',
+        properties: { groupId: { type: 'string' }, topic: { type: 'string' } },
+        required: ['groupId'],
+      },
+      handler: async (args, ctx) => {
+        const tenantId = requireTenantId(args, ctx);
+        const row = await groupsRepository.findGroupById(tenantId, String(args.groupId));
+        if (!row) throw new Error('Grupo não encontrado.');
+        const out = await nexusMindService.generateGroupMeme({
+          tenantId,
+          groupJid: row.group_jid,
+          groupName: row.name,
+          topic: args.topic ? String(args.topic) : undefined,
+          renderSticker: true,
+        });
+        return {
+          groupName: row.name,
+          topText: out.topText,
+          bottomText: out.bottomText,
+          caption: out.caption,
+          stickerGenerated: Boolean(out.stickerBase64),
+        };
+      },
+    },
+    {
+      name: 'get_executive_analytics',
+      serverId: 'nexuswa-growth-mind-mcp',
+      description: 'Retorna KPIs executivos, taxa de churn, melhores horários do Heatmap 24x7 e resumo semanal 0-Tokens.',
+      inputSchema: { type: 'object', properties: { tenantId: { type: 'string' } } },
+      handler: async (args, ctx) => {
+        const tenantId = requireTenantId(args, ctx);
+        const [dashboard, crmContacts, channels, bridges] = await Promise.all([
+          analyticsService.getExecutiveDashboard(tenantId, 30),
+          crmRepository.listContacts({ tenantId, limit: 200 }),
+          omnichannelRepository.listChannels(tenantId),
+          omnichannelRepository.listBridges(tenantId),
+        ]);
+        return {
+          totals: dashboard.totals,
+          bestPostingHours: dashboard.bestPostingHours,
+          crmContactsCount: crmContacts.length,
+          omnichannelChannels: channels.length,
+          omnichannelBridges: bridges.length,
+        };
+      },
+    },
+  ];
+
   return [
     {
       id: 'nexuswa-whatsapp-mcp',
@@ -460,6 +560,14 @@ export function buildNexusWaMcpManifests(): McpServerManifest[] {
       description: 'Auditoria 360° de segurança, e-mail HTTPS/SMTP, gateways PIX, Multi-Donos e snapshots/presets.',
       scriptPath: runnerScriptPath,
       tools: securityOpsTools,
+    },
+    {
+      id: 'nexuswa-growth-mind-mcp',
+      name: 'NexusWA Clube VIP, CRM, Omnichannel & NexusMind MCP',
+      version: '3.0.0',
+      description: 'Clube VIP PIX, Cliques/A-B, Cloner de Ofertas, CRM Kanban, Telegram/Discord, NexusMind IA (Memória/Memes) e Analytics 24x7.',
+      scriptPath: runnerScriptPath,
+      tools: growthMindTools,
     },
   ];
 }

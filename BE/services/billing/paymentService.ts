@@ -1088,6 +1088,11 @@ class PaymentService {
       const days = Math.max(1, Number(meta?.days || 30));
       const changed = await billingRepository.approveOnlyPayment(paymentId, externalId || pay.external_id);
       if (!changed) return;
+      if (groupJid.startsWith('vip-plan:')) {
+        const { vipClubService } = await import('./vipClubService.js');
+        await vipClubService.handlePaymentConfirmed(paymentId).catch(() => {});
+        return;
+      }
       if (groupJid) {
         const renewRes = await inboxRepository.renewGroupRentalTx({
           tenantId: pay.tenant_id,

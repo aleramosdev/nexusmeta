@@ -18,11 +18,17 @@ import { groupsRepository } from '../../repositories/groupsRepository.js';
 import { instancesRepository } from '../../repositories/instancesRepository.js';
 import { tenantRepository } from '../../repositories/tenantRepository.js';
 import { fridayEngine } from '../ai/fridayEngine.js';
+import { nexusMindService } from '../ai/nexusMindService.js';
+import { voiceTtsService } from '../ai/voiceTtsService.js';
+import { analyticsService } from '../audit/analyticsService.js';
 import { healthAlertService } from '../audit/healthAlertService.js';
 import { logService } from '../audit/logService.js';
 import { realtimeHub } from '../audit/realtimeHub.js';
 import { webhookDispatcher } from '../audit/webhookDispatcher.js';
 import { workflowEngine } from '../automation/workflowEngine.js';
+import { crmService } from '../crm/crmService.js';
+import { omnichannelService } from '../omnichannel/omnichannelService.js';
+import { offerClonerService } from '../posts/offerClonerService.js';
 import { tenantService } from '../tenantService.js';
 import { blacklistService } from './blacklistService.js';
 import { commandRouter } from './commandRouter.js';
@@ -2273,6 +2279,7 @@ class WhatsAppSessionManager {
     }
 
     if (action === 'add') {
+      void analyticsService.trackEvent(rt.tenantId, groupJid, 'joins', participants.length).catch(() => {});
       const raided = await moderationEngine.checkAntiRaidOnJoin({
         tenantId: rt.tenantId,
         instanceId: rt.id,
@@ -2536,6 +2543,10 @@ class WhatsAppSessionManager {
       }
     }
 
+    if (action === 'remove') {
+      void analyticsService.trackEvent(rt.tenantId, groupJid, 'leaves', participants.length).catch(() => {});
+    }
+
     if (action === 'remove' && group.config.welcomeCard?.goodbyeEnabled) {
       for (const rawParticipant of participants) {
         const participantJid =
@@ -2627,6 +2638,15 @@ class WhatsAppSessionManager {
                 isDm: true,
                 messageText: dmText || '[mídia no privado]',
                 waMessageId: msg.key?.id || null,
+              })
+              .catch(() => {});
+
+            void crmService
+              .recordIncomingLeadMessage({
+                tenantId: rt.tenantId,
+                contactJid: remoteJid,
+                phone: cleanJidDigits(remoteJid),
+                name: dmSenderName,
               })
               .catch(() => {});
 
@@ -3013,6 +3033,44 @@ class WhatsAppSessionManager {
           });
         }
 
+        // Leveling XP + Analytics + Aprendizado Contínuo NexusMind + Cloner + Ponte Omnichannel (0 Tokens)
+        void analyticsService.trackEvent(rt.tenantId, remoteJid, 'messages', 1).catch(() => {});
+        if (text && group.config.nexusMind?.enabled !== false && group.config.nexusMind?.learnFromMessages !== false) {
+          void nexusMindService
+            .observeGroupMessage({
+              tenantId: rt.tenantId,
+              groupJid: remoteJid,
+              groupName: group.name,
+              senderJid,
+              senderPhone: cleanJidDigits(senderJid),
+              senderName,
+              isSenderAdmin: isAdmin,
+              isSenderOwner: isOwner,
+              text,
+              autoCaptureMoments: group.config.nexusMind?.autoCaptureMoments !== false,
+              adminCrossGroupMemory: group.config.nexusMind?.adminCrossGroupMemory !== false,
+            })
+            .catch(() => {});
+        }
+        if (text) {
+          void offerClonerService
+            .handleIncomingOfferMessage({
+              tenantId: rt.tenantId,
+              sourceGroupJid: remoteJid,
+              messageText: text,
+            })
+            .catch(() => {});
+          void omnichannelService
+            .bridgeWhatsAppToRemote({
+              tenantId: rt.tenantId,
+              groupJid: remoteJid,
+              groupName: group.name,
+              senderName,
+              text,
+            })
+            .catch(() => {});
+        }
+
         // Leveling XP
         await levelingService.recordMessageXp({
           tenantId: rt.tenantId,
@@ -3394,6 +3452,11 @@ class WhatsAppSessionManager {
 
         if (!shouldTriggerAi) continue;
 
+        // Respeita Handoff Humano do CRM (IA pausada temporariamente para este contato)
+        if (!isAdmin && !isOwner && (await crmService.isAiPausedForContact(rt.tenantId, senderJid))) {
+          continue;
+        }
+
         const cdKey = `${rt.tenantId}:${remoteJid}`;
         const lastAiAt = this.aiCooldownMap.get(cdKey) || 0;
         const cdMs = (group.config.aiCooldownSeconds || 4) * 1000;
@@ -3494,17 +3557,54 @@ class WhatsAppSessionManager {
             text: `[AVISO] *ALERTA DA IA PARA ADMINISTRAÇÃO*\n\nComunidade: *${group.communityName || 'Geral'}*\nGrupo: *${group.name}*\nMembro: ${senderName}\nMotivo: ${aiResult.adminAlertReason}\nResumo: ${aiResult.adminAlertSummary}`,
           });
         } else if (aiResult.replyText) {
-          await sendQueue.sendHumanizedText(rt.id, rt.sock, remoteJid, aiResult.replyText, {
-            quoted: msg,
-            readKey: msg.key,
-            mentions: aiResult.mentionedJids,
-            groupMentions: aiResult.groupMentions,
-            groupName: group.name,
-            communityName: group.communityName,
-            senderName,
-            simulateTyping: tenantData?.tenant.aiTypingSimulation ?? true,
-            splitLongMessages: tenantData?.tenant.aiSplitMessages ?? true,
-          });
+          void analyticsService.trackEvent(rt.tenantId, remoteJid, 'ai_replies', 1).catch(() => {});
+          const incomingWasAudio = Boolean(normalizedMsg.message?.audioMessage);
+          const shouldReplyVoice =
+            Boolean(group.config.voiceReply?.enabled) &&
+            (Boolean(group.config.voiceReply?.replyAudioWithAudio) ? incomingWasAudio : true);
+
+          if (shouldReplyVoice) {
+            try {
+              const tts = await voiceTtsService.synthesizeSpeech({
+                tenantId: rt.tenantId,
+                text: aiResult.replyText,
+                provider: group.config.voiceReply?.provider || 'auto_free',
+                voiceName: group.config.voiceReply?.voiceName,
+              });
+              await rt.sock.sendPresenceUpdate('recording', remoteJid).catch(() => {});
+              await sendQueue.enqueue(rt.id, () =>
+                rt.sock.sendMessage(
+                  remoteJid,
+                  { audio: tts.audioBuffer, mimetype: tts.mimeType, ptt: true },
+                  { quoted: msg }
+                )
+              );
+            } catch {
+              await sendQueue.sendHumanizedText(rt.id, rt.sock, remoteJid, aiResult.replyText, {
+                quoted: msg,
+                readKey: msg.key,
+                mentions: aiResult.mentionedJids,
+                groupMentions: aiResult.groupMentions,
+                groupName: group.name,
+                communityName: group.communityName,
+                senderName,
+                simulateTyping: tenantData?.tenant.aiTypingSimulation ?? true,
+                splitLongMessages: tenantData?.tenant.aiSplitMessages ?? true,
+              });
+            }
+          } else {
+            await sendQueue.sendHumanizedText(rt.id, rt.sock, remoteJid, aiResult.replyText, {
+              quoted: msg,
+              readKey: msg.key,
+              mentions: aiResult.mentionedJids,
+              groupMentions: aiResult.groupMentions,
+              groupName: group.name,
+              communityName: group.communityName,
+              senderName,
+              simulateTyping: tenantData?.tenant.aiTypingSimulation ?? true,
+              splitLongMessages: tenantData?.tenant.aiSplitMessages ?? true,
+            });
+          }
           if (aiResult.stickerBuffer) {
             await rt.sock.sendMessage(remoteJid, { sticker: aiResult.stickerBuffer }, { quoted: msg }).catch(() => {});
           }

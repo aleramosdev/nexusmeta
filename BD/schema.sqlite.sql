@@ -1163,3 +1163,233 @@ CREATE TABLE IF NOT EXISTS group_reports (
   UNIQUE (tenant_id, ticket_code)
 );
 CREATE INDEX IF NOT EXISTS idx_reports_group_status ON group_reports (tenant_id, group_jid, status, created_at);
+
+-- =====================================================================
+-- SCHEMA v5 (FASES 12–17 + NEXUSMIND IA EVOLUTIVA)
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS vip_plans (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  slug TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  description TEXT NULL,
+  price REAL NOT NULL DEFAULT 29.90,
+  duration_days INTEGER NOT NULL DEFAULT 30,
+  grace_days INTEGER NOT NULL DEFAULT 2,
+  target_group_ids_json TEXT NOT NULL,
+  auto_approve_join INTEGER NOT NULL DEFAULT 1,
+  exempt_intro_captcha INTEGER NOT NULL DEFAULT 1,
+  welcome_message TEXT NULL,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_vip_plans_tenant ON vip_plans (tenant_id, is_active);
+
+CREATE TABLE IF NOT EXISTS vip_member_subscriptions (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  vip_plan_id TEXT NOT NULL,
+  member_phone TEXT NOT NULL,
+  member_jid TEXT NULL,
+  member_name TEXT NULL,
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  amount_paid REAL NOT NULL DEFAULT 0.00,
+  starts_at DATETIME NULL,
+  expires_at DATETIME NULL,
+  last_payment_id TEXT NULL,
+  invite_url_issued TEXT NULL,
+  reminder_72h_sent_at DATETIME NULL,
+  reminder_24h_sent_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_vip_subs_tenant_status ON vip_member_subscriptions (tenant_id, status, expires_at);
+CREATE INDEX IF NOT EXISTS idx_vip_subs_phone ON vip_member_subscriptions (tenant_id, member_phone);
+CREATE INDEX IF NOT EXISTS idx_vip_subs_payment ON vip_member_subscriptions (last_payment_id);
+
+CREATE TABLE IF NOT EXISTS tracked_links (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  short_code TEXT NOT NULL UNIQUE,
+  target_url TEXT NOT NULL,
+  post_list_id TEXT NULL,
+  post_item_id TEXT NULL,
+  group_jid TEXT NULL,
+  group_name TEXT NULL,
+  variant_key TEXT NOT NULL DEFAULT 'A',
+  clicks_count INTEGER NOT NULL DEFAULT 0,
+  unique_clicks_count INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_tracked_tenant ON tracked_links (tenant_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_tracked_group ON tracked_links (tenant_id, group_jid);
+
+CREATE TABLE IF NOT EXISTS tracked_link_clicks (
+  id TEXT PRIMARY KEY,
+  tracked_link_id TEXT NOT NULL,
+  ip_hash TEXT NOT NULL,
+  user_agent_family TEXT NULL,
+  clicked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_tlc_link ON tracked_link_clicks (tracked_link_id, clicked_at);
+CREATE INDEX IF NOT EXISTS idx_tlc_link_ip ON tracked_link_clicks (tracked_link_id, ip_hash);
+
+CREATE TABLE IF NOT EXISTS offer_cloner_rules (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  source_group_jids_json TEXT NOT NULL,
+  target_group_jids_json TEXT NOT NULL,
+  affiliate_tags_json TEXT NULL,
+  rewrite_with_ai INTEGER NOT NULL DEFAULT 0,
+  post_to_status INTEGER NOT NULL DEFAULT 0,
+  trigger_keywords_json TEXT NULL,
+  min_delay_sec INTEGER NOT NULL DEFAULT 15,
+  cloned_count INTEGER NOT NULL DEFAULT 0,
+  last_cloned_at DATETIME NULL,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_cloner_tenant ON offer_cloner_rules (tenant_id, is_active);
+
+CREATE TABLE IF NOT EXISTS crm_contacts (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  contact_jid TEXT NOT NULL,
+  phone TEXT NULL,
+  name TEXT NULL,
+  stage TEXT NOT NULL DEFAULT 'NEW',
+  assigned_user_id TEXT NULL,
+  tags_json TEXT NULL,
+  notes TEXT NULL,
+  ai_paused_until DATETIME NULL,
+  lifetime_value REAL NOT NULL DEFAULT 0.00,
+  interactions_count INTEGER NOT NULL DEFAULT 0,
+  last_interaction_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (tenant_id, contact_jid)
+);
+CREATE INDEX IF NOT EXISTS idx_crm_stage ON crm_contacts (tenant_id, stage, last_interaction_at);
+
+CREATE TABLE IF NOT EXISTS crm_quick_replies (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  shortcut TEXT NOT NULL,
+  title TEXT NOT NULL,
+  message_text TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'geral',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (tenant_id, shortcut)
+);
+CREATE INDEX IF NOT EXISTS idx_crm_qr_tenant ON crm_quick_replies (tenant_id);
+
+CREATE TABLE IF NOT EXISTS omnichannel_channels (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  name TEXT NOT NULL,
+  credentials_enc TEXT NOT NULL,
+  webhook_secret TEXT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  metadata_json TEXT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_omni_channels_tenant ON omnichannel_channels (tenant_id, platform);
+
+CREATE TABLE IF NOT EXISTS omnichannel_bridges (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  wa_group_jid TEXT NOT NULL,
+  wa_group_name TEXT NULL,
+  remote_channel_id TEXT NOT NULL,
+  remote_chat_id TEXT NOT NULL,
+  direction TEXT NOT NULL DEFAULT 'bidirectional',
+  bridge_media INTEGER NOT NULL DEFAULT 1,
+  bridge_staff_alerts INTEGER NOT NULL DEFAULT 0,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  forwarded_count INTEGER NOT NULL DEFAULT 0,
+  last_forwarded_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_omni_bridges_wa ON omnichannel_bridges (tenant_id, wa_group_jid, is_active);
+CREATE INDEX IF NOT EXISTS idx_omni_bridges_remote ON omnichannel_bridges (remote_channel_id, remote_chat_id);
+
+CREATE TABLE IF NOT EXISTS ai_group_memories (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  group_jid TEXT NOT NULL,
+  memory_type TEXT NOT NULL DEFAULT 'fact',
+  content_key TEXT NOT NULL,
+  content_value TEXT NOT NULL,
+  confidence REAL NOT NULL DEFAULT 0.7,
+  hit_count INTEGER NOT NULL DEFAULT 1,
+  source_member_name TEXT NULL,
+  is_pinned INTEGER NOT NULL DEFAULT 0,
+  last_seen_at DATETIME NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (tenant_id, group_jid, memory_type, content_key)
+);
+CREATE INDEX IF NOT EXISTS idx_group_mem_lookup ON ai_group_memories (tenant_id, group_jid, is_pinned, hit_count);
+
+CREATE TABLE IF NOT EXISTS ai_person_profiles (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  scope_group_jid TEXT NOT NULL,
+  person_jid TEXT NOT NULL,
+  person_phone TEXT NULL,
+  display_name TEXT NULL,
+  is_admin_identity INTEGER NOT NULL DEFAULT 0,
+  nicknames_json TEXT NULL,
+  traits_json TEXT NULL,
+  interests_json TEXT NULL,
+  facts_json TEXT NULL,
+  humor_affinity INTEGER NOT NULL DEFAULT 50,
+  interactions_count INTEGER NOT NULL DEFAULT 0,
+  last_interaction_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (tenant_id, scope_group_jid, person_jid)
+);
+CREATE INDEX IF NOT EXISTS idx_person_admin ON ai_person_profiles (tenant_id, is_admin_identity, person_phone);
+CREATE INDEX IF NOT EXISTS idx_person_group ON ai_person_profiles (tenant_id, scope_group_jid, interactions_count);
+
+CREATE TABLE IF NOT EXISTS ai_group_moments (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  group_jid TEXT NOT NULL,
+  group_name TEXT NULL,
+  moment_type TEXT NOT NULL DEFAULT 'quote',
+  title TEXT NOT NULL,
+  quote_text TEXT NOT NULL,
+  author_jid TEXT NULL,
+  author_name TEXT NULL,
+  meme_top_text TEXT NULL,
+  meme_bottom_text TEXT NULL,
+  reactions_score INTEGER NOT NULL DEFAULT 1,
+  shared_count INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_moments_group ON ai_group_moments (tenant_id, group_jid, created_at);
+
+CREATE TABLE IF NOT EXISTS group_activity_hourly (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  group_jid TEXT NOT NULL,
+  bucket_date TEXT NOT NULL,
+  weekday INTEGER NOT NULL DEFAULT 0,
+  hour_of_day INTEGER NOT NULL DEFAULT 0,
+  messages_count INTEGER NOT NULL DEFAULT 0,
+  joins_count INTEGER NOT NULL DEFAULT 0,
+  leaves_count INTEGER NOT NULL DEFAULT 0,
+  moderation_actions_count INTEGER NOT NULL DEFAULT 0,
+  commands_count INTEGER NOT NULL DEFAULT 0,
+  ai_replies_count INTEGER NOT NULL DEFAULT 0,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_gah_tenant_date ON group_activity_hourly (tenant_id, bucket_date);
+CREATE INDEX IF NOT EXISTS idx_gah_group_heat ON group_activity_hourly (tenant_id, group_jid, weekday, hour_of_day);

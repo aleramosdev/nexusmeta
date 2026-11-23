@@ -11,6 +11,7 @@ const AiTab = lazy(() => import('@/pages/AiTab').then((m) => ({ default: m.AiTab
 const AuthPage = lazy(() => import('@/pages/AuthPage').then((m) => ({ default: m.AuthPage })));
 const BillingTab = lazy(() => import('@/pages/BillingTab').then((m) => ({ default: m.BillingTab })));
 const CommandsTab = lazy(() => import('@/pages/CommandsTab').then((m) => ({ default: m.CommandsTab })));
+const CrmTab = lazy(() => import('@/pages/CrmTab').then((m) => ({ default: m.CrmTab })));
 const FaqTutorialsTab = lazy(() =>
   import('@/pages/FaqTutorialsTab').then((m) => ({ default: m.FaqTutorialsTab }))
 );
@@ -23,6 +24,7 @@ const ModerationReviewTab = lazy(() =>
   import('@/pages/ModerationReviewTab').then((m) => ({ default: m.ModerationReviewTab }))
 );
 const MultiChipTab = lazy(() => import('@/pages/MultiChipTab').then((m) => ({ default: m.MultiChipTab })));
+const OmnichannelTab = lazy(() => import('@/pages/OmnichannelTab').then((m) => ({ default: m.OmnichannelTab })));
 const OverviewTab = lazy(() => import('@/pages/OverviewTab').then((m) => ({ default: m.OverviewTab })));
 const PostsTab = lazy(() => import('@/pages/PostsTab').then((m) => ({ default: m.PostsTab })));
 const SuperAdminTab = lazy(() => import('@/pages/SuperAdminTab').then((m) => ({ default: m.SuperAdminTab })));
@@ -269,6 +271,8 @@ function AppShell() {
         )}
         {activeTab === 'ai' && <AiTab onNavigate={handleNavigate} />}
         {activeTab === 'posts' && <PostsTab />}
+        {activeTab === 'crm' && <CrmTab />}
+        {activeTab === 'omnichannel' && <OmnichannelTab />}
         {activeTab === 'workflows' && <WorkflowsTab />}
         {activeTab === 'webhooks' && (
           <WebhooksTab initialTarget={navTarget} onConsumeTarget={consumeNavTarget} />

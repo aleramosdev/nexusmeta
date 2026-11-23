@@ -7,6 +7,7 @@ import { realtimeHub } from '../audit/realtimeHub.js';
 import { isSafePublicHttpUrl, isSafeRegexPattern } from '../security/urlSafety.js';
 import { universalHashService } from '../security/universalHashService.js';
 import { moderationEngine } from '../whatsapp/moderationEngine.js';
+import { omnichannelService } from '../omnichannel/omnichannelService.js';
 import { sendQueue } from '../whatsapp/sendQueue.js';
 import { sessionManager } from '../whatsapp/sessionManager.js';
 
@@ -68,6 +69,8 @@ export const WORKFLOW_NODE_CATALOG = [
   { type: 'security.create_review', category: 'security', label: 'Enviar para Revisão Manual Admins', defaultConfig: { reason: 'Verificação automática solicitada pelo fluxo' } },
   // INTEGRACOES
   { type: 'http.request', category: 'integration', label: 'HTTP Request (API Externa / CRM)', defaultConfig: { method: 'POST', url: 'https://', bodyTemplate: '{"event":"{{triggerType}}","sender":"{{senderName}}","group":"{{groupName}}","text":"{{text}}"}' } },
+  { type: 'omnichannel.send_telegram', category: 'integration', label: 'Enviar p/ Telegram (Omnichannel)', defaultConfig: { channelId: '', chatId: '', message: '[NexusWA] {{senderName}}: {{text}}' } },
+  { type: 'omnichannel.send_discord', category: 'integration', label: 'Enviar Embed p/ Discord', defaultConfig: { channelId: '', title: 'Alerta NexusWA', message: '{{senderName}} em {{groupName}}: {{text}}' } },
   { type: 'log.audit', category: 'integration', label: 'Registrar nos Logs Gerais', defaultConfig: { title: 'Fluxo n8n executado para {{senderName}}' } },
 ];
 
@@ -852,6 +855,40 @@ class WorkflowEngine {
                 output = { status: res.status, responsePreview: txt };
               } else {
                 throw new Error(`URL HTTP bloqueada ou inválida: ${url}`);
+              }
+            } else if (node.type === 'omnichannel.send_telegram') {
+              const channelId = interpolateTemplate(String(node.config?.channelId || ''), ctx).trim();
+              const chatId = interpolateTemplate(String(node.config?.chatId || ''), ctx).trim() || undefined;
+              const message = interpolateTemplate(String(node.config?.message || '[NexusWA] {{senderName}}: {{text}}'), ctx);
+              if (options?.isDryRun) {
+                output = { platform: 'telegram', channelId, chatId, preview: message.slice(0, 150), dryRun: true };
+              } else if (!channelId) {
+                throw new Error('Informe o channelId do canal Telegram no nó do workflow.');
+              } else {
+                const res = await omnichannelService.sendToChannel({
+                  tenantId,
+                  channelId,
+                  chatId,
+                  text: message,
+                });
+                output = { ...res, chatId, preview: message.slice(0, 150) };
+              }
+            } else if (node.type === 'omnichannel.send_discord') {
+              const channelId = interpolateTemplate(String(node.config?.channelId || ''), ctx).trim();
+              const title = interpolateTemplate(String(node.config?.title || 'Alerta NexusWA'), ctx);
+              const message = interpolateTemplate(String(node.config?.message || '{{senderName}}: {{text}}'), ctx);
+              if (options?.isDryRun) {
+                output = { platform: 'discord', channelId, title, preview: message.slice(0, 150), dryRun: true };
+              } else if (!channelId) {
+                throw new Error('Informe o channelId do Webhook Discord no nó do workflow.');
+              } else {
+                const res = await omnichannelService.sendToChannel({
+                  tenantId,
+                  channelId,
+                  embedTitle: title,
+                  text: message,
+                });
+                output = { ...res, title, preview: message.slice(0, 150) };
               }
             } else if (node.type === 'log.audit') {
               const title = interpolateTemplate(String(node.config?.title || `Fluxo ${workflowRow.name}`), ctx);

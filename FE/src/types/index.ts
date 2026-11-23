@@ -665,6 +665,23 @@ export interface GroupConfig {
     sendTime: string;
     minMessages: number;
   };
+  nexusMind?: {
+    enabled: boolean;
+    learnFromMessages: boolean;
+    rememberPeople: boolean;
+    adminCrossGroupMemory: boolean;
+    autoCaptureMoments: boolean;
+    autoCreateMemes: boolean;
+    organicMomentCooldownMinutes: number;
+    useInternalBrainFallback: boolean;
+    allowAdminToolCalling: boolean;
+  };
+  voiceReply?: {
+    enabled: boolean;
+    replyAudioWithAudio: boolean;
+    provider: 'auto_free' | 'openai_tts' | 'elevenlabs';
+    voiceName: string;
+  };
 }
 
 export interface PanelInboxMessage {
@@ -899,6 +916,8 @@ export type AppTab =
   | 'blacklist'
   | 'commands'
   | 'posts'
+  | 'crm'
+  | 'omnichannel'
   | 'ai'
   | 'workflows'
   | 'webhooks'

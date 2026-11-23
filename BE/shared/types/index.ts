@@ -423,6 +423,24 @@ export interface GroupConfig {
     sendTime: string;
     minMessages: number;
   };
+  // === SUPER-UPGRADE v3: NexusMind IA Evolutiva, Voz PTT & Tool Calling ===
+  nexusMind?: {
+    enabled: boolean;
+    learnFromMessages: boolean;
+    rememberPeople: boolean;
+    adminCrossGroupMemory: boolean;
+    autoCaptureMoments: boolean;
+    autoCreateMemes: boolean;
+    organicMomentCooldownMinutes: number;
+    useInternalBrainFallback: boolean;
+    allowAdminToolCalling: boolean;
+  };
+  voiceReply?: {
+    enabled: boolean;
+    replyAudioWithAudio: boolean;
+    provider: 'auto_free' | 'openai_tts' | 'elevenlabs';
+    voiceName: string;
+  };
 }
 
 export interface TenantOnboardingState {

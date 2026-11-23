@@ -245,6 +245,12 @@ export const DEFAULT_SYSTEM_COMMANDS: DefaultCommandSeed[] = [
   { commandKey: 'diagnostico', triggerName: 'diagnostico', aliases: ['saude', 'checkup', 'diag'], prefix: '!', permission: 'ADMINS', description: 'Mostra a saúde do bot, fuso horário e recursos ligados no grupo', category: 'gestao', moduleKey: 'core' },
   { commandKey: 'fuso', triggerName: 'fuso', aliases: ['horario', 'hora', 'timezone'], prefix: '!', permission: 'ALL', description: 'Mostra ou altera o fuso horário sincronizado do bot (!fuso America/Sao_Paulo)', category: 'gestao', moduleKey: 'core' },
   { commandKey: 'changelogs', triggerName: 'changelogs', aliases: ['novidades', 'versao', 'atualizacoes'], prefix: '!', permission: 'ALL', description: 'Exibe o que mudou nas últimas versões do NexusWA Bot', category: 'geral', moduleKey: 'core' },
+  // === SUPER-UPGRADE v3: CLUBE VIP & NEXUSMIND IA ===
+  { commandKey: 'vip', triggerName: 'vip', aliases: ['assinar', 'clubevip', 'meuvip'], prefix: '!', permission: 'ALL', description: 'Exibe planos do Clube VIP com PIX automático ou validade do seu VIP', category: 'gestao', moduleKey: 'core' },
+  { commandKey: 'memorias', triggerName: 'memorias', aliases: ['lembrar', 'memoria', 'cerebro', 'nexusmind'], prefix: '!', permission: 'ALL', description: 'Lista ou ensina uma memória individual da IA para este grupo (!lembrar fato)', category: 'automacao', moduleKey: 'ai_chat' },
+  { commandKey: 'momento', triggerName: 'momento', aliases: ['hall', 'perola', 'momentos'], prefix: '!', permission: 'ALL', description: 'Eterniza uma frase respondida no Hall da Fama ou lista momentos do grupo', category: 'diversao', moduleKey: 'ai_chat' },
+  { commandKey: 'memegrupo', triggerName: 'memegrupo', aliases: ['memeia', 'fazermeme'], prefix: '!', permission: 'ALL', description: 'Cria um meme + figurinha WebP usando memórias e momentos reais deste grupo', category: 'diversao', moduleKey: 'auto_sticker' },
+  { commandKey: 'perfilia', triggerName: 'perfilia', aliases: ['meuperfilia', 'oqueiasabe'], prefix: '!', permission: 'ALL', description: 'Mostra o que a IA NexusMind aprendeu sobre você neste grupo', category: 'automacao', moduleKey: 'ai_chat' },
 ];
 
 const LEGACY_ENGLISH_TRIGGERS = new Set([

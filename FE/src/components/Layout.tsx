@@ -210,19 +210,21 @@ export function Layout({
       ],
     },
     {
-      section: '3. Automação & Conteúdo',
+      section: '3. Automação, CRM & Conteúdo',
       items: [
         { id: 'posts', step: '07', label: 'Central de Postagens', icon: 'send', badge: 'AUTO' },
-        { id: 'workflows', step: '08', label: 'Automações n8n', icon: 'cpu', badge: 'n8n' },
-        { id: 'webhooks', step: '09', label: 'Webhooks & API', icon: 'link' },
-        { id: 'logs', step: '10', label: 'Logs Gerais', icon: 'activity' },
+        { id: 'crm', step: '08', label: 'CRM 360° & Leads', icon: 'userTick', badge: 'CRM' },
+        { id: 'omnichannel', step: '09', label: 'Ponte Omnichannel', icon: 'global', badge: 'TG/DC' },
+        { id: 'workflows', step: '10', label: 'Automações n8n', icon: 'cpu', badge: 'n8n' },
+        { id: 'webhooks', step: '11', label: 'Webhooks & API', icon: 'link' },
+        { id: 'logs', step: '12', label: 'Logs Gerais', icon: 'activity' },
       ],
     },
     {
-      section: '4. Conta & Ajuda',
+      section: '4. Conta, Clube VIP & Ajuda',
       items: [
-        { id: 'billing', step: '11', label: 'Assinatura & Planos', icon: 'wallet' },
-        { id: 'faq', step: '12', label: 'FAQ & Tutoriais', icon: 'document', badge: 'MANUAL' },
+        { id: 'billing', step: '13', label: 'Assinatura & Clube VIP', icon: 'wallet', badge: 'VIP' },
+        { id: 'faq', step: '14', label: 'FAQ & Tutoriais', icon: 'document', badge: 'MANUAL' },
       ],
     },
   ];
@@ -230,7 +232,7 @@ export function Layout({
   if (user?.role === 'SUPER_ADMIN') {
     navGroups[3].items.push({
       id: 'superadmin',
-      step: '13',
+      step: '15',
       label: 'Painel SuperAdmin',
       icon: 'crown',
       badge: 'ADMIN',

@@ -6,6 +6,7 @@ import { AnimatedCard, AnimatedDialog } from '@/components/animate-ui/components
 import { GradientText } from '@/components/animate-ui/text/AnimatedText';
 import { AnimatedIconsax } from '@/components/icons/AnimatedIconsax';
 import { GuideBanner } from '@/components/HelpGuide';
+import { VipClubPanel } from '@/components/billing/VipClubPanel';
 import type { PaymentRecord, Plan } from '@/types';
 
 import { BrandMark } from '@/components/icons/BrandMarks';
@@ -104,6 +105,7 @@ export function BillingTab() {
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [gatewayStatuses, setGatewayStatuses] = useState<BillingGatewayDescriptor[]>([]);
   const [selectedMethodModal, setSelectedMethodModal] = useState<PaymentMethodKey | null>(null);
+  const [billingSection, setBillingSection] = useState<'saas' | 'vip_club'>('saas');
   const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
   const [paypalUnderConstruction, setPaypalUnderConstruction] = useState<boolean>(() => {
     const params = new URLSearchParams(window.location.search);
@@ -663,14 +665,45 @@ h1{font-size:20px;margin:0 0 8px}table{width:100%;border-collapse:collapse;margi
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">
-          <GradientText text="11 · Assinatura, Planos & Pagamentos (Software BYO)" />
-        </h1>
-        <p className="text-sm text-[var(--muted)]">
-          11.1 · Licença pura de software — preços acessíveis sem repasse de hardware. Você conecta seus próprios chips WhatsApp e sua própria API de IA (BYOK) diretamente no cofre criptografado.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">
+            <GradientText text="13 · Assinatura, Planos & Clube VIP Automático" />
+          </h1>
+          <p className="text-sm text-[var(--muted)]">
+            Gerencie sua licença NexusWA ou crie seus próprios grupos pagos (Clube VIP PIX) com liberação e remoção automáticas.
+          </p>
+        </div>
+        <div className="flex items-center gap-2 p-1 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)]">
+          <button
+            type="button"
+            onClick={() => setBillingSection('saas')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer transition ${
+              billingSection === 'saas'
+                ? 'bg-[var(--accent)] text-[var(--accent-foreground)]'
+                : 'text-[var(--muted)] hover:text-[var(--foreground)]'
+            }`}
+          >
+            Minha Licença NexusWA
+          </button>
+          <button
+            type="button"
+            onClick={() => setBillingSection('vip_club')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer transition ${
+              billingSection === 'vip_club'
+                ? 'bg-[var(--accent)] text-[var(--accent-foreground)]'
+                : 'text-[var(--muted)] hover:text-[var(--foreground)]'
+            }`}
+          >
+            Clube VIP dos Meus Grupos (PIX)
+          </button>
+        </div>
       </div>
+
+      {billingSection === 'vip_club' ? (
+        <VipClubPanel />
+      ) : (
+      <>
 
       <AnimatedCard className="p-4 bg-emerald-500/10 border border-emerald-500/30 flex items-center gap-3 text-xs text-emerald-300">
         <AnimatedIconsax name="shieldTick" size={20} color="#34d399" />
@@ -1349,6 +1382,8 @@ h1{font-size:20px;margin:0 0 8px}table{width:100%;border-collapse:collapse;margi
           </table>
         </div>
       </AnimatedCard>
+      </>
+      )}
     </div>
   );
 }

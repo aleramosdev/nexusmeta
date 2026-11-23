@@ -15,6 +15,7 @@ import { type AiUsageFeature, aiUsageService } from './aiUsageService.js';
 
 import { knowledgeService } from './knowledgeService.js';
 import { parseAiCustomization } from './aiAvatarService.js';
+import { nexusMindService } from './nexusMindService.js';
 
 const CUSTOM_PROMPT_CACHE = new Map<string, { reply: string; expiresAt: number }>();
 const RULES_CACHE = new Map<string, { text: string; expiresAt: number }>();
@@ -242,6 +243,31 @@ class FridayEngine {
     const hasConfiguredRoute = routes.some((r) => r.isEnabled);
 
     if (!hasConfiguredRoute && !keyInfo.apiKey) {
+      // Fallback inteligente para a IA Interna Própria NexusMind (0 tokens, com memória viva do grupo e cross-group de admins!)
+      if (group?.config.nexusMind?.useInternalBrainFallback !== false && !params.isPlayground) {
+        const localBrain = await nexusMindService
+          .generateInternalBrainReply({
+            tenantId,
+            groupJid,
+            groupName: group?.name || 'Grupo',
+            senderJid,
+            senderName,
+            isSenderAdmin: params.senderRole === 'ADMIN' || params.senderRole === 'OWNER',
+            messageText,
+            aiName,
+            groupDescription: group?.description || '',
+          })
+          .catch(() => null);
+        if (localBrain?.replyText) {
+          return {
+            replyText: localBrain.replyText,
+            shouldMentionAdmins: false,
+            toolsTriggered: ['nexusmind_internal_brain'],
+            keySource: 'none',
+          };
+        }
+      }
+
       await logService.record(
         {
           tenantId,
@@ -331,6 +357,21 @@ class FridayEngine {
       messageText
     );
 
+    const nexusMindCtx =
+      group?.config.nexusMind?.enabled !== false
+        ? await nexusMindService
+            .buildMemoryContextForPrompt({
+              tenantId,
+              groupJid,
+              groupName: effectiveGroupName,
+              senderJid,
+              senderName,
+              isSenderAdmin: params.senderRole === 'ADMIN' || params.senderRole === 'OWNER',
+              adminCrossGroupMemory: group?.config.nexusMind?.adminCrossGroupMemory !== false,
+            })
+            .catch(() => null)
+        : null;
+
     const effectiveGroupPersona = params.overrideGroupPersona?.trim() || group?.config.aiCustomGroupPersona;
     const senderRole = params.senderRole || (params.isPendingPresentation ? 'NEWCOMER' : 'MEMBER');
     const isStaffSpeaker = senderRole === 'OWNER' || senderRole === 'ADMIN';
@@ -360,6 +401,7 @@ class FridayEngine {
       effectiveGroupPersona ? `\nPERSONA ESPECÍFICA DESTE GRUPO: ${effectiveGroupPersona}` : '',
       data.tenant.aiKnowledgeBase ? `\nBASE DE CONHECIMENTO DA COMUNIDADE:\n${data.tenant.aiKnowledgeBase}` : '',
       ragContext ? `\nDOCUMENTOS & FAQ RELEVANTES (USE COMO REFERÊNCIA FIEL):\n${ragContext}` : '',
+      nexusMindCtx?.promptBlock ? `\n${nexusMindCtx.promptBlock}` : '',
       `\nCONTEXTO ATUAL DO CHAT:\n- Grupo: ${effectiveGroupName}\n- Comunidade: ${effectiveCommName}\n- Descrição/Regras do Grupo: ${group?.description || 'Sem descrição cadastrada.'}\n- Usuário falando agora: ${senderName} (Papel: ${senderRole} | Menção oficial WhatsApp: ${senderMentionTag} | Status Apresentação: ${params.isPendingPresentation ? 'PENDENTE' : 'VERIFICADO'}${params.memberTrustScore !== undefined ? ` | Trust Score: ${params.memberTrustScore}/100` : ''})`,
       `- MARCAÇÕES DE GRUPO E PESSOAS: NUNCA escreva chaves brutas como "{grupo}", "{nome}" ou "{mencao}". Quando quiser citar o nome do grupo, escreva diretamente *${effectiveGroupName}* (ou use @{grupo} apenas quando quiser fazer uma menção nativa ao grupo inteiro). Quando quiser marcar a pessoa com quem está falando, use ${senderMentionTag} ou chame pelo nome ${senderName}.`,
       `- MINI-APP & COMANDOS: Se alguém perguntar o que o bot faz ou pedir ajuda, oriente digitar \`!menu\` (abre o Mini-App interativo personalizado para o papel da pessoa) ou \`!comandos\`.`,

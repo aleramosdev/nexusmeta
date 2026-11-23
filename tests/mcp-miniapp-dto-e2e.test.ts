@@ -117,7 +117,7 @@ describe('E2E HTTP Real (SQLite): 00 Assistente MCP, Mini-App, Kill Switch e DTO
     expect(catRes.status).toBe(200);
     expect(catRes.body.success).toBe(true);
     expect(Array.isArray(catRes.body.servers)).toBe(true);
-    expect(catRes.body.servers).toHaveLength(5);
+    expect(catRes.body.servers).toHaveLength(6);
     for (const srv of catRes.body.servers) {
       expect(typeof srv.toolsCount).toBe('number');
       expect(srv.toolsCount).toBeGreaterThanOrEqual(1);

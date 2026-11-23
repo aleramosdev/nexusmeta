@@ -84,15 +84,16 @@ describe('Wave 2 & Wave 5: Classificação de Grupos, Cópia v2 com Diff e 5 Ser
     expect(adapted).not.toContain('Grupo Origem');
   });
 
-  it('expõe os 5 Servidores MCP oficiais e os 5 Blueprints de Configuração Automática', () => {
+  it('expõe os 6 Servidores MCP oficiais e os 5 Blueprints de Configuração Automática', () => {
     const manifests = buildNexusWaMcpManifests();
-    expect(manifests.length).toBe(5);
+    expect(manifests.length).toBe(6);
     expect(manifests.map((m) => m.id)).toEqual([
       'nexuswa-whatsapp-mcp',
       'nexuswa-groups-config-mcp',
       'nexuswa-ai-media-mcp',
       'nexuswa-posts-growth-mcp',
       'nexuswa-security-ops-mcp',
+      'nexuswa-growth-mind-mcp',
     ]);
 
     for (const srv of manifests) {

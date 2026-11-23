@@ -1177,3 +1177,241 @@ CREATE TABLE IF NOT EXISTS group_reports (
   UNIQUE KEY uniq_report_code (tenant_id, ticket_code),
   INDEX idx_reports_group_status (tenant_id, group_jid, status, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- =====================================================================
+-- SCHEMA v5 (FASES 12–17 + NEXUSMIND IA EVOLUTIVA)
+-- =====================================================================
+
+-- Fase 12: Clube VIP Automático (Assinaturas de Membros por Grupo via PIX)
+CREATE TABLE IF NOT EXISTS vip_plans (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  slug VARCHAR(120) NOT NULL,
+  name VARCHAR(180) NOT NULL,
+  description TEXT NULL,
+  price DECIMAL(10, 2) NOT NULL DEFAULT 29.90,
+  duration_days INT NOT NULL DEFAULT 30,
+  grace_days INT NOT NULL DEFAULT 2,
+  target_group_ids_json TEXT NOT NULL,
+  auto_approve_join BOOLEAN NOT NULL DEFAULT TRUE,
+  exempt_intro_captcha BOOLEAN NOT NULL DEFAULT TRUE,
+  welcome_message TEXT NULL,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_vip_plan_slug (slug),
+  INDEX idx_vip_plans_tenant (tenant_id, is_active)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS vip_member_subscriptions (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  vip_plan_id VARCHAR(64) NOT NULL,
+  member_phone VARCHAR(40) NOT NULL,
+  member_jid VARCHAR(120) NULL,
+  member_name VARCHAR(180) NULL,
+  status ENUM('PENDING', 'ACTIVE', 'EXPIRED', 'CANCELLED') NOT NULL DEFAULT 'PENDING',
+  amount_paid DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+  starts_at DATETIME NULL,
+  expires_at DATETIME NULL,
+  last_payment_id VARCHAR(120) NULL,
+  invite_url_issued TEXT NULL,
+  reminder_72h_sent_at DATETIME NULL,
+  reminder_24h_sent_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_vip_subs_tenant_status (tenant_id, status, expires_at),
+  INDEX idx_vip_subs_phone (tenant_id, member_phone),
+  INDEX idx_vip_subs_payment (last_payment_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Fase 13: Rastreador de Cliques, Teste A/B & Cloner de Ofertas/Afiliados
+CREATE TABLE IF NOT EXISTS tracked_links (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  short_code VARCHAR(32) NOT NULL,
+  target_url TEXT NOT NULL,
+  post_list_id VARCHAR(64) NULL,
+  post_item_id VARCHAR(64) NULL,
+  group_jid VARCHAR(120) NULL,
+  group_name VARCHAR(255) NULL,
+  variant_key VARCHAR(24) NOT NULL DEFAULT 'A',
+  clicks_count INT NOT NULL DEFAULT 0,
+  unique_clicks_count INT NOT NULL DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_tracked_short_code (short_code),
+  INDEX idx_tracked_tenant (tenant_id, created_at),
+  INDEX idx_tracked_group (tenant_id, group_jid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS tracked_link_clicks (
+  id VARCHAR(64) PRIMARY KEY,
+  tracked_link_id VARCHAR(64) NOT NULL,
+  ip_hash VARCHAR(128) NOT NULL,
+  user_agent_family VARCHAR(64) NULL,
+  clicked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_tlc_link (tracked_link_id, clicked_at),
+  INDEX idx_tlc_link_ip (tracked_link_id, ip_hash)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS offer_cloner_rules (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  name VARCHAR(180) NOT NULL,
+  source_group_jids_json TEXT NOT NULL,
+  target_group_jids_json TEXT NOT NULL,
+  affiliate_tags_json TEXT NULL,
+  rewrite_with_ai BOOLEAN NOT NULL DEFAULT FALSE,
+  post_to_status BOOLEAN NOT NULL DEFAULT FALSE,
+  trigger_keywords_json TEXT NULL,
+  min_delay_sec INT NOT NULL DEFAULT 15,
+  cloned_count INT NOT NULL DEFAULT 0,
+  last_cloned_at DATETIME NULL,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_cloner_tenant (tenant_id, is_active)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Fase 14: CRM 360° de Membros, Funil Kanban & Handoff IA↔Humano
+CREATE TABLE IF NOT EXISTS crm_contacts (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  contact_jid VARCHAR(120) NOT NULL,
+  phone VARCHAR(40) NULL,
+  name VARCHAR(180) NULL,
+  stage ENUM('NEW', 'IN_PROGRESS', 'NEGOTIATING', 'VIP_CONVERTED', 'ARCHIVED') NOT NULL DEFAULT 'NEW',
+  assigned_user_id VARCHAR(64) NULL,
+  tags_json TEXT NULL,
+  notes LONGTEXT NULL,
+  ai_paused_until DATETIME NULL,
+  lifetime_value DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+  interactions_count INT NOT NULL DEFAULT 0,
+  last_interaction_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_crm_contact (tenant_id, contact_jid),
+  INDEX idx_crm_stage (tenant_id, stage, last_interaction_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS crm_quick_replies (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  shortcut VARCHAR(60) NOT NULL,
+  title VARCHAR(140) NOT NULL,
+  message_text TEXT NOT NULL,
+  category VARCHAR(60) NOT NULL DEFAULT 'geral',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_crm_shortcut (tenant_id, shortcut),
+  INDEX idx_crm_qr_tenant (tenant_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Fase 15: Ponte Omnichannel (Telegram & Discord)
+CREATE TABLE IF NOT EXISTS omnichannel_channels (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  platform ENUM('telegram', 'discord') NOT NULL,
+  name VARCHAR(160) NOT NULL,
+  credentials_enc LONGTEXT NOT NULL,
+  webhook_secret VARCHAR(180) NULL,
+  status VARCHAR(32) NOT NULL DEFAULT 'active',
+  metadata_json TEXT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_omni_channels_tenant (tenant_id, platform)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS omnichannel_bridges (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  name VARCHAR(160) NOT NULL,
+  wa_group_jid VARCHAR(120) NOT NULL,
+  wa_group_name VARCHAR(255) NULL,
+  remote_channel_id VARCHAR(64) NOT NULL,
+  remote_chat_id VARCHAR(180) NOT NULL,
+  direction ENUM('wa_to_remote', 'remote_to_wa', 'bidirectional') NOT NULL DEFAULT 'bidirectional',
+  bridge_media BOOLEAN NOT NULL DEFAULT TRUE,
+  bridge_staff_alerts BOOLEAN NOT NULL DEFAULT FALSE,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  forwarded_count INT NOT NULL DEFAULT 0,
+  last_forwarded_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_omni_bridges_wa (tenant_id, wa_group_jid, is_active),
+  INDEX idx_omni_bridges_remote (remote_channel_id, remote_chat_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Fase 16 + NexusMind: IA Própria Evolutiva (Memória Individual por Grupo, Perfis + Identidade Cross-Group de Admins, Momentos & Memes)
+CREATE TABLE IF NOT EXISTS ai_group_memories (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  memory_type ENUM('fact', 'slang', 'topic', 'vibe', 'rule', 'inside_joke') NOT NULL DEFAULT 'fact',
+  content_key VARCHAR(160) NOT NULL,
+  content_value TEXT NOT NULL,
+  confidence REAL NOT NULL DEFAULT 0.7,
+  hit_count INT NOT NULL DEFAULT 1,
+  source_member_name VARCHAR(160) NULL,
+  is_pinned BOOLEAN NOT NULL DEFAULT FALSE,
+  last_seen_at DATETIME NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_group_mem_key (tenant_id, group_jid, memory_type, content_key),
+  INDEX idx_group_mem_lookup (tenant_id, group_jid, is_pinned, hit_count)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ai_person_profiles (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  scope_group_jid VARCHAR(120) NOT NULL,
+  person_jid VARCHAR(120) NOT NULL,
+  person_phone VARCHAR(40) NULL,
+  display_name VARCHAR(180) NULL,
+  is_admin_identity BOOLEAN NOT NULL DEFAULT FALSE,
+  nicknames_json TEXT NULL,
+  traits_json TEXT NULL,
+  interests_json TEXT NULL,
+  facts_json TEXT NULL,
+  humor_affinity INT NOT NULL DEFAULT 50,
+  interactions_count INT NOT NULL DEFAULT 0,
+  last_interaction_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_person_scope (tenant_id, scope_group_jid, person_jid),
+  INDEX idx_person_admin (tenant_id, is_admin_identity, person_phone),
+  INDEX idx_person_group (tenant_id, scope_group_jid, interactions_count)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ai_group_moments (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  group_name VARCHAR(255) NULL,
+  moment_type ENUM('quote', 'meme', 'milestone', 'funny', 'highlight') NOT NULL DEFAULT 'quote',
+  title VARCHAR(180) NOT NULL,
+  quote_text TEXT NOT NULL,
+  author_jid VARCHAR(120) NULL,
+  author_name VARCHAR(180) NULL,
+  meme_top_text VARCHAR(160) NULL,
+  meme_bottom_text VARCHAR(160) NULL,
+  reactions_score INT NOT NULL DEFAULT 1,
+  shared_count INT NOT NULL DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_moments_group (tenant_id, group_jid, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Fase 17: Analytics Executivo & Heatmap 24x7
+CREATE TABLE IF NOT EXISTS group_activity_hourly (
+  id VARCHAR(120) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  bucket_date VARCHAR(16) NOT NULL,
+  weekday INT NOT NULL DEFAULT 0,
+  hour_of_day INT NOT NULL DEFAULT 0,
+  messages_count INT NOT NULL DEFAULT 0,
+  joins_count INT NOT NULL DEFAULT 0,
+  leaves_count INT NOT NULL DEFAULT 0,
+  moderation_actions_count INT NOT NULL DEFAULT 0,
+  commands_count INT NOT NULL DEFAULT 0,
+  ai_replies_count INT NOT NULL DEFAULT 0,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_gah_tenant_date (tenant_id, bucket_date),
+  INDEX idx_gah_group_heat (tenant_id, group_jid, weekday, hour_of_day)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

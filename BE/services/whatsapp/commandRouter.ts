@@ -1,11 +1,20 @@
 import { groupsRepository } from '../../repositories/groupsRepository.js';
 import { moderationRepository } from '../../repositories/moderationRepository.js';
+import { ADMIN_CROSS_GROUP_SCOPE, nexusMindRepository } from '../../repositories/nexusMindRepository.js';
+import { vipClubRepository } from '../../repositories/vipClubRepository.js';
 import {
   renderStyledStickerWebp,
   resolveStickerModelStyle,
   STICKER_MODEL_CATALOG,
 } from '../ai/aiAvatarService.js';
 import { fridayEngine } from '../ai/fridayEngine.js';
+import {
+  formatGroupMemoryDto,
+  formatGroupMomentDto,
+  formatPersonProfileDto,
+  nexusMindService,
+} from '../ai/nexusMindService.js';
+import { formatVipPlanDto, normalizePhoneDigits } from '../billing/vipClubService.js';
 import { logService } from '../audit/logService.js';
 import { webhookDispatcher } from '../audit/webhookDispatcher.js';
 import { workflowEngine } from '../automation/workflowEngine.js';
@@ -883,6 +892,164 @@ class CommandRouter {
         await sendQueue.enqueue(ctx.instanceId, () =>
           ctx.sock.sendMessage(ctx.group.groupJid, { sticker: finalWebp }, { quoted: ctx.msg })
         );
+        return;
+      }
+
+      case 'vip': {
+        const phone = normalizePhoneDigits(cleanJidDigits(ctx.senderJid));
+        const activeSub = phone ? await vipClubRepository.findActiveByPhone(ctx.tenantId, phone).catch(() => null) : null;
+        if (typedCmd === 'meuvip' || (activeSub && !argsJoined)) {
+          if (!activeSub) {
+            await reply('🌟 Você ainda não possui uma assinatura VIP ativa. Digite `!vip` para ver os planos disponíveis!');
+            return;
+          }
+          const expStr = activeSub.expires_at ? new Date(activeSub.expires_at).toLocaleDateString('pt-BR') : 'Ativo';
+          await reply(
+            `🌟 *SEU ACESSO VIP*\n• Plano: *${activeSub.plan_name || 'Clube VIP'}*\n• Status: *ATIVO*\n• Válido até: *${expStr}*`
+          );
+          return;
+        }
+        const plans = (await vipClubRepository.listPlans(ctx.tenantId).catch(() => []))
+          .filter((p) => Boolean(p.is_active))
+          .map(formatVipPlanDto);
+        if (plans.length === 0) {
+          await reply('🌟 Nenhum plano do Clube VIP está ativo no momento. Peça a um administrador para configurar no painel!');
+          return;
+        }
+        const lines = plans.map(
+          (p, i) =>
+            `${i + 1}. *${p.name}* — *R$ ${p.price.toFixed(2).replace('.', ',')}* (${p.durationDays} dias)\n   🔗 Assinar via PIX: ${p.checkoutUrl}`
+        );
+        await reply(`🌟 *CLUBE VIP — PLANOS DISPONÍVEIS*\n\n${lines.join('\n\n')}\n\n_Após o PIX, a entrada é liberada automaticamente no WhatsApp!_`);
+        return;
+      }
+
+      case 'memorias': {
+        if (argsJoined && (ctx.isAdmin || Boolean(ctx.isOwner) || typedCmd === 'lembrar')) {
+          const key = argsJoined
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[^a-z0-9]+/g, '_')
+            .slice(0, 60);
+          await nexusMindRepository.upsertGroupMemory({
+            tenantId: ctx.tenantId,
+            groupJid: ctx.group.groupJid,
+            memoryType: 'fact',
+            contentKey: key || `fato_${Date.now()}`,
+            contentValue: argsJoined,
+            sourceMemberName: ctx.senderName,
+            isPinned: ctx.isAdmin || Boolean(ctx.isOwner),
+          });
+          await reply(
+            `🧠 *Memória gravada EXCLUSIVAMENTE para ${ctx.group.name}:*\n"${argsJoined}"\n_Agora a NexusMind e as IAs conectadas sempre lembrarão disso neste grupo!_`
+          );
+          return;
+        }
+        const mems = (await nexusMindRepository.listGroupMemories(ctx.tenantId, ctx.group.groupJid, 10)).map(
+          formatGroupMemoryDto
+        );
+        if (mems.length === 0) {
+          await reply(
+            `🧠 A NexusMind ainda está aprendendo sobre *${ctx.group.name}*!\nUse \`!lembrar [fato ou piada interna]\` para ensinar algo agora.`
+          );
+          return;
+        }
+        const lines = mems.map((m, i) => `${i + 1}. [${m.memoryType}] ${m.contentValue}`);
+        await reply(
+          `🧠 *MEMÓRIA INDIVIDUAL DE ${ctx.group.name.toUpperCase()}*\n_(Isolada deste grupo)_\n\n${lines.join('\n')}\n\n_Dica: use \`!lembrar <fato>\` para ensinar mais!_`
+        );
+        return;
+      }
+
+      case 'momento': {
+        const ci = ctx.msg.message?.extendedTextMessage?.contextInfo;
+        const qMsg = ci?.quotedMessage;
+        const quotedText =
+          qMsg?.conversation ||
+          qMsg?.extendedTextMessage?.text ||
+          qMsg?.imageMessage?.caption ||
+          '';
+        const textToSave = (quotedText || argsJoined || '').trim();
+        if (textToSave && (quotedText || argsJoined)) {
+          const authorJid = ci?.participant || ctx.senderJid;
+          const authorName = quotedText && ci?.participant ? `@${cleanJidDigits(ci.participant)}` : ctx.senderName;
+          const saved = await nexusMindRepository.createGroupMoment({
+            tenantId: ctx.tenantId,
+            groupJid: ctx.group.groupJid,
+            groupName: ctx.group.name,
+            momentType: 'quote',
+            title: `Momento em ${ctx.group.name}`,
+            quoteText: textToSave,
+            authorJid,
+            authorName,
+            memeTopText: `${authorName.toUpperCase()} DISSE:`,
+            memeBottomText: textToSave.slice(0, 90).toUpperCase(),
+          });
+          await reply(
+            `🏆 *MOMENTO ETERNIZADO NO HALL DA FAMA!*\n"${saved.quote_text}" — _${saved.author_name}_\n\nUse \`!memegrupo\` para transformar os momentos em figurinha!`
+          );
+          return;
+        }
+        const moments = (await nexusMindRepository.listGroupMoments(ctx.tenantId, ctx.group.groupJid, 8)).map(
+          formatGroupMomentDto
+        );
+        if (moments.length === 0) {
+          await reply('🏆 Nenhum momento salvo ainda neste grupo! Responda uma frase épica com `!momento` para eternizá-la.');
+          return;
+        }
+        const list = moments.map((m, i) => `${i + 1}. "${m.quoteText.slice(0, 120)}" — _${m.authorName}_`);
+        await reply(`🏆 *HALL DA FAMA — ${ctx.group.name.toUpperCase()}*\n\n${list.join('\n\n')}`);
+        return;
+      }
+
+      case 'memegrupo': {
+        const meme = await nexusMindService.generateGroupMeme({
+          tenantId: ctx.tenantId,
+          groupJid: ctx.group.groupJid,
+          groupName: ctx.group.name,
+          topic: argsJoined || undefined,
+          authorName: ctx.senderName,
+          renderSticker: true,
+        });
+        if (meme.stickerBuffer) {
+          const webp = mediaStickerToolsService.injectWebpExif(meme.stickerBuffer, {
+            packName: `${ctx.group.name} · NexusMind`,
+            authorName: 'NexusMind Memes',
+          });
+          await sendQueue.enqueue(ctx.instanceId, () =>
+            ctx.sock.sendMessage(ctx.group.groupJid, { sticker: webp }, { quoted: ctx.msg })
+          );
+        }
+        await reply(meme.caption);
+        return;
+      }
+
+      case 'perfilia': {
+        const phone = cleanJidDigits(ctx.senderJid);
+        const localRow = await nexusMindRepository
+          .findPersonProfile(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, phone)
+          .catch(() => null);
+        const adminRow =
+          ctx.isAdmin || ctx.isOwner
+            ? await nexusMindRepository
+                .findPersonProfile(ctx.tenantId, ADMIN_CROSS_GROUP_SCOPE, ctx.senderJid, phone)
+                .catch(() => null)
+            : null;
+        const p = localRow ? formatPersonProfileDto(localRow) : null;
+        const adm = adminRow ? formatPersonProfileDto(adminRow) : null;
+        const lines = [
+          `🧠 *O QUE A NEXUSMIND SABE SOBRE VOCÊ EM ${ctx.group.name.toUpperCase()}*`,
+          `• Nome: *${p?.displayName || ctx.senderName}*`,
+          `• Interações aqui: *${p?.interactionsCount || 0}* · Humor: *${p?.humorAffinity ?? 50}/100*`,
+          p?.interests?.length ? `• Interesses notados: ${p.interests.join(', ')}` : '',
+          p?.traits?.length ? `• Estilo: ${p.traits.join(', ')}` : '',
+          p?.facts?.length ? `• Fatos lembrados: ${p.facts.slice(-4).join(' | ')}` : '',
+          adm
+            ? `\n👑 *Identidade Cross-Group de Admin Reconhecida:*\n• Interações totais como Staff: *${adm.interactionsCount}*\n• Grupos conhecidos: ${adm.facts.slice(-4).join(' • ')}`
+            : '',
+        ].filter(Boolean);
+        await reply(lines.join('\n'));
         return;
       }
 

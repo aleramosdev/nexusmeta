@@ -176,9 +176,19 @@ const SEO_BY_TAB: Record<AppTab, { title: string; description: string }> = {
       'Crie fluxos visuais no estilo n8n sem escrever código com gatilhos de WhatsApp, nós de condição, IA com cache e ações em grupo.',
   },
   posts: {
-    title: 'Central de Postagens Automáticas & Estúdio IA',
+    title: '07 · Central de Postagens, Cliques & Cloner de Ofertas',
     description:
-      'Crie listas e playlists de postagem multi-grupo com circulação Multi-Chip, mídia otimizada, análise por Visão Computacional IA e modo envio puro.',
+      'Crie listas de postagem multi-grupo, rastreie cliques (/r/codigo) com Teste A/B, clone ofertas trocando links de afiliado e publique no Status WhatsApp.',
+  },
+  crm: {
+    title: '08 · CRM 360° de Leads & Handoff IA ↔ Humano',
+    description:
+      'Funil Kanban de atendimento, ficha 360° com grupos/Trust Score/VIP, respostas rápidas (/macros) e pausa inteligente da IA durante atendimento humano.',
+  },
+  omnichannel: {
+    title: '09 · Ponte Omnichannel (WhatsApp ↔ Telegram & Discord)',
+    description:
+      'Espelhe grupos do WhatsApp com Bots do Telegram e Webhooks do Discord em tempo real, com alertas de Staff e segredos criptografados.',
   },
   webhooks: {
     title: '08 · Webhooks HMAC & API de Integração',

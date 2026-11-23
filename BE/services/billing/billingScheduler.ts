@@ -4,6 +4,7 @@ import { inboxRepository } from '../../repositories/inboxRepository.js';
 import { logService } from '../audit/logService.js';
 import { emailService } from '../emailService.js';
 import { escapeHtml } from '../security/urlSafety.js';
+import { vipClubService } from './vipClubService.js';
 
 class BillingScheduler {
   private timer: NodeJS.Timeout | null = null;
@@ -128,6 +129,9 @@ class BillingScheduler {
         })
         .catch(() => {});
     }
+
+    // 6. Clube VIP Automático (lembretes D-3 / D-1 e remoção após carência)
+    await vipClubService.runLifecycleSweep().catch(() => {});
   }
 }
 

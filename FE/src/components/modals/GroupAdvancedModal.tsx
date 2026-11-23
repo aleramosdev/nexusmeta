@@ -2456,6 +2456,88 @@ export function GroupAdvancedModal({
                     className="nwa-input"
                   />
                 </div>
+                <div className="p-3.5 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)] space-y-3 text-xs">
+                  <div className="font-bold text-[var(--foreground)]">
+                    NexusMind (Memória Individual do Grupo) &amp; Resposta por Voz PTT
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <AnimatedSwitch
+                      checked={draftConfig.nexusMind?.enabled !== false}
+                      onCheckedChange={(v) =>
+                        setDraftConfig({
+                          ...draftConfig,
+                          nexusMind: {
+                            enabled: v,
+                            learnFromMessages: draftConfig.nexusMind?.learnFromMessages !== false,
+                            rememberPeople: draftConfig.nexusMind?.rememberPeople !== false,
+                            adminCrossGroupMemory: draftConfig.nexusMind?.adminCrossGroupMemory !== false,
+                            autoCaptureMoments: draftConfig.nexusMind?.autoCaptureMoments !== false,
+                            autoCreateMemes: draftConfig.nexusMind?.autoCreateMemes !== false,
+                            organicMomentCooldownMinutes: draftConfig.nexusMind?.organicMomentCooldownMinutes ?? 90,
+                            useInternalBrainFallback: draftConfig.nexusMind?.useInternalBrainFallback !== false,
+                            allowAdminToolCalling: draftConfig.nexusMind?.allowAdminToolCalling !== false,
+                          },
+                        })
+                      }
+                      label="Ativar Cérebro Evolutivo NexusMind neste grupo"
+                    />
+                    <AnimatedSwitch
+                      checked={draftConfig.nexusMind?.adminCrossGroupMemory !== false}
+                      onCheckedChange={(v) =>
+                        setDraftConfig({
+                          ...draftConfig,
+                          nexusMind: {
+                            enabled: draftConfig.nexusMind?.enabled !== false,
+                            learnFromMessages: draftConfig.nexusMind?.learnFromMessages !== false,
+                            rememberPeople: draftConfig.nexusMind?.rememberPeople !== false,
+                            adminCrossGroupMemory: v,
+                            autoCaptureMoments: draftConfig.nexusMind?.autoCaptureMoments !== false,
+                            autoCreateMemes: draftConfig.nexusMind?.autoCreateMemes !== false,
+                            organicMomentCooldownMinutes: draftConfig.nexusMind?.organicMomentCooldownMinutes ?? 90,
+                            useInternalBrainFallback: draftConfig.nexusMind?.useInternalBrainFallback !== false,
+                            allowAdminToolCalling: draftConfig.nexusMind?.allowAdminToolCalling !== false,
+                          },
+                        })
+                      }
+                      label="Reconhecer Admins em outros grupos (Cross-Group)"
+                    />
+                    <AnimatedSwitch
+                      checked={draftConfig.nexusMind?.autoCaptureMoments !== false}
+                      onCheckedChange={(v) =>
+                        setDraftConfig({
+                          ...draftConfig,
+                          nexusMind: {
+                            enabled: draftConfig.nexusMind?.enabled !== false,
+                            learnFromMessages: draftConfig.nexusMind?.learnFromMessages !== false,
+                            rememberPeople: draftConfig.nexusMind?.rememberPeople !== false,
+                            adminCrossGroupMemory: draftConfig.nexusMind?.adminCrossGroupMemory !== false,
+                            autoCaptureMoments: v,
+                            autoCreateMemes: draftConfig.nexusMind?.autoCreateMemes !== false,
+                            organicMomentCooldownMinutes: draftConfig.nexusMind?.organicMomentCooldownMinutes ?? 90,
+                            useInternalBrainFallback: draftConfig.nexusMind?.useInternalBrainFallback !== false,
+                            allowAdminToolCalling: draftConfig.nexusMind?.allowAdminToolCalling !== false,
+                          },
+                        })
+                      }
+                      label="Capturar Momentos & Memes (Hall da Fama)"
+                    />
+                    <AnimatedSwitch
+                      checked={Boolean(draftConfig.voiceReply?.enabled)}
+                      onCheckedChange={(v) =>
+                        setDraftConfig({
+                          ...draftConfig,
+                          voiceReply: {
+                            enabled: v,
+                            replyAudioWithAudio: draftConfig.voiceReply?.replyAudioWithAudio !== false,
+                            provider: draftConfig.voiceReply?.provider || 'auto_free',
+                            voiceName: draftConfig.voiceReply?.voiceName || 'alloy',
+                          },
+                        })
+                      }
+                      label="Responder por Áudio de Voz (PTT) quando IA falar"
+                    />
+                  </div>
+                </div>
                 <GroupExtrasAutomationPanel
                   groupJid={activeGroup.groupJid}
                   draftConfig={draftConfig}
