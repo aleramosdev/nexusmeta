@@ -170,5 +170,11 @@ router.post(
   validateRequest({ body: testAiRouteBodySchema }),
   asyncHandler(aiController.testRoute.bind(aiController))
 );
+router.post(
+  '/routes/auto-repair',
+  requireActiveSubscription,
+  validateRequest({ body: emptyBodyDto }),
+  asyncHandler(aiController.autoRepairRoutes.bind(aiController))
+);
 
 export default router;

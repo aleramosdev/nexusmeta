@@ -79,48 +79,57 @@ export const CURATED_AI_MODELS: AiCatalogModel[] = [
   // ================= GRATUITOS / FREE-TIER =================
   {
     provider: 'gemini',
-    modelId: 'gemini-2.5-flash',
-    label: 'Gemini 2.5 Flash (Free Tier • Mais Estável)',
+    modelId: 'gemini-3.8-flash',
+    label: 'Gemini 3.8 Flash (Free Tier • Recomendado 2026)',
     tier: 'free',
     modalities: ['text', 'vision', 'audio', 'json', 'tools'],
     contextWindow: 1000000,
-    notes: 'Modelo estável recomendado para chat, visão, áudio e function calling.',
+    notes: 'Modelo oficial atual do Google para chat, visão, áudio e function calling.',
   },
   {
     provider: 'gemini',
-    modelId: 'gemini-2.5-flash-lite',
-    label: 'Gemini 2.5 Flash Lite (Free Tier • Alta Cota)',
+    modelId: 'gemini-3.5-flash-lite',
+    label: 'Gemini 3.5 Flash Lite (Free Tier • Ultra Rápido)',
     tier: 'free',
     modalities: ['text', 'vision', 'json', 'tools'],
     contextWindow: 1000000,
-    notes: 'Limite amplo de requisições por minuto no tier gratuito.',
-  },
-  {
-    provider: 'gemini',
-    modelId: 'gemini-2.0-flash',
-    label: 'Gemini 2.0 Flash (Free Tier • Fallback Rápido)',
-    tier: 'free',
-    modalities: ['text', 'vision', 'audio', 'json', 'tools'],
-    contextWindow: 1000000,
-    notes: 'Excelente rota secundária resiliente contra picos de demanda (503).',
+    notes: 'Alta cota de requisições por minuto e baixíssima latência no tier gratuito.',
   },
   {
     provider: 'gemini',
     modelId: 'gemini-3-flash-preview',
-    label: 'Gemini 3 Flash Preview (Free Tier)',
+    label: 'Gemini 3 Flash Preview (Free Tier • Multimodal)',
     tier: 'free',
     modalities: ['text', 'vision', 'audio', 'json', 'tools'],
     contextWindow: 1000000,
-    notes: 'Preview multimodal rápido (pode ter picos temporários de demanda 503).',
+    notes: 'Multimodal rápido para chat e análise de mídias.',
   },
   {
     provider: 'gemini',
-    modelId: 'gemini-3.8-flash',
-    label: 'Gemini 3.8 Flash (Free Tier)',
+    modelId: 'gemini-flash-latest',
+    label: 'Gemini Flash Latest (Free Tier • Alias Dinâmico)',
     tier: 'free',
     modalities: ['text', 'vision', 'audio', 'json', 'tools'],
     contextWindow: 1000000,
-    notes: 'Alta eficiência e baixa latência no tier gratuito.',
+    notes: 'Aponta automaticamente para o Gemini Flash estável mais recente no Google AI Studio.',
+  },
+  {
+    provider: 'gemini',
+    modelId: 'gemma-4-31b-it',
+    label: 'Gemma 4 31B IT (Google Free • Backup Anti-503)',
+    tier: 'free',
+    modalities: ['text', 'vision', 'json'],
+    contextWindow: 131072,
+    notes: 'Excelente rota secundária na própria chave Gemini quando Flash sofre picos 503.',
+  },
+  {
+    provider: 'gemini',
+    modelId: 'gemma-3-27b-it',
+    label: 'Gemma 3 27B IT (Google Free • Backup Estável)',
+    tier: 'free',
+    modalities: ['text', 'vision', 'json'],
+    contextWindow: 131072,
+    notes: 'Alta disponibilidade gratuita na chave Gemini para texto e JSON.',
   },
   {
     provider: 'groq',
@@ -225,8 +234,8 @@ export const CURATED_AI_MODELS: AiCatalogModel[] = [
   // ================= PAGOS / ENTERPRISE =================
   {
     provider: 'gemini',
-    modelId: 'gemini-2.5-pro',
-    label: 'Gemini 2.5 Pro (Pago / Reasoning)',
+    modelId: 'gemini-3.5-pro',
+    label: 'Gemini 3.5 Pro (Pago / Reasoning)',
     tier: 'paid',
     modalities: ['text', 'vision', 'audio', 'json', 'tools'],
     contextWindow: 1000000,
@@ -353,6 +362,70 @@ export function getProviderInfo(providerId: AiProviderId): AiProviderInfo | unde
   return AI_PROVIDER_CATALOG.find((p) => p.id === providerId);
 }
 
+/**
+ * Identifica modelos especializados que NÃO servem para chat/conversação de texto
+ * (ex: TTS/voz, geração de imagem/vídeo, embeddings, moderação pura, robótica).
+ */
+export function classifyNonChatModel(
+  provider: AiProviderId,
+  modelId: string
+): { isNonChat: boolean; kind?: 'tts' | 'image_gen' | 'video_gen' | 'embedding' | 'realtime' | 'specialized'; reason?: string } {
+  const id = String(modelId || '').toLowerCase().trim();
+  if (!id) return { isNonChat: true, kind: 'specialized', reason: 'ID de modelo vazio.' };
+
+  if (/(?:^|[-_/])tts(?:$|[-_/])|native-audio|audio-preview|text-to-speech/i.test(id)) {
+    return {
+      isNonChat: true,
+      kind: 'tts',
+      reason: `O modelo "${modelId}" é de síntese de voz (TTS/Áudio) e NÃO suporta chat multiturno ou análise de imagens. Troque por "gemini-3.8-flash" ou "gemini-3.5-flash-lite".`,
+    };
+  }
+  if (/embedding|text-embedding|embed-|aqa\b|bisection|moderation|omni-moderation/i.test(id)) {
+    return {
+      isNonChat: true,
+      kind: 'embedding',
+      reason: `O modelo "${modelId}" é de embeddings/vetores e não gera respostas de chat.`,
+    };
+  }
+  if (/(?:^|[-_/])image(?:$|[-_/])|imagen|dall-e|gpt-image|flux|stable-diffusion|midjourney/i.test(id)) {
+    return {
+      isNonChat: true,
+      kind: 'image_gen',
+      reason: `O modelo "${modelId}" é gerador de imagens e não deve ser usado como rota de chat de texto.`,
+    };
+  }
+  if (/(?:^|[-_/])veo(?:$|[-_/])|sora|lyria|music/i.test(id)) {
+    return {
+      isNonChat: true,
+      kind: 'video_gen',
+      reason: `O modelo "${modelId}" é gerador de vídeo/música e não gera chat de texto.`,
+    };
+  }
+  if (
+    provider === 'gemini' &&
+    /(?:^|[-_/])live(?:$|[-_/])|robotics|computer-use|deep-research|learnlm|bison|gecko/i.test(id)
+  ) {
+    return {
+      isNonChat: true,
+      kind: 'specialized',
+      reason: `O modelo "${modelId}" é experimental/especializado e incompatível com chat padrão.`,
+    };
+  }
+  if (/(?:^|[-_/])realtime(?:$|[-_/])/i.test(id)) {
+    return {
+      isNonChat: true,
+      kind: 'realtime',
+      reason: `O modelo "${modelId}" requer WebSocket Realtime e não funciona via REST chat.`,
+    };
+  }
+  return { isNonChat: false };
+}
+
+export function isDeprecatedGeminiModel(modelId: string): boolean {
+  const id = String(modelId || '').toLowerCase().trim();
+  return /^(?:gemini-1\.0|gemini-1\.5|gemini-2\.0|gemini-2\.5|gemini-pro$|gemini-pro-vision$)/i.test(id);
+}
+
 export function inferModalitiesForModel(provider: AiProviderId, modelId: string): AiModality[] {
   const curated = CURATED_AI_MODELS.find((m) => m.provider === provider && m.modelId === modelId);
   if (curated) return curated.modalities;
@@ -361,6 +434,20 @@ export function inferModalitiesForModel(provider: AiProviderId, modelId: string)
   if (id.includes('whisper') || id.includes('stt') || id.includes('transcribe')) {
     return ['audio'];
   }
+
+  const nonChat = classifyNonChatModel(provider, modelId);
+  if (nonChat.isNonChat) {
+    if (nonChat.kind === 'tts') return ['audio'];
+    return [];
+  }
+
+  // Gemma no Gemini API não suporta tools/audio nativos, mas suporta texto/JSON (e visão no gemma-3/4)
+  if (id.includes('gemma')) {
+    const gemmaMods: AiModality[] = ['text', 'json'];
+    if (id.includes('gemma-3') || id.includes('gemma-4')) gemmaMods.push('vision');
+    return gemmaMods;
+  }
+
   const mods: AiModality[] = ['text', 'json'];
   if (
     provider === 'gemini' ||
@@ -370,8 +457,8 @@ export function inferModalitiesForModel(provider: AiProviderId, modelId: string)
     id.includes('pixtral') ||
     id.includes('gpt-4o') ||
     id.includes('gpt-4.1') ||
+    id.includes('gpt-5') ||
     id.includes('gpt-6') ||
-    id.includes('gemma-4') ||
     id.includes('claude')
   ) {
     mods.push('vision');

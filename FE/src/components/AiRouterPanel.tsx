@@ -85,13 +85,14 @@ export function AiRouterPanel({ vaultCredentials, isImpersonating, onFeedback }:
   const [providerFilter, setProviderFilter] = useState<AiProviderId | 'all'>('all');
   const [catalogSearch, setCatalogSearch] = useState('');
 
-  const [discoverProvider, setDiscoverProvider] = useState<AiProviderId>('openrouter');
+  const [discoverProvider, setDiscoverProvider] = useState<AiProviderId>('gemini');
   const [discoverCredId, setDiscoverCredId] = useState<string>('');
   const [discoverCustomUrl, setDiscoverCustomUrl] = useState('');
   const [discovering, setDiscovering] = useState(false);
 
   const [routes, setRoutes] = useState<DraftAiRoute[]>([]);
   const [savingRoutes, setSavingRoutes] = useState(false);
+  const [repairingRoutes, setRepairingRoutes] = useState(false);
   const [testingKey, setTestingKey] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<
     Record<string, { ok: boolean; latencyMs: number; msg: string; degradedWarning?: boolean }>
@@ -176,19 +177,47 @@ export function AiRouterPanel({ vaultCredentials, isImpersonating, onFeedback }:
   };
 
   const handleAddBlankRoute = () => {
+    const hasGemini = Boolean(findCredentialForProvider('gemini'));
+    const defaultProv: AiProviderId = hasGemini ? 'gemini' : 'openrouter';
     setRoutes((prev) => [
       ...prev,
       {
         localKey: `custom-${Date.now()}`,
-        provider: 'openrouter',
-        credentialId: findCredentialForProvider('openrouter'),
-        modelId: 'meta-llama/llama-3.3-70b-instruct:free',
+        provider: defaultProv,
+        credentialId: findCredentialForProvider(defaultProv),
+        modelId: defaultProv === 'gemini' ? 'gemini-3.8-flash' : 'openrouter/free',
         tier: 'free',
         modalityScope: 'all',
         customBaseUrl: null,
         isEnabled: true,
       },
     ]);
+  };
+
+  const handleAutoRepairRoutes = async () => {
+    setRepairingRoutes(true);
+    onFeedback(null);
+    try {
+      const res = await apiFetch<{
+        routes: TenantAiRoute[];
+        verifiedWorking: string[];
+        removedBroken: string[];
+        summary: string;
+      }>('/api/ai/routes/auto-repair', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      setRoutes((res.routes || []).map(toDraftRoute));
+      setTestResults({});
+      onFeedback({
+        type: 'ok',
+        text: res.summary || `Fila auto-corrigida com ${(res.routes || []).length} rota(s) saudáveis!`,
+      });
+    } catch (err: any) {
+      onFeedback({ type: 'err', text: err?.message || 'Erro ao auto-corrigir fila de rotas.' });
+    } finally {
+      setRepairingRoutes(false);
+    }
   };
 
   const moveRoute = (idx: number, dir: -1 | 1) => {
@@ -326,6 +355,15 @@ export function AiRouterPanel({ vaultCredentials, isImpersonating, onFeedback }:
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <RippleButton
+              type="button"
+              variant="secondary"
+              disabled={repairingRoutes || isImpersonating}
+              onClick={handleAutoRepairRoutes}
+            >
+              <AnimatedIconsax name="magic" size={15} spinning={repairingRoutes} />
+              <span>{repairingRoutes ? 'Diagnosticando...' : 'Auto-Corrigir Fila (Modelos Ativos)'}</span>
+            </RippleButton>
             <RippleButton type="button" variant="secondary" onClick={handleAddBlankRoute}>
               <AnimatedIconsax name="add" size={15} />
               <span>Adicionar Rota Manual</span>
@@ -349,11 +387,28 @@ export function AiRouterPanel({ vaultCredentials, isImpersonating, onFeedback }:
               );
               const ping = testResults[r.localKey];
               const isCooling = r.cooldownUntil && new Date(r.cooldownUntil).getTime() > Date.now();
+              const modelLower = r.modelId.toLowerCase();
+              const isNonChatWarn = /(?:^|[-_/])tts(?:$|[-_/])|native-audio|imagen|veo|embedding|dall-e/i.test(
+                modelLower
+              );
+              const isDeprecatedWarn =
+                r.provider === 'gemini' && /^(?:gemini-1\.|gemini-2\.0|gemini-2\.5)/i.test(modelLower);
               return (
                 <div
                   key={r.localKey}
-                  className="p-3.5 rounded-xl bg-[var(--surface-secondary)]/70 border border-[var(--border)] space-y-3 text-xs"
+                  className={`p-3.5 rounded-xl bg-[var(--surface-secondary)]/70 border space-y-3 text-xs ${
+                    isNonChatWarn || isDeprecatedWarn ? 'border-amber-500/45' : 'border-[var(--border)]'
+                  }`}
                 >
+                  {(isNonChatWarn || isDeprecatedWarn) && (
+                    <div className="px-3 py-1.5 rounded-lg bg-amber-500/12 border border-amber-500/35 text-amber-300 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        {isNonChatWarn
+                          ? `Atenção: "${r.modelId}" é um modelo especializado (TTS/Imagem/Embedding) e falha no chat/visão. Use "gemini-3.8-flash" ou clique em Auto-Corrigir Fila.`
+                          : `Atenção: "${r.modelId}" foi descontinuado pelo Google (404). Clique em "Auto-Corrigir Fila" para migrar para gemini-3.8-flash / gemini-3.5-flash-lite.`}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <span className="px-2 py-0.5 rounded-md bg-[var(--accent)]/15 text-[var(--accent)] font-mono font-bold">

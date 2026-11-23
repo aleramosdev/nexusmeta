@@ -450,6 +450,27 @@ class AiController {
     });
     res.json({ success: true, ...result });
   }
+
+  public async autoRepairRoutes(req: Request, res: Response): Promise<void> {
+    if (req.isImpersonating) {
+      throw new ForbiddenError('Auto-reparo usando chaves do cliente bloqueado durante suporte (impersonação).');
+    }
+    const result = await aiRouterService.autoRepairRoutes(req.effectiveTenantId!);
+    await logService.record({
+      tenantId: req.effectiveTenantId!,
+      category: 'security',
+      severity: 'action',
+      actorName: req.user?.username || 'Painel',
+      title: result.summary,
+      actionTaken: 'ai_routes_auto_repaired',
+      details: {
+        verifiedWorking: result.verifiedWorking,
+        removedBroken: result.removedBroken,
+        routesCount: result.routes.length,
+      },
+    });
+    res.json({ success: true, ...result });
+  }
   public async generateAvatar(req: Request, res: Response): Promise<void> {
     const tenantId = req.effectiveTenantId!;
     const data = await tenantService.getById(tenantId);

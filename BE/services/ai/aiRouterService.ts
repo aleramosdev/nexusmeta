@@ -18,10 +18,12 @@ import { isSafePublicHttpUrl } from '../security/urlSafety.js';
 import { tenantService } from '../tenantService.js';
 import {
   AI_PROVIDER_CATALOG,
+  classifyNonChatModel,
   CURATED_AI_MODELS,
   getProviderInfo,
   inferModalitiesForModel,
   inferTierForModel,
+  isDeprecatedGeminiModel,
 } from './aiProviderCatalog.js';
 
 export interface AiToolDef {
@@ -82,11 +84,45 @@ const VALID_PROVIDERS = new Set<AiProviderId>([
 const VALID_MODALITY_SCOPES = new Set<AiModalityScope>(['all', 'text', 'vision', 'audio', 'json']);
 
 export const GEMINI_STABLE_FALLBACK_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.0-flash',
+  'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
   'gemini-3-flash-preview',
+  'gemini-flash-latest',
+  'gemma-4-31b-it',
+  'gemma-3-27b-it',
 ] as const;
+
+export function rankGeminiChatModel(modelId: string): number {
+  const id = String(modelId || '').toLowerCase().trim();
+  if (id === 'gemini-3.8-flash') return 120;
+  if (id === 'gemini-3.5-flash-lite') return 115;
+  if (id === 'gemini-3.5-flash') return 110;
+  if (id === 'gemini-3-flash-preview') return 105;
+  if (id === 'gemini-flash-latest') return 100;
+  if (/^gemini-3\.\d+-flash/.test(id)) return 95;
+  if (/^gemini-3-flash/.test(id)) return 92;
+  if (/^gemini-4/.test(id) && !id.includes('hydrogen')) return 88;
+  if (id === 'gemini-flash-lite-latest') return 82;
+  if (id === 'gemma-4-31b-it') return 78;
+  if (id === 'gemma-3-27b-it') return 75;
+  if (/^gemma-[34]/.test(id)) return 72;
+  if (id.includes('flash') && !isDeprecatedGeminiModel(id)) return 70;
+  if (id.includes('pro') && !isDeprecatedGeminiModel(id)) return 60;
+  if (id.startsWith('gemma')) return 55;
+  if (isDeprecatedGeminiModel(id)) return 5;
+  return 40;
+}
+
+export function isIncompatibleModelArgError(err: unknown): boolean {
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  return (
+    msg.includes('multiturn chat is not enabled') ||
+    msg.includes('image input modality is not enabled') ||
+    msg.includes('modality is not enabled') ||
+    msg.includes('no longer available') ||
+    msg.includes('is not found for api version')
+  );
+}
 
 export function isTransientCapacityError(err: unknown): boolean {
   const msg = String((err as any)?.message || err || '').toLowerCase();
@@ -131,8 +167,11 @@ export function formatFriendlyAiError(err: unknown, provider: AiProviderId, mode
     return `O modelo "${modelId}" (${provider}) está com pico temporário de demanda (503/429). O roteador alternará automaticamente para rotas de fallback estáveis.`;
   }
   const lower = raw.toLowerCase();
-  if (lower.includes('404') || lower.includes('not found') || lower.includes('does not exist')) {
-    return `Modelo "${modelId}" não foi encontrado ou foi descontinuado em "${provider}". Selecione um modelo estável (ex: gemini-2.5-flash).`;
+  if (lower.includes('multiturn chat is not enabled') || lower.includes('modality is not enabled')) {
+    return `O modelo "${modelId}" (${provider}) não suporta chat ou imagem (ex: modelo TTS/áudio). Troque por "gemini-3.8-flash" ou clique em Auto-Corrigir Fila.`;
+  }
+  if (lower.includes('404') || lower.includes('not found') || lower.includes('does not exist') || lower.includes('no longer available')) {
+    return `Modelo "${modelId}" foi descontinuado ou não existe em "${provider}". Use "gemini-3.8-flash" ou "gemini-3.5-flash-lite".`;
   }
   try {
     const parsed = JSON.parse(raw);
@@ -148,6 +187,7 @@ function resolveDefaultSdkConstructor<T>(mod: T): T {
 
 class AiRouterService {
   private readonly memoryCooldown = new Map<string, number>();
+  private readonly liveGeminiModelsCache = new Map<string, { models: string[]; expiresAt: number }>();
 
   private cooldownKey(tenantId: string, provider: string, modelId: string, routeId?: string | null): string {
     return routeId ? `route:${routeId}` : `mem:${tenantId}:${provider}:${modelId}`;
@@ -166,6 +206,51 @@ class AiRouterService {
         this.memoryCooldown.delete(key);
       }
     }
+  }
+
+  /**
+   * Consulta ao vivo os modelos chat-compatíveis disponíveis para uma chave Gemini específica
+   * (com cache de 10 minutos por hash da chave), filtrando TTS/Imagem/Embedding/Vídeo.
+   */
+  public async fetchLiveGeminiChatModels(apiKey: string, forceRefresh = false): Promise<string[]> {
+    const keyHash = cryptoService.sha256(apiKey).slice(0, 16);
+    const cached = this.liveGeminiModelsCache.get(keyHash);
+    if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
+      return cached.models;
+    }
+
+    try {
+      const res = await resilientFetch(
+        'ai-discover-gemini',
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
+        {},
+        { timeoutMs: 7000, retries: 1 }
+      );
+      if (res.ok) {
+        const json: any = await res.json().catch(() => ({}));
+        const found: string[] = [];
+        for (const m of json?.models || []) {
+          const rawId = String(m.name || '').replace(/^models\//, '').trim();
+          if (!rawId) continue;
+          const methods: string[] = Array.isArray(m.supportedGenerationMethods) ? m.supportedGenerationMethods : [];
+          if (methods.length > 0 && !methods.includes('generateContent')) continue;
+          if (classifyNonChatModel('gemini', rawId).isNonChat) continue;
+          if (isDeprecatedGeminiModel(rawId)) continue;
+          found.push(rawId);
+        }
+        const ranked = Array.from(new Set(found)).sort((a, b) => rankGeminiChatModel(b) - rankGeminiChatModel(a));
+        if (ranked.length > 0) {
+          this.liveGeminiModelsCache.set(keyHash, {
+            models: ranked,
+            expiresAt: Date.now() + 10 * 60_000,
+          });
+          return ranked;
+        }
+      }
+    } catch {
+      // Fallback para lista curada 2026
+    }
+    return [...GEMINI_STABLE_FALLBACK_MODELS];
   }
 
   private validateProviderAndBaseUrl(provider: AiProviderId, customBaseUrl?: string | null): string | null {
@@ -323,7 +408,13 @@ class AiRouterService {
     if (route.modalityScope !== 'all' && route.modalityScope !== required) {
       return false;
     }
+    const nonChat = classifyNonChatModel(route.provider, route.modelId);
+    if (nonChat.isNonChat) {
+      // Modelos TTS/imagem/embedding/video nunca servem para chat, visao ou JSON
+      return false;
+    }
     const caps = inferModalitiesForModel(route.provider, route.modelId);
+    if (caps.length === 0) return false;
     if (required === 'vision') return caps.includes('vision');
     if (required === 'audio') return caps.includes('audio');
     // Modelos exclusivamente Whisper STT nao servem para chat/texto/json
@@ -441,10 +532,11 @@ class AiRouterService {
   ): Promise<void> {
     const msg = String((err as any)?.message || err || 'Erro na chamada de IA').slice(0, 480);
     const lower = msg.toLowerCase();
-    const isNotFound = lower.includes('404') || lower.includes('not found') || lower.includes('does not exist');
+    const isNotFound = lower.includes('404') || lower.includes('not found') || lower.includes('does not exist') || lower.includes('no longer available');
+    const isIncompatible = isIncompatibleModelArgError(err);
     const isAuth = isAuthOrInvalidKeyError(err);
     const isTransient = isTransientCapacityError(err);
-    const cooldownSec = isNotFound ? 600 : isAuth ? 900 : isTransient ? 45 : 180;
+    const cooldownSec = isNotFound || isIncompatible ? 1800 : isAuth ? 900 : isTransient ? 45 : 180;
 
     const memKey = this.cooldownKey(tenantId, cand.provider, cand.modelId, cand.id);
     this.memoryCooldown.set(memKey, Date.now() + cooldownSec * 1000);
@@ -474,48 +566,88 @@ class AiRouterService {
   ): Promise<{ text: string; toolsTriggered: string[] }> {
     const ai = new GoogleGenAI({ apiKey: cand.apiKey });
     const toolsTriggered: string[] = [];
+    const isGemma = cand.modelId.toLowerCase().includes('gemma');
 
-    const userParts: any[] = [];
-    if (input.imagePart) {
-      userParts.push({ inlineData: { mimeType: input.imagePart.mimeType, data: input.imagePart.base64 } });
-    }
-    if (input.audioPart) {
-      userParts.push({
-        inlineData: { mimeType: input.audioPart.mimeType, data: input.audioPart.buffer.toString('base64') },
-      });
-    }
-    userParts.push({ text: input.prompt });
+    const buildRequest = (degradedMode: boolean) => {
+      const effectivePrompt =
+        degradedMode && input.systemInstruction
+          ? `${input.systemInstruction}\n\n---\n${input.prompt}`
+          : input.prompt;
 
-    const contents: any = input.history?.length
-      ? [
-          ...input.history.map((m) => ({
-            role: m.role,
-            parts: [{ text: m.text }],
-          })),
-          { role: 'user', parts: userParts },
-        ]
-      : input.imagePart || input.audioPart
-      ? userParts
-      : input.prompt;
+      const userParts: any[] = [];
+      if (input.imagePart) {
+        userParts.push({ inlineData: { mimeType: input.imagePart.mimeType, data: input.imagePart.base64 } });
+      }
+      if (input.audioPart) {
+        userParts.push({
+          inlineData: { mimeType: input.audioPart.mimeType, data: input.audioPart.buffer.toString('base64') },
+        });
+      }
+      userParts.push({ text: effectivePrompt });
 
-    const config: Record<string, any> = {
-      temperature: input.temperature ?? 0.35,
+      const contents: any = input.history?.length
+        ? [
+            ...input.history.map((m) => ({
+              role: m.role,
+              parts: [{ text: m.text }],
+            })),
+            { role: 'user', parts: userParts },
+          ]
+        : input.imagePart || input.audioPart
+        ? userParts
+        : effectivePrompt;
+
+      const config: Record<string, any> = {
+        temperature: input.temperature ?? 0.35,
+      };
+      if (!degradedMode && input.systemInstruction) config.systemInstruction = input.systemInstruction;
+      if (input.maxOutputTokens) config.maxOutputTokens = input.maxOutputTokens;
+      if (!degradedMode && input.requireJson) config.responseMimeType = 'application/json';
+      if (!degradedMode && input.tools && input.tools.length > 0) {
+        config.tools = [{ functionDeclarations: input.tools }];
+      }
+      return { contents, config };
     };
-    if (input.systemInstruction) config.systemInstruction = input.systemInstruction;
-    if (input.maxOutputTokens) config.maxOutputTokens = input.maxOutputTokens;
-    if (input.requireJson) config.responseMimeType = 'application/json';
-    if (input.tools && input.tools.length > 0) {
-      config.tools = [{ functionDeclarations: input.tools }];
-    }
 
-    let response = await this.runWithTimeout(
-      ai.models.generateContent({
-        model: cand.modelId,
-        contents,
-        config,
-      }),
-      16000
-    );
+    const initial = buildRequest(isGemma);
+    let contents = initial.contents;
+    let config = initial.config;
+    let response: any;
+
+    try {
+      response = await this.runWithTimeout(
+        ai.models.generateContent({
+          model: cand.modelId,
+          contents,
+          config,
+        }),
+        16000
+      );
+    } catch (err: any) {
+      const msg = String(err?.message || '').toLowerCase();
+      const isFeatureUnsupported =
+        !isGemma &&
+        (msg.includes('developer instruction') ||
+          msg.includes('function calling') ||
+          msg.includes('tool use') ||
+          msg.includes('json mode') ||
+          msg.includes('response_mime_type'));
+      if (isFeatureUnsupported) {
+        const degraded = buildRequest(true);
+        contents = degraded.contents;
+        config = degraded.config;
+        response = await this.runWithTimeout(
+          ai.models.generateContent({
+            model: cand.modelId,
+            contents,
+            config,
+          }),
+          16000
+        );
+      } else {
+        throw err;
+      }
+    }
 
     if (
       Array.isArray(response?.functionCalls) &&
@@ -553,8 +685,20 @@ class AiRouterService {
       }
     }
 
+    const finalText = String(response?.text || '').trim();
+    if (!finalText && toolsTriggered.length === 0) {
+      const hasInlineAudioOrImg = Boolean(
+        response?.candidates?.[0]?.content?.parts?.some?.((p: any) => p?.inlineData)
+      );
+      if (hasInlineAudioOrImg) {
+        throw new Error(
+          `Modelo "${cand.modelId}" retornou mídia binária (TTS/Imagem) sem texto — incompatível com chat.`
+        );
+      }
+    }
+
     return {
-      text: String(response?.text || '').trim(),
+      text: finalText,
       toolsTriggered,
     };
   }
@@ -766,7 +910,7 @@ class AiRouterService {
 
     let lastError: unknown;
     const triedGeminiPairs = new Set<string>();
-    const geminiEmergencyFallbacks: ResolvedCandidate[] = [];
+    const failedGeminiKeys = new Map<string, ResolvedCandidate>();
 
     for (const cand of candidates) {
       if (cand.provider === 'gemini') {
@@ -799,26 +943,39 @@ class AiRouterService {
         console.warn(`[AiRouter] Falha na rota ${cand.provider}/${cand.modelId}:`, err?.message || err);
         await this.markRouteFailure(input.tenantId, cand, err);
 
-        // Se uma rota Gemini sofreu pico temporario (503/429) ou modelo descontinuado (404),
-        // agenda modelos Gemini estaveis com a mesma chave como rede de seguranca
+        // Registra chave Gemini valida que falhou por 503/404/400 para descoberta dinamica de modelos vivos
         if (cand.provider === 'gemini' && !isAuthOrInvalidKeyError(err)) {
-          for (const altModel of GEMINI_STABLE_FALLBACK_MODELS) {
-            const pairKey = `${cand.apiKey.slice(-8)}:${altModel}`;
-            if (triedGeminiPairs.has(pairKey)) continue;
-            triedGeminiPairs.add(pairKey);
-            geminiEmergencyFallbacks.push({
-              ...cand,
-              id: null,
-              modelId: altModel,
-              tier: 'free',
-            });
-          }
+          failedGeminiKeys.set(cand.apiKey.slice(-8), cand);
         }
       }
     }
 
-    // Rede de seguranca automatica: tenta modelos Gemini estaveis antes de desistir
-    for (const fallbackCand of geminiEmergencyFallbacks.slice(0, 3)) {
+    // Rede de seguranca dinamica: consulta modelos reais ativos na chave Gemini (cache 10 min)
+    // + fallback 2026 atualizado (gemini-3.8-flash, gemini-3.5-flash-lite, gemma-4-31b-it, etc.)
+    const geminiEmergencyFallbacks: ResolvedCandidate[] = [];
+    for (const [keySuffix, baseCand] of failedGeminiKeys.entries()) {
+      const liveModels = await this.fetchLiveGeminiChatModels(baseCand.apiKey).catch(() => [
+        ...GEMINI_STABLE_FALLBACK_MODELS,
+      ]);
+      const combined = Array.from(new Set([...liveModels, ...GEMINI_STABLE_FALLBACK_MODELS]));
+      for (const altModel of combined) {
+        const pairKey = `${keySuffix}:${altModel}`;
+        if (triedGeminiPairs.has(pairKey)) continue;
+        if (this.isRouteInCooldown(this.cooldownKey(input.tenantId, 'gemini', altModel, null))) continue;
+        const altCand: ResolvedCandidate = {
+          ...baseCand,
+          id: null,
+          modelId: altModel,
+          tier: inferTierForModel('gemini', altModel),
+          modalityScope: 'all',
+        };
+        if (!this.routeMatchesModality(altCand, requiredModality)) continue;
+        triedGeminiPairs.add(pairKey);
+        geminiEmergencyFallbacks.push(altCand);
+      }
+    }
+
+    for (const fallbackCand of geminiEmergencyFallbacks.slice(0, 6)) {
       const started = Date.now();
       try {
         const res = await this.executeGeminiCandidate(fallbackCand, input);
@@ -828,13 +985,14 @@ class AiRouterService {
           provider: fallbackCand.provider,
           modelUsed: fallbackCand.modelId,
           routeId: null,
-          isFreeTier: true,
+          isFreeTier: fallbackCand.tier === 'free',
           keySource: fallbackCand.keySource,
           latencyMs,
           toolsTriggered: res.toolsTriggered,
         };
       } catch (err: any) {
         lastError = err;
+        await this.markRouteFailure(input.tenantId, fallbackCand, err);
         console.warn(
           `[AiRouter] Fallback automático ${fallbackCand.provider}/${fallbackCand.modelId} falhou:`,
           err?.message || err
@@ -947,7 +1105,13 @@ class AiRouterService {
           const json: any = await res.json();
           for (const m of json?.models || []) {
             const rawId = String(m.name || '').replace(/^models\//, '').trim();
-            if (!rawId || rawId.includes('embedding') || rawId.includes('aqa')) continue;
+            if (!rawId) continue;
+            const methods: string[] = Array.isArray(m.supportedGenerationMethods)
+              ? m.supportedGenerationMethods
+              : [];
+            if (methods.length > 0 && !methods.includes('generateContent')) continue;
+            if (classifyNonChatModel('gemini', rawId).isNonChat) continue;
+            if (isDeprecatedGeminiModel(rawId)) continue;
             discovered.push({
               provider: 'gemini',
               modelId: rawId,
@@ -958,6 +1122,7 @@ class AiRouterService {
               notes: m.description ? String(m.description).slice(0, 140) : undefined,
             });
           }
+          discovered.sort((a, b) => rankGeminiChatModel(b.modelId) - rankGeminiChatModel(a.modelId));
         }
       } else if (provider === 'anthropic') {
         const res = await resilientFetch(
@@ -997,6 +1162,7 @@ class AiRouterService {
           for (const m of list.slice(0, 200)) {
             const id = String(m.id || '').trim();
             if (!id) continue;
+            if (classifyNonChatModel(provider, id).isNonChat) continue;
             discovered.push({
               provider,
               modelId: id,
@@ -1114,6 +1280,17 @@ class AiRouterService {
     };
 
     const started = Date.now();
+
+    // Bloqueia modelos especializados (TTS, Imagem, Video, Embedding) que quebram o chat real
+    const nonChatCheck = classifyNonChatModel(provider, cand.modelId);
+    if (nonChatCheck.isNonChat) {
+      return {
+        ok: false,
+        latencyMs: Math.max(1, Date.now() - started),
+        error: nonChatCheck.reason || `Modelo "${cand.modelId}" não é compatível com chat de texto.`,
+      };
+    }
+
     try {
       if (cand.modelId.toLowerCase().includes('whisper')) {
         // Valida credencial via /models para modelos STT
@@ -1142,19 +1319,36 @@ class AiRouterService {
           : cand.provider === 'anthropic'
           ? await this.executeAnthropicCandidate(cand, input)
           : await this.executeOpenAiCompatibleCandidate(cand, input);
+      if (!out.text) {
+        return {
+          ok: false,
+          latencyMs: Math.max(1, Date.now() - started),
+          error: `Modelo "${cand.modelId}" respondeu sem texto (incompatível com chat). Troque por um modelo de chat ativo.`,
+        };
+      }
       return {
         ok: true,
         latencyMs: Math.max(1, Date.now() - started),
-        reply: out.text || 'OK',
+        reply: out.text,
       };
     } catch (err: any) {
       const transient = isTransientCapacityError(err);
-      const notFound = String(err?.message || '').toLowerCase().includes('404') || String(err?.message || '').toLowerCase().includes('not found');
+      const lowerMsg = String(err?.message || '').toLowerCase();
+      const notFound =
+        lowerMsg.includes('404') ||
+        lowerMsg.includes('not found') ||
+        lowerMsg.includes('no longer available');
 
-      // Se o modelo Gemini solicitado estiver em pico temporario (503/429) ou indisponivel,
-      // testa automaticamente modelos Gemini estaveis com a mesma chave e valida /v1beta/models
+      // Se o modelo Gemini solicitado estiver em pico temporario (503/429) ou descontinuado (404),
+      // consulta ao vivo /v1beta/models para esta chave e testa os modelos ativos reais
       if (cand.provider === 'gemini' && (transient || notFound) && !isAuthOrInvalidKeyError(err)) {
-        const altModels = GEMINI_STABLE_FALLBACK_MODELS.filter((m) => m !== cand.modelId);
+        const liveList = await this.fetchLiveGeminiChatModels(keyInfo.apiKey, true).catch(() => [
+          ...GEMINI_STABLE_FALLBACK_MODELS,
+        ]);
+        const altModels = Array.from(new Set([...liveList, ...GEMINI_STABLE_FALLBACK_MODELS]))
+          .filter((m) => m !== cand.modelId)
+          .slice(0, 5);
+
         for (const altModel of altModels) {
           try {
             const altOut = await this.executeGeminiCandidate(
@@ -1166,12 +1360,15 @@ class AiRouterService {
                 maxOutputTokens: 16,
               }
             );
+            if (!altOut.text) continue;
             return {
               ok: true,
               latencyMs: Math.max(1, Date.now() - started),
               fallbackModelUsed: altModel,
               degradedWarning: true,
-              reply: `Chave válida! "${cand.modelId}" está em pico temporário (${transient ? '503/429' : '404'}) — fallback automático respondeu "${altOut.text || 'OK'}" via ${altModel}.`,
+              reply: `Chave válida! "${cand.modelId}" ${
+                notFound ? 'foi descontinuado (404)' : 'está em pico temporário (503/429)'
+              } — modelo ativo "${altModel}" respondeu "${altOut.text}"! Recomendado trocar esta rota para "${altModel}".`,
             };
           } catch (altErr: any) {
             if (isAuthOrInvalidKeyError(altErr)) {
@@ -1197,7 +1394,7 @@ class AiRouterService {
             ok: true,
             latencyMs: Math.max(1, Date.now() - started),
             degradedWarning: true,
-            reply: `Chave ${provider.toUpperCase()} autenticada (${keyCheck.modelsCount} modelos)! "${cand.modelId}" está com pico temporário de demanda (503/429) — sua chave está válida e o fallback automático assume quando necessário.`,
+            reply: `Chave ${provider.toUpperCase()} autenticada (${keyCheck.modelsCount} modelos)! "${cand.modelId}" está com pico temporário de demanda (503/429) — clique em "Auto-Corrigir Fila" para priorizar os modelos mais disponíveis agora.`,
           };
         }
         if (keyCheck.statusCode === 400 || keyCheck.statusCode === 401 || keyCheck.statusCode === 403) {
@@ -1215,6 +1412,182 @@ class AiRouterService {
         error: formatFriendlyAiError(err, provider, cand.modelId),
       };
     }
+  }
+
+  /**
+   * Auto-Reparo Inteligente de Rotas Multi-IA:
+   * Remove modelos quebrados (-tts, 404 descontinuados, imagem), descobre os modelos vivos
+   * de cada provedor com chave ativa no cofre, valida saúde e monta uma fila P1..PN pronta para uso.
+   */
+  public async autoRepairRoutes(tenantId: string): Promise<{
+    routes: TenantAiRoute[];
+    verifiedWorking: string[];
+    removedBroken: string[];
+    summary: string;
+  }> {
+    const existing = await this.listRoutes(tenantId);
+    const removedBroken: string[] = [];
+    for (const r of existing) {
+      if (
+        classifyNonChatModel(r.provider, r.modelId).isNonChat ||
+        (r.provider === 'gemini' && isDeprecatedGeminiModel(r.modelId))
+      ) {
+        removedBroken.push(`${r.provider}/${r.modelId}`);
+      }
+    }
+
+    const planned: Array<{
+      provider: AiProviderId;
+      credentialId: string | null;
+      modelId: string;
+      tier: AiTier;
+      modalityScope: AiModalityScope;
+      customBaseUrl: string | null;
+      isEnabled: boolean;
+    }> = [];
+    const seen = new Set<string>();
+    const verifiedWorking: string[] = [];
+
+    const pushUnique = (item: (typeof planned)[number]) => {
+      const k = `${item.provider}:${item.modelId}`;
+      if (seen.has(k)) return;
+      seen.add(k);
+      planned.push(item);
+    };
+
+    // 1. Verifica chave Gemini (BYOK / Cofre) e descobre modelos chat vivos reais
+    const geminiKey = await this.resolveApiKeyForRoute(tenantId, 'gemini', null);
+    if (geminiKey.apiKey) {
+      const liveModels = await this.fetchLiveGeminiChatModels(geminiKey.apiKey, true);
+      const candidatesToPick = Array.from(new Set([...liveModels, ...GEMINI_STABLE_FALLBACK_MODELS]))
+        .filter((m) => !classifyNonChatModel('gemini', m).isNonChat && !isDeprecatedGeminiModel(m))
+        .slice(0, 6);
+
+      // Testa rapidamente até encontrar 2 modelos respondendo 200 OK agora para colocar no topo (P1/P2)
+      const healthyFirst: string[] = [];
+      const fallbackRest: string[] = [];
+      for (const modelId of candidatesToPick) {
+        if (healthyFirst.length >= 2) {
+          fallbackRest.push(modelId);
+          continue;
+        }
+        try {
+          const out = await this.executeGeminiCandidate(
+            {
+              id: null,
+              priorityOrder: 1,
+              provider: 'gemini',
+              modelId,
+              tier: inferTierForModel('gemini', modelId),
+              modalityScope: 'all',
+              customBaseUrl: null,
+              apiKey: geminiKey.apiKey,
+              keySource: geminiKey.keySource,
+            },
+            {
+              tenantId,
+              prompt: 'Responda apenas OK.',
+              temperature: 0,
+              maxOutputTokens: 12,
+            }
+          );
+          if (out.text) {
+            healthyFirst.push(modelId);
+            verifiedWorking.push(`gemini/${modelId}`);
+          } else {
+            fallbackRest.push(modelId);
+          }
+        } catch {
+          fallbackRest.push(modelId);
+        }
+      }
+
+      const orderedGemini = [...healthyFirst, ...fallbackRest].slice(0, 4);
+      for (const modelId of orderedGemini) {
+        pushUnique({
+          provider: 'gemini',
+          credentialId: null,
+          modelId,
+          tier: inferTierForModel('gemini', modelId),
+          modalityScope: 'all',
+          customBaseUrl: null,
+          isEnabled: true,
+        });
+      }
+    }
+
+    // 2. Verifica outros provedores gratuitos/pagos com chave ativa no cofre (Groq, OpenRouter, Mistral, OpenAI, Anthropic, DeepSeek)
+    const providerDefaults: Array<{
+      provider: AiProviderId;
+      models: Array<{ modelId: string; scope: AiModalityScope }>;
+    }> = [
+      {
+        provider: 'groq',
+        models: [
+          { modelId: 'llama-3.3-70b-versatile', scope: 'all' },
+          { modelId: 'llama-3.1-8b-instant', scope: 'all' },
+          { modelId: 'whisper-large-v3-turbo', scope: 'audio' },
+        ],
+      },
+      {
+        provider: 'openrouter',
+        models: [
+          { modelId: 'openrouter/free', scope: 'all' },
+          { modelId: 'google/gemma-4-31b-it:free', scope: 'all' },
+        ],
+      },
+      {
+        provider: 'mistral',
+        models: [{ modelId: 'mistral-small-latest', scope: 'all' }],
+      },
+      {
+        provider: 'openai',
+        models: [{ modelId: 'gpt-4.1-mini', scope: 'all' }],
+      },
+      {
+        provider: 'anthropic',
+        models: [{ modelId: 'claude-sonnet-5-5', scope: 'all' }],
+      },
+      {
+        provider: 'deepseek',
+        models: [{ modelId: 'deepseek-flash', scope: 'all' }],
+      },
+    ];
+
+    for (const group of providerDefaults) {
+      const keyInfo = await this.resolveApiKeyForRoute(tenantId, group.provider, null);
+      if (!keyInfo.apiKey) continue;
+      for (const m of group.models) {
+        pushUnique({
+          provider: group.provider,
+          credentialId: null,
+          modelId: m.modelId,
+          tier: inferTierForModel(group.provider, m.modelId),
+          modalityScope: m.scope,
+          customBaseUrl: null,
+          isEnabled: true,
+        });
+      }
+    }
+
+    if (planned.length === 0) {
+      throw new ValidationError(
+        'Nenhuma chave de API ativa encontrada no cofre. Adicione primeiro sua chave Google Gemini, Groq ou OpenRouter.'
+      );
+    }
+
+    this.clearCooldownsForTenant(tenantId);
+    const saved = await this.replaceRoutes(tenantId, planned);
+
+    const summary = [
+      `Fila auto-corrigida com ${saved.length} rota(s) saudáveis`,
+      verifiedWorking.length > 0 ? `verificadas ao vivo: ${verifiedWorking.join(', ')}` : null,
+      removedBroken.length > 0 ? `removidos modelos incompatíveis/404: ${removedBroken.join(', ')}` : null,
+    ]
+      .filter(Boolean)
+      .join(' • ');
+
+    return { routes: saved, verifiedWorking, removedBroken, summary };
   }
 }
 

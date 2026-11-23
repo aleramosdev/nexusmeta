@@ -1481,13 +1481,14 @@ describe('Simulacao Completa do Bot WhatsApp (Ataques, N8N/Mod, DDI, NSFW, QR, I
     });
     expect(nameMatch.isMentioned).toBe(true);
 
-    // 4. Valida lista oficial de modelos Gemini (gemini-3-flash-preview prioritario + fallbacks validos)
+    // 4. Valida lista oficial de modelos Gemini ativos 2026 (gemini-3.8-flash prioritario + fallbacks validos)
     const modelCandidates = fridayEngine.getModelCandidates();
-    expect(modelCandidates[0]).toBe('gemini-3-flash-preview');
-    expect(modelCandidates).toContain('gemini-3.8-flash');
-    expect(modelCandidates).toContain('gemini-2.5-flash');
-    expect(modelCandidates).toContain('gemini-2.5-flash-lite');
-    expect(modelCandidates).not.toContain('gemini-3.5-flash-lite');
+    expect(modelCandidates[0]).toBe('gemini-3.8-flash');
+    expect(modelCandidates).toContain('gemini-3.5-flash-lite');
+    expect(modelCandidates).toContain('gemini-3-flash-preview');
+    expect(modelCandidates).toContain('gemma-4-31b-it');
+    expect(modelCandidates).not.toContain('gemini-2.5-flash');
+    expect(modelCandidates).not.toContain('gemini-2.5-flash-lite');
   });
 
   it('Cenario K — Chamada de comandos (!comandos, !comando, /menu, @Bot !comandos) lista todos os comandos ativos por categoria', async () => {

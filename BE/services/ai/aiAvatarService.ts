@@ -353,9 +353,10 @@ async function tryGenerateWithGoogleGeminiImage(
   referenceImageB64?: string
 ): Promise<{ png: Buffer; modelUsed: string } | null> {
   const candidateModels = [
+    'gemini-3-pro-image-preview',
+    'gemini-3.8-flash-image',
     'gemini-2.5-flash-image',
     'gemini-2.0-flash-preview-image-generation',
-    'gemini-2.0-flash-exp-image-generation',
   ];
 
   for (const model of candidateModels) {
@@ -709,34 +710,42 @@ export async function analyzeProfileImageForStickers(params: {
           .filter(Boolean)
           .join('\n');
 
-        const res = await resilientFetch(
-          'gemini-vision-stickers',
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
-            keyInfo.apiKey
-          )}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [
-                {
-                  role: 'user',
-                  parts: [
-                    { inlineData: { mimeType: 'image/png', data: imageB64 } },
-                    { text: visionPrompt },
-                  ],
+        const visionModels = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3-flash-preview'];
+        let res: Response | null = null;
+        for (const vm of visionModels) {
+          const attempt = await resilientFetch(
+            'gemini-vision-stickers',
+            `https://generativelanguage.googleapis.com/v1beta/models/${vm}:generateContent?key=${encodeURIComponent(
+              keyInfo.apiKey
+            )}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [
+                  {
+                    role: 'user',
+                    parts: [
+                      { inlineData: { mimeType: 'image/png', data: imageB64 } },
+                      { text: visionPrompt },
+                    ],
+                  },
+                ],
+                generationConfig: {
+                  temperature: 0.35,
+                  responseMimeType: 'application/json',
                 },
-              ],
-              generationConfig: {
-                temperature: 0.35,
-                responseMimeType: 'application/json',
-              },
-            }),
-          },
-          { timeoutMs: 15000, retries: 0 }
-        );
+              }),
+            },
+            { timeoutMs: 15000, retries: 0 }
+          ).catch(() => null);
+          if (attempt?.ok) {
+            res = attempt;
+            break;
+          }
+        }
 
-        if (res.ok) {
+        if (res && res.ok) {
           const data: any = await res.json();
           const rawJson = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
           const parsed = JSON.parse(rawJson.replace(/^```json\s*/i, '').replace(/```$/i, '').trim());

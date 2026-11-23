@@ -1,4 +1,4 @@
-import { aiRouterService, type AiToolDef } from './aiRouterService.js';
+import { aiRouterService, type AiToolDef, formatFriendlyAiError } from './aiRouterService.js';
 import crypto from 'node:crypto';
 import { aiRepository } from '../../repositories/aiRepository.js';
 import { tenantRepository } from '../../repositories/tenantRepository.js';
@@ -143,7 +143,7 @@ class FridayEngine {
 
   private getModelName(): string {
     const configured = (process.env.GEMINI_MODEL || '').trim();
-    return configured || 'gemini-3-flash-preview';
+    return configured || 'gemini-3.8-flash';
   }
 
   public getModelCandidates(): string[] {
@@ -151,10 +151,11 @@ class FridayEngine {
     const all = Array.from(
       new Set([
         primary,
-        'gemini-3-flash-preview',
         'gemini-3.8-flash',
-        'gemini-2.5-flash',
-        'gemini-2.5-flash-lite',
+        'gemini-3.5-flash-lite',
+        'gemini-3-flash-preview',
+        'gemini-flash-latest',
+        'gemma-4-31b-it',
       ])
     );
     const now = Date.now();
@@ -633,12 +634,13 @@ class FridayEngine {
         keySource: result.keySource,
       };
     } catch (err: any) {
+      const friendlyErr = formatFriendlyAiError(err, 'gemini', 'fila-ia');
       healthAlertService
         .notifyOwnerHealthIssue({
           tenantId,
           eventKey: 'ai_api_failure',
           title: 'Falha nas Rotas de IA Configuradas',
-          message: `Erro ao consultar provedor de IA para o grupo ${group?.name || 'Sistema'}: ${err?.message || 'Erro desconhecido'}. Verifique suas chaves e fila de fallback na aba IA.`,
+          message: `Erro ao consultar provedor de IA para o grupo ${group?.name || 'Sistema'}: ${friendlyErr}. Use o botão "Auto-Corrigir Fila" na aba IA > Chaves.`,
           severity: 'error',
           cooldownMinutes: 20,
         })
@@ -652,12 +654,40 @@ class FridayEngine {
         groupName: group?.name || 'Playground',
         actorJid: senderJid,
         actorName: senderName,
-        title: 'Erro ao consultar fila de IA',
+        title: 'Erro ao consultar fila de IA externa',
         actionTaken: 'ai_error',
         details: { error: err?.message || String(err), keySource: keyInfo.source },
       });
+
+      // Fallback automático para a IA Interna Própria NexusMind (0 tokens) para nunca deixar o grupo sem resposta
+      if (!params.isPlayground && group?.config.nexusMind?.useInternalBrainFallback !== false) {
+        const localBrain = await nexusMindService
+          .generateInternalBrainReply({
+            tenantId,
+            groupJid,
+            groupName: group?.name || 'Grupo',
+            senderJid,
+            senderName,
+            isSenderAdmin: params.senderRole === 'ADMIN' || params.senderRole === 'OWNER',
+            messageText,
+            aiName,
+            groupDescription: group?.description || '',
+          })
+          .catch(() => null);
+        if (localBrain?.replyText) {
+          return {
+            replyText: localBrain.replyText,
+            shouldMentionAdmins: false,
+            toolsTriggered: ['nexusmind_failover_brain'],
+            keySource: 'none',
+          };
+        }
+      }
+
       return {
-        replyText: params.isPlayground ? `Erro ao consultar IA: ${err?.message}` : '',
+        replyText: params.isPlayground
+          ? `[ERRO NAS ROTAS DE IA] ${friendlyErr}\n\n💡 Dica: abra a aba "03.5 · Chaves API & Fallback" e clique em "Auto-Corrigir Fila (Modelos Ativos)" para substituir modelos descontinuados/TTS por modelos ativos.`
+          : '',
         shouldMentionAdmins: false,
         toolsTriggered: [],
         keySource: keyInfo.source,
