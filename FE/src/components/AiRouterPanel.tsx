@@ -93,7 +93,9 @@ export function AiRouterPanel({ vaultCredentials, isImpersonating, onFeedback }:
   const [routes, setRoutes] = useState<DraftAiRoute[]>([]);
   const [savingRoutes, setSavingRoutes] = useState(false);
   const [testingKey, setTestingKey] = useState<string | null>(null);
-  const [testResults, setTestResults] = useState<Record<string, { ok: boolean; latencyMs: number; msg: string }>>({});
+  const [testResults, setTestResults] = useState<
+    Record<string, { ok: boolean; latencyMs: number; msg: string; degradedWarning?: boolean }>
+  >({});
 
   const cardBg = 'bg-[var(--surface)] border-[var(--border)]';
 
@@ -241,7 +243,13 @@ export function AiRouterPanel({ vaultCredentials, isImpersonating, onFeedback }:
   const handleTestRoute = async (route: DraftAiRoute) => {
     setTestingKey(route.localKey);
     try {
-      const res = await apiFetch<{ ok: boolean; latencyMs: number; reply?: string; error?: string }>(
+      const res = await apiFetch<{
+        ok: boolean;
+        latencyMs: number;
+        reply?: string;
+        error?: string;
+        degradedWarning?: boolean;
+      }>(
         '/api/ai/routes/test',
         {
           method: 'POST',
@@ -258,6 +266,7 @@ export function AiRouterPanel({ vaultCredentials, isImpersonating, onFeedback }:
         [route.localKey]: {
           ok: Boolean(res.ok),
           latencyMs: res.latencyMs || 0,
+          degradedWarning: Boolean(res.degradedWarning),
           msg: res.ok ? res.reply || 'OK' : res.error || 'Falha no provedor',
         },
       }));
@@ -520,13 +529,15 @@ export function AiRouterPanel({ vaultCredentials, isImpersonating, onFeedback }:
                   {(ping || r.lastError) && (
                     <div
                       className={`px-3 py-1.5 rounded-lg text-[11px] font-mono ${
-                        ping?.ok
+                        ping?.ok && ping?.degradedWarning
+                          ? 'bg-amber-500/12 text-amber-300 border border-amber-500/35'
+                          : ping?.ok
                           ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/30'
                           : 'bg-rose-500/10 text-rose-300 border border-rose-500/30'
                       }`}
                     >
                       {ping
-                        ? `${ping.ok ? 'OK' : 'FALHA'} (${ping.latencyMs}ms): ${ping.msg}`
+                        ? `${ping.ok ? (ping.degradedWarning ? 'CHAVE OK (PICO 503)' : 'OK') : 'FALHA'} (${ping.latencyMs}ms): ${ping.msg}`
                         : `Última falha registrada: ${r.lastError}`}
                     </div>
                   )}

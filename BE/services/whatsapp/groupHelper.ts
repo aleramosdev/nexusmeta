@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
 import { createDefaultGroupConfig, DEFAULT_TEMPLATES } from '../../config/defaults.js';
+import { env } from '../../config/env.js';
 import { aiRepository } from '../../repositories/aiRepository.js';
 import { groupsRepository } from '../../repositories/groupsRepository.js';
 import type { GroupCategory, GroupConfig } from '../../types/index.js';
@@ -19,6 +20,7 @@ export interface GroupRecord {
   participantsCount: number;
   assignedInstanceId: string | null;
   botIsAdmin: boolean;
+  inviteUrl?: string | null;
   groupCategory?: GroupCategory;
   customTags?: string[];
   config: GroupConfig;
@@ -185,6 +187,10 @@ export function mergeGroupConfig(raw: any): GroupConfig {
       ...base.voiceReply!,
       ...(raw.voiceReply || {}),
     },
+    staffNotifications: {
+      ...base.staffNotifications!,
+      ...(raw.staffNotifications || {}),
+    },
   };
 }
 
@@ -218,6 +224,7 @@ export async function getGroupRecord(tenantId: string, groupJid: string): Promis
     participantsCount: Number(r.participants_count || 0),
     assignedInstanceId: r.assigned_instance_id || null,
     botIsAdmin: Boolean(r.bot_is_admin),
+    inviteUrl: r.invite_url || null,
     groupCategory: effectiveCategory,
     customTags,
     config: cfg,
@@ -351,6 +358,120 @@ export async function isSenderGroupAdmin(tenantId: string, sock: any, groupJid: 
   }
 }
 
+const inviteLookupBackoff = new Map<string, number>();
+
+export type StaffMovementCategory =
+  | 'moderation_delete'
+  | 'admin_action'
+  | 'x9_event'
+  | 'member_join_leave';
+
+export interface StaffMovementPayload {
+  group: GroupRecord;
+  category: StaffMovementCategory;
+  actionTitle: string;
+  actorName?: string | null;
+  actorJid?: string | null;
+  targetName?: string | null;
+  targetJid?: string | null;
+  details?: string | null;
+  excerpt?: string | null;
+  inviteUrl?: string | null;
+  panelBaseUrl?: string | null;
+}
+
+export function formatStaffMovementMessage(payload: StaffMovementPayload): {
+  text: string;
+  mentions: string[];
+} {
+  const { group, actionTitle, actorName, actorJid, targetName, targetJid, details, excerpt } = payload;
+  const sn = group.config.staffNotifications || {
+    enabled: true,
+    onModerationDelete: true,
+    onAdminActions: true,
+    onX9Events: true,
+    onMemberJoinLeave: false,
+    includeGroupLink: true,
+    includePanelLink: true,
+  };
+
+  const mentionsSet = new Set<string>();
+  const formatParty = (name?: string | null, jid?: string | null): string | null => {
+    const norm = jid ? normalizeMentionJid(jid) : '';
+    const tag = norm ? formatMentionTag(norm) : '';
+    if (norm) mentionsSet.add(norm);
+    const cleanName = String(name || '').trim();
+    if (cleanName && tag && !cleanName.includes(tag.slice(1))) return `${cleanName} (${tag})`;
+    if (tag) return tag;
+    return cleanName || null;
+  };
+
+  const actorLine = formatParty(actorName, actorJid);
+  const targetLine = formatParty(targetName, targetJid);
+  const clock = formatNowInTimezone(group.config.nightTimezone || 'America/Sao_Paulo');
+  const locationLabel = group.communityName
+    ? `*${group.name}* (Comunidade: _${group.communityName}_)`
+    : `*${group.name}*`;
+
+  const lines: string[] = [
+    `🔔 *[MOVIMENTAÇÃO STAFF — ${actionTitle}]*`,
+    `📍 *Local:* ${locationLabel}`,
+  ];
+  if (actorLine) lines.push(`👤 *Quem fez:* ${actorLine}`);
+  if (targetLine && targetLine !== actorLine) lines.push(`🎯 *Alvo:* ${targetLine}`);
+  if (details && details.trim()) lines.push(`📝 *Detalhes:* ${details.trim().slice(0, 400)}`);
+  if (excerpt && excerpt.trim()) {
+    lines.push(`💬 *Trecho:* "${excerpt.trim().replace(/\s+/g, ' ').slice(0, 220)}"`);
+  }
+  lines.push(`🕒 *Horário:* ${clock.dateBR} às ${clock.timeHHMM}`);
+
+  const linkLines: string[] = [];
+  if (sn.includeGroupLink !== false && payload.inviteUrl) {
+    linkLines.push(`🔗 *Ir ao Grupo:* ${payload.inviteUrl}`);
+  }
+  const baseUrl = String(payload.panelBaseUrl ?? env.publicAppUrl ?? '').replace(/\/+$/, '');
+  if (sn.includePanelLink !== false && baseUrl && group.id) {
+    linkLines.push(`🖥️ *Abrir no Painel:* ${baseUrl}/?tab=groups&openGroupId=${encodeURIComponent(group.id)}`);
+  }
+  if (linkLines.length > 0) {
+    lines.push('', ...linkLines);
+  }
+
+  return { text: lines.join('\n'), mentions: Array.from(mentionsSet) };
+}
+
+export async function resolveGroupInviteUrlCached(params: {
+  tenantId: string;
+  sock: any;
+  group: GroupRecord;
+}): Promise<string | null> {
+  if (params.group.inviteUrl) return params.group.inviteUrl;
+  if (!params.group.botIsAdmin || !params.sock?.groupInviteCode) return null;
+
+  const key = `${params.tenantId}:${params.group.groupJid}`;
+  const retryAfter = inviteLookupBackoff.get(key) || 0;
+  if (Date.now() < retryAfter) return null;
+
+  try {
+    const code = await params.sock.groupInviteCode(params.group.groupJid);
+    if (code) {
+      const url = `https://chat.whatsapp.com/${code}`;
+      params.group.inviteUrl = url;
+      await persistGroupInviteLink({
+        tenantId: params.tenantId,
+        groupJid: params.group.groupJid,
+        inviteCode: String(code),
+        inviteUrl: url,
+        reason: 'Link obtido automaticamente para notificações Staff',
+      }).catch(() => {});
+      return url;
+    }
+  } catch {
+    inviteLookupBackoff.set(key, Date.now() + 15 * 60_000);
+  }
+  return null;
+}
+
 export async function notifyCommunityStaff(params: {
   tenantId: string;
   instanceId: string;
@@ -358,17 +479,79 @@ export async function notifyCommunityStaff(params: {
   group: GroupRecord | null;
   globalAdminGroupJid?: string | null;
   text: string;
+  mentions?: string[];
 }): Promise<boolean> {
   const targetAdminGroup = params.group?.adminGroupJid || params.globalAdminGroupJid;
-  if (!targetAdminGroup ||!params.sock) return false;
+  if (!targetAdminGroup || !params.sock) return false;
+  if (params.group?.groupJid && targetAdminGroup === params.group.groupJid) return false;
   try {
     await sendQueue.sendHumanizedText(params.instanceId, params.sock, targetAdminGroup, params.text, {
-      simulateTyping: true,
+      mentions: params.mentions && params.mentions.length > 0 ? params.mentions : undefined,
+      simulateTyping: false,
     });
     return true;
   } catch {
     return false;
   }
+}
+
+export async function notifyStaffMovement(params: {
+  tenantId: string;
+  instanceId: string;
+  sock: any;
+  group: GroupRecord;
+  globalAdminGroupJid?: string | null;
+  category: StaffMovementCategory;
+  actionTitle: string;
+  actorName?: string | null;
+  actorJid?: string | null;
+  targetName?: string | null;
+  targetJid?: string | null;
+  details?: string | null;
+  excerpt?: string | null;
+}): Promise<boolean> {
+  const targetAdminGroup = params.group.adminGroupJid || params.globalAdminGroupJid;
+  if (!targetAdminGroup || !params.sock) return false;
+  if (targetAdminGroup === params.group.groupJid) return false;
+
+  const sn = params.group.config.staffNotifications;
+  if (sn && sn.enabled === false) return false;
+  if (params.category === 'moderation_delete' && sn?.onModerationDelete === false) return false;
+  if (params.category === 'admin_action' && sn?.onAdminActions === false) return false;
+  if (params.category === 'x9_event' && sn?.onX9Events === false) return false;
+  if (params.category === 'member_join_leave' && !sn?.onMemberJoinLeave) return false;
+
+  const inviteUrl =
+    sn?.includeGroupLink !== false
+      ? await resolveGroupInviteUrlCached({
+          tenantId: params.tenantId,
+          sock: params.sock,
+          group: params.group,
+        })
+      : null;
+
+  const formatted = formatStaffMovementMessage({
+    group: params.group,
+    category: params.category,
+    actionTitle: params.actionTitle,
+    actorName: params.actorName,
+    actorJid: params.actorJid,
+    targetName: params.targetName,
+    targetJid: params.targetJid,
+    details: params.details,
+    excerpt: params.excerpt,
+    inviteUrl,
+  });
+
+  return notifyCommunityStaff({
+    tenantId: params.tenantId,
+    instanceId: params.instanceId,
+    sock: params.sock,
+    group: params.group,
+    globalAdminGroupJid: params.globalAdminGroupJid,
+    text: formatted.text,
+    mentions: formatted.mentions,
+  });
 }
 
 export async function recordMemoryMessage(params: {

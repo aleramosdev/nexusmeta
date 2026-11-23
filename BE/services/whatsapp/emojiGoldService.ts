@@ -1,9 +1,16 @@
 import { automationRepository } from '../../repositories/automationRepository.js';
 import { economyService } from './economyService.js';
-import { getEmojiGoldPool, getGoldConfigs } from './goldConfigLoader.js';
+import { getEmojiGoldPool, getGoldConfigs, isValidGoldEmoji } from './goldConfigLoader.js';
 import { type GroupRecord, mergeGroupConfig } from './groupHelper.js';
 import { sendQueue } from './sendQueue.js';
 import type { ResolveGroupSocketFn } from './groupScheduler.js';
+
+function normalizeEmojiForCompare(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/\uFE0F/g, '')
+    .replace(/\u200D/g, '');
+}
 
 interface ActiveEmojiChallenge {
   emoji: string;
@@ -38,8 +45,9 @@ class EmojiGoldService {
     const rawGoldCfg = getGoldConfigs()?.emojiGold || {};
     const custom = ecoCfg.emojiGold || {};
 
-    const pool = getEmojiGoldPool();
-    const emoji = pool[Math.floor(Math.random() * pool.length)] || '🪙';
+    const pool = getEmojiGoldPool().filter((item) => isValidGoldEmoji(item));
+    const picked = pool.length > 0 ? pool[Math.floor(Math.random() * pool.length)] : '🪙';
+    const emoji = isValidGoldEmoji(picked) ? picked : '🪙';
     const baseReward = Number(custom.goldPerHit || rawGoldCfg?.settings?.goldPorAcerto || 100);
     const timeoutMinutes = Math.max(5, Number(rawGoldCfg?.settings?.timeoutMinutos || 60));
 
@@ -78,7 +86,7 @@ class EmojiGoldService {
   }
 
   public async tickGroups(resolveSocket: ResolveGroupSocketFn): Promise<void> {
-    const groups = await automationRepository.listGroupsWithBotAdmin().catch(() => []);
+    const groups = await automationRepository.listAllActiveGroupsForScheduler().catch(() => []);
     const now = Date.now();
 
     for (const row of groups) {
@@ -149,7 +157,13 @@ class EmojiGoldService {
     }
 
     const cleanText = String(text || '').trim();
-    if (!cleanText || cleanText !== active.emoji) return false;
+    if (
+      !cleanText ||
+      (cleanText !== active.emoji &&
+        normalizeEmojiForCompare(cleanText) !== normalizeEmojiForCompare(active.emoji))
+    ) {
+      return false;
+    }
 
     this.activeChallenges.delete(key);
     const rawGoldCfg = getGoldConfigs()?.emojiGold || {};

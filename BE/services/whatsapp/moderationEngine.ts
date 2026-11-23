@@ -8,7 +8,12 @@ import { webhookDispatcher } from '../audit/webhookDispatcher.js';
 import { workflowEngine } from '../automation/workflowEngine.js';
 import { scanBufferForQrCode } from '../security/qrScannerService.js';
 import { universalHashService } from '../security/universalHashService.js';
-import { type GroupRecord, notifyCommunityStaff, rotateGroupInviteLink } from './groupHelper.js';
+import {
+  type GroupRecord,
+  notifyCommunityStaff,
+  notifyStaffMovement,
+  rotateGroupInviteLink,
+} from './groupHelper.js';
 import { blacklistService } from './blacklistService.js';
 import { cleanJidDigits, jidResolver } from './jidResolver.js';
 import { sendQueue } from './sendQueue.js';
@@ -116,13 +121,16 @@ class ModerationEngine {
           group.groupJid,
           '[ALERTA] *DEFESA ANTI-RAID ATIVADA*\nEntrada em massa detectada! O grupo foi fechado temporariamente para proteção. Administradores notificados.'
         );
-        await notifyCommunityStaff({
+        await notifyStaffMovement({
           tenantId,
           instanceId,
           sock,
           group,
           globalAdminGroupJid,
-          text: `[ALERTA] *ALERTA ANTI-RAID*\n\nGrupo: *${group.name}*\nAção: Grupo fechado automaticamente após pico de ${recent.length} entradas em ${group.config.antiRaidWindowSeconds}s.`,
+          category: 'admin_action',
+          actionTitle: 'ALERTA ANTI-RAID',
+          actorName: 'Blindagem Automática',
+          details: `Grupo fechado automaticamente após pico de ${recent.length} entradas em ${group.config.antiRaidWindowSeconds}s.`,
         });
         await logService.record({
           tenantId,
@@ -196,13 +204,19 @@ class ModerationEngine {
         actionTaken: 'message_deleted_and_kicked',
         details: { reason: bl.reason, resolvedPhone: bl.resolvedPhone, messageText: text },
       });
-      await notifyCommunityStaff({
+      await notifyStaffMovement({
         tenantId,
         instanceId,
         sock,
         group,
         globalAdminGroupJid,
-        text: `[BLINDAGEM] *Blacklist / DDI Acionada*\nGrupo: *${group.name}*\nUsuário: ${senderName} (${bl.resolvedPhone || senderJid})\nMotivo: ${bl.reason}\nAção: Mensagem apagada e usuário removido.`,
+        category: 'moderation_delete',
+        actionTitle: 'Blacklist / DDI Acionada',
+        actorName: 'Blindagem Automática',
+        targetName: senderName,
+        targetJid: senderJid,
+        details: `Motivo: ${bl.reason}. Mensagem apagada e usuário removido.`,
+        excerpt: text || undefined,
       });
       return { blocked: true, reason: bl.reason };
     }
@@ -219,6 +233,35 @@ class ModerationEngine {
     // 2b. Usuário mutado no grupo
     if (await this.isUserMuted(tenantId, group.groupJid, senderJid)) {
       await this.deleteMessageSafely(sock, group.groupJid, msg);
+      await logService
+        .record({
+          tenantId,
+          instanceId,
+          category: 'moderation',
+          severity: 'action',
+          groupJid: group.groupJid,
+          groupName: group.name,
+          targetJid: senderJid,
+          targetName: senderName,
+          title: `Mensagem de usuário mutado apagada em ${group.name}`,
+          actionTaken: 'muted_message_deleted',
+          details: { originalText: text?.slice(0, 200) || null },
+        })
+        .catch(() => {});
+      await notifyStaffMovement({
+        tenantId,
+        instanceId,
+        sock,
+        group,
+        globalAdminGroupJid,
+        category: 'moderation_delete',
+        actionTitle: 'Mensagem de Mutado Apagada',
+        actorName: 'Moderação Automática',
+        targetName: senderName,
+        targetJid: senderJid,
+        details: 'Usuário está mutado no grupo — mensagem removida automaticamente.',
+        excerpt: text || undefined,
+      }).catch(() => {});
       return { blocked: true, reason: 'Usuário mutado neste grupo.' };
     }
 
@@ -1108,16 +1151,36 @@ class ModerationEngine {
       details: { reason, penalty, originalText: text },
     });
 
-    if (actionTaken.includes('kicked')) {
-      await notifyCommunityStaff({
-        tenantId,
-        instanceId,
-        sock,
-        group,
-        globalAdminGroupJid,
-        text: `[BLINDAGEM] *Moderação Automática*\nGrupo: *${group.name}*\nMembro removido: ${senderName}\nMotivo: ${reason}`,
-      });
-    }
+    const actionLabelMap: Record<string, string> = {
+      message_deleted_silent: 'Mensagem Apagada (Silencioso)',
+      message_deleted: 'Mensagem Apagada + Aviso',
+      warned_only: 'Advertência Verbal Aplicada',
+      deleted_and_kicked: 'Mensagem Apagada + Membro Removido',
+    };
+    const staffActionTitle =
+      actionLabelMap[actionTaken] ||
+      (actionTaken.includes('kicked')
+        ? 'Limite de Strikes — Membro Removido'
+        : actionTaken.startsWith('muted_')
+        ? 'Mensagem Apagada + Usuário Mutado'
+        : actionTaken.startsWith('strike_')
+        ? 'Mensagem Apagada + Strike Aplicado'
+        : 'Ação de Moderação Automática');
+
+    await notifyStaffMovement({
+      tenantId,
+      instanceId,
+      sock,
+      group,
+      globalAdminGroupJid,
+      category: 'moderation_delete',
+      actionTitle: staffActionTitle,
+      actorName: 'Moderação Automática',
+      targetName: senderName,
+      targetJid: senderJid,
+      details: `${reason} (ação: ${actionTaken})`,
+      excerpt: text || undefined,
+    }).catch(() => {});
 
     return { blocked: true, reason };
   }

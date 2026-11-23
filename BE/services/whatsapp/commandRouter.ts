@@ -2,11 +2,6 @@ import { groupsRepository } from '../../repositories/groupsRepository.js';
 import { moderationRepository } from '../../repositories/moderationRepository.js';
 import { ADMIN_CROSS_GROUP_SCOPE, nexusMindRepository } from '../../repositories/nexusMindRepository.js';
 import { vipClubRepository } from '../../repositories/vipClubRepository.js';
-import {
-  renderStyledStickerWebp,
-  resolveStickerModelStyle,
-  STICKER_MODEL_CATALOG,
-} from '../ai/aiAvatarService.js';
 import { fridayEngine } from '../ai/fridayEngine.js';
 import {
   formatGroupMemoryDto,
@@ -37,11 +32,13 @@ import {
   type GroupRecord,
   isSenderGroupAdmin,
   notifyCommunityStaff,
+  notifyStaffMovement,
   persistGroupInviteLink,
   renderGroupTemplate,
   revokeInviteLinksBatch,
 } from './groupHelper.js';
 import { env } from '../../config/env.js';
+import { formatNowInTimezone } from '../../utils/timezone.js';
 import { cleanJidDigits, jidResolver } from './jidResolver.js';
 import { moderationEngine } from './moderationEngine.js';
 import { sendQueue } from './sendQueue.js';
@@ -644,10 +641,13 @@ class CommandRouter {
       case 'status': {
         const c = ctx.group.config;
         const ep = c.extraProtections;
+        const tzClock = formatNowInTimezone(c.nightTimezone || 'America/Sao_Paulo');
         await reply(
           withCustomReply(
-            `[STATUS] *STATUS DE BLINDAGEM — ${ctx.group.name}*\n` +
+            `[STATUS] *STATUS & DIAGNÓSTICO — ${ctx.group.name}*\n` +
               `• Comunidade: ${ctx.group.communityName || 'Avulso'}\n` +
+              `• Bot Admin no Grupo: *${ctx.group.botIsAdmin ? 'SIM' : 'NÃO'}*\n` +
+              `• Fuso Horário: *${tzClock.timezone}* (${tzClock.timeHHMM})\n` +
               `• IA Conversacional: ${c.aiEnabled ? '[OK] Ativa' : '[DESATIVADO]'} (${c.aiTriggerMode})\n` +
               `• Apresentação: ${c.presentationEnabled ? `[OK] Ativa (${formatMinutesHuman(c.presentationMinutes)}, ação: ${c.presentationActionOnExpire})` : '[DESATIVADO]'}\n` +
               `• Modo Noturno: ${c.nightModeEnabled ? `[OK] ${c.nightCloseTime} → ${c.nightOpenTime}` : '[DESATIVADO]'}\n` +
@@ -656,7 +656,7 @@ class CommandRouter {
               `• Anti-Spam Repetitivo: ${ep?.antiRepeatSpam ? `[OK] ${ep.repeatMaxCount}x em ${ep.repeatWindowSeconds}s` : '[DESATIVADO]'}\n` +
               `• Anti-Raid: ${c.antiRaidEnabled ? '[OK] Ativo' : '[DESATIVADO]'} | DDI Ext: ${c.blockInternationalNumbers ? '[OK]' : '[OFF]'}\n` +
               `• Strikes p/ Ban: ${c.strikesEnabled ? `${c.maxStrikesBeforeKick} advertências` : 'Desligado'}\n` +
-              `• Módulos: X9=${c.x9?.enabled ? 'ON' : 'OFF'} | XP=${c.leveling?.enabled ? 'ON' : 'OFF'} | Gold=${c.economy?.enabled ? 'ON' : 'OFF'} | Jogos=${c.fun?.enabled ? 'ON' : 'OFF'}`
+              `• Alertas Staff: ${c.staffNotifications?.enabled !== false ? 'ON' : 'OFF'} | Módulos: X9=${c.x9?.enabled ? 'ON' : 'OFF'} | XP=${c.leveling?.enabled ? 'ON' : 'OFF'} | Gold=${c.economy?.enabled ? 'ON' : 'OFF'} | Jogos=${c.fun?.enabled ? 'ON' : 'OFF'}`
           )
         );
         return;
@@ -843,58 +843,6 @@ class CommandRouter {
         return;
       }
 
-      case 'figia': {
-        const first = (args[0] || '').toLowerCase();
-        if (!first || first === 'modelos' || first === 'lista' || first === 'estilos') {
-          const list = STICKER_MODEL_CATALOG.map(
-            (m, idx) => `${idx + 1}. \`${m.aliases[0]}\` — *${m.label}* _(${m.shortTag})_\n   ${m.description}`
-          ).join('\n');
-          await reply(
-            `🎨 *ESTÚDIO DE FIGURINHAS — 8 MODELOS DISPONÍVEIS*\n\n${list}\n\n` +
-              `_Use respondendo uma foto ou escrevendo um texto:_\n` +
-              `• \`!figia neon Boa noite!\`\n` +
-              `• \`!figia meme EU FALEI | NINGUÉM OUVIU\`\n` +
-              `• \`!figia chibi gato programador\``
-          );
-          return;
-        }
-
-        const resolvedStyle =
-          resolveStickerModelStyle(first) || ctx.group.config.stickerStyleDefault || 'die_cut_clean';
-        const usedFirstAsStyle = Boolean(resolveStickerModelStyle(first));
-        const captionText = (usedFirstAsStyle ? args.slice(1) : args).join(' ').trim();
-        const spec = STICKER_MODEL_CATALOG.find((s) => s.id === resolvedStyle) || STICKER_MODEL_CATALOG[0];
-
-        const canUseAiStyle =
-          spec.category === 'local_free' ||
-          ctx.isAdmin ||
-          Boolean(ctx.isOwner) ||
-          Boolean(ctx.group.config.allowAiStickerCommandsForMembers);
-
-        const media = await mediaStickerToolsService.extractMediaForStickerFromMsg(ctx.msg);
-        if (!media && !captionText) {
-          await reply(`Envie ou responda uma imagem com \`!figia ${spec.aliases[0]}\` ou digite uma frase/tema após o modelo.`);
-          return;
-        }
-
-        const rendered = await renderStyledStickerWebp({
-          inputBuffer: media?.kind === 'image' ? media.buffer : null,
-          style: resolvedStyle,
-          captionText,
-          tenantId: ctx.tenantId,
-          allowAiGeneration: canUseAiStyle,
-        });
-        const finalWebp = mediaStickerToolsService.injectWebpExif(rendered.webp, {
-          packName: ctx.group.config.autoSticker?.packName || ctx.group.name || 'NexusWA',
-          authorName: ctx.group.config.autoSticker?.authorName || 'NexusWA Studio',
-        });
-
-        await sendQueue.enqueue(ctx.instanceId, () =>
-          ctx.sock.sendMessage(ctx.group.groupJid, { sticker: finalWebp }, { quoted: ctx.msg })
-        );
-        return;
-      }
-
       case 'vip': {
         const phone = normalizePhoneDigits(cleanJidDigits(ctx.senderJid));
         const activeSub = phone ? await vipClubRepository.findActiveByPhone(ctx.tenantId, phone).catch(() => null) : null;
@@ -1056,12 +1004,36 @@ class CommandRouter {
       case 'fechar': {
         await ctx.sock.groupSettingUpdate(ctx.group.groupJid, 'announcement');
         await reply(customReplyIfSet || '[FECHADO] Grupo fechado apenas para administradores.');
+        await notifyStaffMovement({
+          tenantId: ctx.tenantId,
+          instanceId: ctx.instanceId,
+          sock: ctx.sock,
+          group: ctx.group,
+          globalAdminGroupJid: ctx.globalAdminGroupJid,
+          category: 'admin_action',
+          actionTitle: 'Grupo Fechado via Comando',
+          actorName: ctx.senderName,
+          actorJid: ctx.senderJid,
+          details: 'Chat alterado para somente administradores (!fechar).',
+        }).catch(() => {});
         return;
       }
 
       case 'abrir': {
         await ctx.sock.groupSettingUpdate(ctx.group.groupJid, 'not_announcement');
         await reply(customReplyIfSet || '[ABERTO] Grupo aberto para mensagens de todos os membros.');
+        await notifyStaffMovement({
+          tenantId: ctx.tenantId,
+          instanceId: ctx.instanceId,
+          sock: ctx.sock,
+          group: ctx.group,
+          globalAdminGroupJid: ctx.globalAdminGroupJid,
+          category: 'admin_action',
+          actionTitle: 'Grupo Reaberto via Comando',
+          actorName: ctx.senderName,
+          actorJid: ctx.senderJid,
+          details: 'Chat liberado para todos os membros (!abrir).',
+        }).catch(() => {});
         return;
       }
 
@@ -1089,6 +1061,21 @@ class CommandRouter {
           });
         }
         await reply(`[OK] Membro removido${addToBl ? ' e adicionado à Lista Negra Global' : ''}.`);
+        await notifyStaffMovement({
+          tenantId: ctx.tenantId,
+          instanceId: ctx.instanceId,
+          sock: ctx.sock,
+          group: ctx.group,
+          globalAdminGroupJid: ctx.globalAdminGroupJid,
+          category: 'admin_action',
+          actionTitle: addToBl ? 'Membro Banido + Lista Negra' : 'Membro Removido via Comando',
+          actorName: ctx.senderName,
+          actorJid: ctx.senderJid,
+          targetJid: target,
+          details: addToBl
+            ? 'Removido do grupo e adicionado à Lista Negra Global.'
+            : 'Removido do grupo por comando administrativo.',
+        }).catch(() => {});
         return;
       }
 
@@ -1113,6 +1100,20 @@ class CommandRouter {
           await moderationEngine.kickMemberSafely(ctx.sock, ctx.group.groupJid, target);
         }
         await reply(`[BLOQUEADO] Número *${raw}* adicionado à Lista Negra Global!`);
+        await notifyStaffMovement({
+          tenantId: ctx.tenantId,
+          instanceId: ctx.instanceId,
+          sock: ctx.sock,
+          group: ctx.group,
+          globalAdminGroupJid: ctx.globalAdminGroupJid,
+          category: 'admin_action',
+          actionTitle: 'Adicionado à Lista Negra Global',
+          actorName: ctx.senderName,
+          actorJid: ctx.senderJid,
+          targetName: raw,
+          targetJid: target || null,
+          details: args.slice(1).join(' ') || 'Bloqueado globalmente via comando.',
+        }).catch(() => {});
         return;
       }
 
@@ -1164,6 +1165,19 @@ class CommandRouter {
         } else {
           await reply(`[AVISO] Advertência aplicada: *${count}/${max}*`, [target]);
         }
+        await notifyStaffMovement({
+          tenantId: ctx.tenantId,
+          instanceId: ctx.instanceId,
+          sock: ctx.sock,
+          group: ctx.group,
+          globalAdminGroupJid: ctx.globalAdminGroupJid,
+          category: 'admin_action',
+          actionTitle: count >= max ? 'Advertência Máxima — Membro Removido' : 'Advertência Aplicada via Comando',
+          actorName: ctx.senderName,
+          actorJid: ctx.senderJid,
+          targetJid: target,
+          details: `Total de advertências: ${count}/${max}${count >= max ? ' (removido automaticamente)' : ''}.`,
+        }).catch(() => {});
         return;
       }
 
@@ -1173,8 +1187,16 @@ class CommandRouter {
           await reply('Marque ou responda o membro.');
           return;
         }
-        await groupsRepository.decrementMemberWarns(ctx.tenantId, ctx.group.groupJid, target);
-        await reply('[OK] 1 advertência removida do membro.');
+        const clearAll =
+          ['limparfaltas', 'zerarfaltas', 'perdoartudo', 'zeraradvertencias'].includes(typedCmd) ||
+          args.some((a) => ['tudo', 'all', 'zerar', 'limpar'].includes(a.toLowerCase()));
+        if (clearAll) {
+          await groupsRepository.zeroMemberWarns(ctx.tenantId, ctx.group.groupJid, target);
+          await reply('[OK] Todas as advertências do membro foram zeradas.');
+        } else {
+          await groupsRepository.decrementMemberWarns(ctx.tenantId, ctx.group.groupJid, target);
+          await reply('[OK] 1 advertência removida do membro.');
+        }
         return;
       }
 
@@ -1579,17 +1601,6 @@ class CommandRouter {
           `[RANKING] *Membros mais ativos — ${ctx.group.name}*\n\n${list}` +
             `\n\n_Dica: use \`!ranking xp\`, \`!ranking diario\`, \`!ranking semanal\` ou \`!ranking gold\`._`
         );
-        return;
-      }
-
-      case 'zeraradvertencias': {
-        const target = this.extractTargetJid(ctx, args);
-        if (!target) {
-          await reply('Marque ou responda a mensagem do membro para zerar as advertências.');
-          return;
-        }
-        await groupsRepository.zeroMemberWarns(ctx.tenantId, ctx.group.groupJid, target);
-        await reply('[OK] Todas as advertências do membro foram zeradas.');
         return;
       }
 

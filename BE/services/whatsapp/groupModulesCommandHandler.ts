@@ -770,42 +770,33 @@ class GroupModulesCommandHandler {
       return true;
     }
 
-    if (cmd === 'beijar' || cmd === 'abracar') {
-      if (!cfg.fun.enabled || !cfg.fun.relationshipEnabled) return true;
-      const target = extractTarget(ctx, args);
-      if (!target) {
-        await reply(ctx, `Uso: \`!${cmd} @usuario\``);
-        return true;
-      }
-      const a = `@${ctx.senderJid.split('@')[0].split(':')[0]}`;
-      const b = `@${target.split('@')[0].split(':')[0]}`;
-      const txt = cmd === 'beijar' ? `[BEIJO] ${a} deu um beijão em ${b}!` : `[ABRACO] ${a} deu um abraço apertado em ${b}!`;
-      await replyWithOverride(ctx, txt, customReplyIfSet, [ctx.senderJid, target]);
-      return true;
-    }
-
     if (cmd === 'futebol') {
       if (!cfg.fun.enabled || !cfg.fun.footballEnabled) return true;
       await replyWithOverride(ctx, await funSocialService.getTodayMatches(), customReplyIfSet);
       return true;
     }
 
-    if (cmd === 'tapa') {
+    if (cmd === 'tapa' || cmd === 'beijar' || cmd === 'abracar') {
       if (!cfg.fun.enabled || !cfg.fun.relationshipEnabled) return true;
       const target = extractTarget(ctx, args);
       if (!target) {
-        await reply(ctx, `Uso: \`!${normalized} @usuario\``);
+        await reply(ctx, `Uso: \`!${normalized || cmd} @usuario\``);
         return true;
       }
       const a = `@${ctx.senderJid.split('@')[0].split(':')[0]}`;
       const b = `@${target.split('@')[0].split(':')[0]}`;
       const verbs: Record<string, string> = {
+        beijar: `[BEIJO] ${a} deu um beijão em ${b}!`,
+        beijo: `[BEIJO] ${a} deu um beijão em ${b}!`,
+        abracar: `[ABRACO] ${a} deu um abraço apertado em ${b}!`,
+        abraco: `[ABRACO] ${a} deu um abraço apertado em ${b}!`,
         chute: `[CHUTE] ${a} deu um chute cinematográfico em ${b}!`,
         cafune: `[CAFUNE] ${a} fez um cafuné carinhoso em ${b}!`,
         dancar: `[DANCA] ${a} puxou ${b} para dançar no meio do grupo!`,
         tapa: `[TAPA] ${a} deu um tapa de luva em ${b}!`,
       };
-      await replyWithOverride(ctx, verbs[normalized] || verbs.tapa, customReplyIfSet, [ctx.senderJid, target]);
+      const actionKey = verbs[normalized] ? normalized : verbs[cmd] ? cmd : 'tapa';
+      await replyWithOverride(ctx, verbs[actionKey], customReplyIfSet, [ctx.senderJid, target]);
       return true;
     }
 
@@ -950,15 +941,22 @@ class GroupModulesCommandHandler {
       authorName: cfg.autoSticker?.authorName || 'NexusWA',
     };
 
-    if (cmd === 'sticker') {
+    if (cmd === 'sticker' || cmd === 'figia') {
       const firstArg = (args[0] || '').toLowerCase();
-      if (firstArg === 'modelos' || firstArg === 'estilos' || firstArg === 'ajuda') {
+      const calledAsStyleStudio = ['figia', 'stickerai', 'figmodelo', 'figestilo'].includes(normalized || cmd);
+      if (
+        firstArg === 'modelos' ||
+        firstArg === 'estilos' ||
+        firstArg === 'lista' ||
+        firstArg === 'ajuda' ||
+        (calledAsStyleStudio && !firstArg)
+      ) {
         const list = STICKER_MODEL_CATALOG.map(
           (m, idx) => `${idx + 1}. \`!s ${m.aliases[0]}\` — *${m.label}* _(${m.shortTag})_`
         ).join('\n');
         await reply(
           ctx,
-          `🎨 *MODELOS DE FIGURINHA (!s)*\n\n${list}\n\n_Envie ou responda uma imagem com \`!s neon\`, \`!s meme Legenda\`, \`!s redondo\`, ou apenas \`!s\` para o estilo padrão._`
+          `🎨 *MODELOS DE FIGURINHA (!s / !figia)*\n\n${list}\n\n_Envie ou responda uma imagem com \`!s neon\`, \`!s meme Legenda\`, \`!s redondo\`, \`!s chibi gato\`, ou apenas \`!s\` para o estilo padrão._`
         );
         return true;
       }
@@ -1047,10 +1045,11 @@ class GroupModulesCommandHandler {
     if (cmd === 'ttp' || cmd === 'brat') {
       const textArg = args.join(' ').trim();
       if (!textArg) {
-        await reply(ctx, `Uso: \`!${normalized} seu texto aqui\``);
+        await reply(ctx, `Uso: \`!${normalized || cmd} seu texto aqui\``);
         return true;
       }
-      const style = cmd === 'brat' ? 'brat' : normalized === 'attp' ? 'attp' : 'ttp';
+      const isBrat = cmd === 'brat' || normalized === 'brat' || normalized === 'figbrat';
+      const style = isBrat ? 'brat' : normalized === 'attp' ? 'attp' : 'ttp';
       const webp = await mediaStickerToolsService.createTextStickerWebp(textArg, style, stickerExif);
       await sendQueue.enqueue(ctx.instanceId, () =>
         ctx.sock.sendMessage(ctx.group.groupJid, { sticker: webp }, { quoted: ctx.msg })
@@ -1298,7 +1297,11 @@ class GroupModulesCommandHandler {
         ? new Date(rental.expires_at).toLocaleDateString('pt-BR')
         : 'Sem vencimento restritivo';
 
-      if (cmd === 'renovar') {
+      const isRenovarCall =
+        cmd === 'renovar' ||
+        ['renovar', 'pixaluguel', 'pagaraluguel'].includes(normalized) ||
+        (args[0] || '').toLowerCase() === 'renovar';
+      if (isRenovarCall) {
         const pix = await paymentService
           .createGroupRentalPix({
             tenantId: ctx.tenantId,
@@ -1520,15 +1523,24 @@ class GroupModulesCommandHandler {
         await replyWithOverride(ctx, await rpgFarmService.fish(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, ecoCfg), customReplyIfSet);
         return true;
       }
-      if (cmd === 'plantar') {
-        await replyWithOverride(ctx, await rpgFarmService.plantCrop(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, args[0] || '', ecoCfg), customReplyIfSet);
-        return true;
-      }
-      if (cmd === 'colher') {
-        await replyWithOverride(ctx, await rpgFarmService.harvestCrop(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, ecoCfg), customReplyIfSet);
-        return true;
-      }
-      if (cmd === 'fazenda') {
+      if (cmd === 'plantar' || cmd === 'colher' || cmd === 'fazenda') {
+        const sub = (args[0] || '').toLowerCase();
+        if (cmd === 'plantar' || normalized === 'plantar' || normalized === 'semente') {
+          await replyWithOverride(ctx, await rpgFarmService.plantCrop(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, args[0] || '', ecoCfg), customReplyIfSet);
+          return true;
+        }
+        if (cmd === 'colher' || normalized === 'colher' || normalized === 'colheita') {
+          await replyWithOverride(ctx, await rpgFarmService.harvestCrop(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, ecoCfg), customReplyIfSet);
+          return true;
+        }
+        if (sub === 'plantar') {
+          await replyWithOverride(ctx, await rpgFarmService.plantCrop(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, args[1] || '', ecoCfg), customReplyIfSet);
+          return true;
+        }
+        if (sub === 'colher') {
+          await replyWithOverride(ctx, await rpgFarmService.harvestCrop(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, ecoCfg), customReplyIfSet);
+          return true;
+        }
         await replyWithOverride(ctx, await rpgFarmService.getFarmStatus(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, ecoCfg), customReplyIfSet);
         return true;
       }

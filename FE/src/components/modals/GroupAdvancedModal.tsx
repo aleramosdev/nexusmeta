@@ -1151,6 +1151,95 @@ export function GroupAdvancedModal({
                       </select>
                     </div>
                   </div>
+
+                  {/* Alertas Automáticos no Grupo de ADMs (Staff) com Links Diretos */}
+                  <div className="pt-3 mt-2 border-t border-[var(--border)]/60 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold text-[var(--foreground)]">
+                          Notificações Automáticas no Grupo de ADMs (Staff)
+                        </div>
+                        <div className="text-[11px] text-[var(--muted)]">
+                          Avisa os admins no grupo Staff sobre movimentações, quem fez, local e links diretos (WhatsApp + Painel).
+                        </div>
+                      </div>
+                      <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={draftConfig.staffNotifications?.enabled !== false}
+                          onChange={(e) =>
+                            setDraftConfig((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    staffNotifications: {
+                                      enabled: e.target.checked,
+                                      onModerationDelete: prev.staffNotifications?.onModerationDelete !== false,
+                                      onAdminActions: prev.staffNotifications?.onAdminActions !== false,
+                                      onX9Events: prev.staffNotifications?.onX9Events !== false,
+                                      onMemberJoinLeave: Boolean(prev.staffNotifications?.onMemberJoinLeave),
+                                      includeGroupLink: prev.staffNotifications?.includeGroupLink !== false,
+                                      includePanelLink: prev.staffNotifications?.includePanelLink !== false,
+                                    },
+                                  }
+                                : prev
+                            )
+                          }
+                          className="accent-[var(--accent)] w-4 h-4"
+                        />
+                        <span>Ativo</span>
+                      </label>
+                    </div>
+
+                    {draftConfig.staffNotifications?.enabled !== false && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-[11px]">
+                        {(
+                          [
+                            ['onModerationDelete', 'Mensagens apagadas / Moderação', true],
+                            ['onAdminActions', 'Ações de ADMs (!banir, !fechar, etc.)', true],
+                            ['onX9Events', 'Eventos X9 (apagadas, editadas, cargos)', true],
+                            ['onMemberJoinLeave', 'Entradas e saídas de membros', false],
+                            ['includeGroupLink', 'Incluir link do grupo WhatsApp', true],
+                            ['includePanelLink', 'Incluir link direto do Painel', true],
+                          ] as const
+                        ).map(([field, label, defVal]) => {
+                          const current = draftConfig.staffNotifications?.[field] ?? defVal;
+                          return (
+                            <label
+                              key={field}
+                              className="flex items-center gap-2 p-2 rounded-lg bg-[var(--surface)]/70 border border-[var(--border)] cursor-pointer"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={Boolean(current)}
+                                onChange={(e) =>
+                                  setDraftConfig((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          staffNotifications: {
+                                            enabled: true,
+                                            onModerationDelete: prev.staffNotifications?.onModerationDelete !== false,
+                                            onAdminActions: prev.staffNotifications?.onAdminActions !== false,
+                                            onX9Events: prev.staffNotifications?.onX9Events !== false,
+                                            onMemberJoinLeave: Boolean(prev.staffNotifications?.onMemberJoinLeave),
+                                            includeGroupLink: prev.staffNotifications?.includeGroupLink !== false,
+                                            includePanelLink: prev.staffNotifications?.includePanelLink !== false,
+                                            [field]: e.target.checked,
+                                          },
+                                        }
+                                      : prev
+                                  )
+                                }
+                                className="accent-[var(--accent)]"
+                              />
+                              <span className="text-[var(--foreground)]">{label}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 {/* Ações Imediatas do WhatsApp (movidas para cá, removidas da tela inicial) */}

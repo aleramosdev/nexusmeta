@@ -345,6 +345,15 @@ export function createDefaultGroupConfig(): GroupConfig {
       provider: 'auto_free',
       voiceName: 'pt-BR-AntonioNeural',
     },
+    staffNotifications: {
+      enabled: true,
+      onModerationDelete: true,
+      onAdminActions: true,
+      onX9Events: true,
+      onMemberJoinLeave: false,
+      includeGroupLink: true,
+      includePanelLink: true,
+    },
   };
 }
 

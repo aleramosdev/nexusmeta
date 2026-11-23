@@ -11,8 +11,15 @@ export class CommandsRepository extends BaseRepository {
 
   public async listCommandSyncRows(tenantId: string): Promise<any[]> {
     return await this.findAll<any>(
-      `SELECT id, command_key, trigger_name, is_system, module_key, category FROM tenant_commands WHERE tenant_id = ?`,
+      `SELECT id, command_key, trigger_name, aliases_json, is_system, module_key, category FROM tenant_commands WHERE tenant_id = ?`,
       [tenantId]
+    );
+  }
+
+  public async deleteSystemCommandByKey(tenantId: string, commandKey: string): Promise<void> {
+    await this.run(
+      `DELETE FROM tenant_commands WHERE tenant_id = ? AND command_key = ? AND is_system = 1`,
+      [tenantId, commandKey]
     );
   }
 

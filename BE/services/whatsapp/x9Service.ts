@@ -1,4 +1,5 @@
-import type { GroupRecord } from './groupHelper.js';
+import { logService } from '../audit/logService.js';
+import { type GroupRecord, notifyStaffMovement } from './groupHelper.js';
 import { sendQueue } from './sendQueue.js';
 
 interface CachedMessage {
@@ -12,7 +13,8 @@ interface CachedMessage {
 
 /**
  * Modo X9: monitora mensagens apagadas, editadas e eventos administrativos
- * no grupo (promoções, rebaixamentos, fixações, troca de link, aprovações).
+ * no grupo (promoções, rebaixamentos, fixações, troca de link, aprovações),
+ * emitindo alertas no painel em tempo real e no Grupo de ADMs (Staff) com links diretos.
  */
 class X9Service {
   private readonly msgCache = new Map<string, CachedMessage>();
@@ -39,10 +41,16 @@ class X9Service {
     group: GroupRecord;
     msgId: string;
     actorJid?: string;
+    globalAdminGroupJid?: string | null;
   }): Promise<void> {
-    const { instanceId, sock, group, msgId, actorJid } = params;
+    const { instanceId, sock, group, msgId, actorJid, globalAdminGroupJid } = params;
     const x9 = group.config.x9;
-    if (!x9?.enabled || !x9.notifyDeleted) return;
+    const staffWantsX9 =
+      group.config.staffNotifications?.enabled !== false &&
+      group.config.staffNotifications?.onX9Events !== false &&
+      Boolean(group.adminGroupJid || globalAdminGroupJid);
+    const shouldBroadcastInGroup = Boolean(x9?.enabled && x9.notifyDeleted);
+    if (!shouldBroadcastInGroup && !staffWantsX9) return;
 
     const cached = this.msgCache.get(msgId);
     if (!cached || cached.groupJid !== group.groupJid) return;
@@ -53,13 +61,48 @@ class X9Service {
       ? `"${cached.text.slice(0, 350)}"`
       : `[${cached.mediaType || 'mídia'}]`;
 
-    await sendQueue.sendHumanizedText(
-      instanceId,
-      sock,
-      group.groupJid,
-      `🕵️ *[MODO X9 — Mensagem Apagada]*\nAutor: ${mentionTag} (${cached.senderName})\nConteúdo: ${preview}`,
-      { mentions: [targetJid], simulateTyping: false }
-    );
+    if (shouldBroadcastInGroup) {
+      await sendQueue.sendHumanizedText(
+        instanceId,
+        sock,
+        group.groupJid,
+        `🕵️ *[MODO X9 — Mensagem Apagada]*\nAutor: ${mentionTag} (${cached.senderName})\nConteúdo: ${preview}`,
+        { mentions: [targetJid], simulateTyping: false }
+      );
+    }
+
+    await logService
+      .record({
+        tenantId: group.tenantId,
+        instanceId,
+        category: 'security',
+        severity: 'info',
+        groupJid: group.groupJid,
+        groupName: group.name,
+        actorJid: targetJid,
+        actorName: cached.senderName,
+        title: `Mensagem apagada em ${group.name} por ${cached.senderName}`,
+        actionTaken: 'x9_message_deleted',
+        details: { preview: cached.text ? cached.text.slice(0, 300) : `[${cached.mediaType || 'mídia'}]` },
+      })
+      .catch(() => {});
+
+    if (staffWantsX9) {
+      await notifyStaffMovement({
+        tenantId: group.tenantId,
+        instanceId,
+        sock,
+        group,
+        globalAdminGroupJid,
+        category: 'x9_event',
+        actionTitle: 'Mensagem Apagada (X9)',
+        actorName: cached.senderName,
+        actorJid: targetJid,
+        details: 'Uma mensagem enviada no grupo foi apagada.',
+        excerpt: cached.text || `[${cached.mediaType || 'mídia'}]`,
+      }).catch(() => {});
+    }
+
     this.msgCache.delete(msgId);
   }
 
@@ -71,22 +114,61 @@ class X9Service {
     senderJid: string;
     senderName: string;
     newText: string;
+    globalAdminGroupJid?: string | null;
   }): Promise<void> {
-    const { instanceId, sock, group, msgId, senderJid, senderName, newText } = params;
+    const { instanceId, sock, group, msgId, senderJid, senderName, newText, globalAdminGroupJid } = params;
     const x9 = group.config.x9;
-    if (!x9?.enabled || !x9.notifyEdited) return;
+    const staffWantsX9 =
+      group.config.staffNotifications?.enabled !== false &&
+      group.config.staffNotifications?.onX9Events !== false &&
+      Boolean(group.adminGroupJid || globalAdminGroupJid);
+    const shouldBroadcastInGroup = Boolean(x9?.enabled && x9.notifyEdited);
+    if (!shouldBroadcastInGroup && !staffWantsX9) return;
 
     const cached = this.msgCache.get(msgId);
     const mentionTag = `@${senderJid.split('@')[0].split(':')[0]}`;
     const oldText = cached?.text ? `"${cached.text.slice(0, 250)}"` : '(desconhecido)';
 
-    await sendQueue.sendHumanizedText(
-      instanceId,
-      sock,
-      group.groupJid,
-      `🕵️ *[MODO X9 — Mensagem Editada]*\nAutor: ${mentionTag} (${senderName})\nAntes: ${oldText}\nDepois: "${newText.slice(0, 250)}"`,
-      { mentions: [senderJid], simulateTyping: false }
-    );
+    if (shouldBroadcastInGroup) {
+      await sendQueue.sendHumanizedText(
+        instanceId,
+        sock,
+        group.groupJid,
+        `🕵️ *[MODO X9 — Mensagem Editada]*\nAutor: ${mentionTag} (${senderName})\nAntes: ${oldText}\nDepois: "${newText.slice(0, 250)}"`,
+        { mentions: [senderJid], simulateTyping: false }
+      );
+    }
+
+    await logService
+      .record({
+        tenantId: group.tenantId,
+        instanceId,
+        category: 'security',
+        severity: 'info',
+        groupJid: group.groupJid,
+        groupName: group.name,
+        actorJid: senderJid,
+        actorName: senderName,
+        title: `Mensagem editada em ${group.name} por ${senderName}`,
+        actionTaken: 'x9_message_edited',
+        details: { before: cached?.text?.slice(0, 250) || null, after: newText.slice(0, 250) },
+      })
+      .catch(() => {});
+
+    if (staffWantsX9) {
+      await notifyStaffMovement({
+        tenantId: group.tenantId,
+        instanceId,
+        sock,
+        group,
+        globalAdminGroupJid,
+        category: 'x9_event',
+        actionTitle: 'Mensagem Editada (X9)',
+        actorName: senderName,
+        actorJid: senderJid,
+        details: `Antes: ${oldText} → Depois: "${newText.slice(0, 200)}"`,
+      }).catch(() => {});
+    }
 
     if (cached) {
       cached.text = newText;
@@ -100,25 +182,65 @@ class X9Service {
     action: 'promote' | 'demote';
     participants: string[];
     actorJid?: string;
+    globalAdminGroupJid?: string | null;
   }): Promise<void> {
-    const { instanceId, sock, group, action, participants, actorJid } = params;
+    const { instanceId, sock, group, action, participants, actorJid, globalAdminGroupJid } = params;
     const x9 = group.config.x9;
-    if (!x9?.enabled) return;
-    if (action === 'promote' && !x9.notifyPromoted) return;
-    if (action === 'demote' && !x9.notifyDemoted) return;
+    const staffWantsX9 =
+      group.config.staffNotifications?.enabled !== false &&
+      group.config.staffNotifications?.onX9Events !== false &&
+      Boolean(group.adminGroupJid || globalAdminGroupJid);
+    const shouldBroadcastInGroup =
+      Boolean(x9?.enabled) &&
+      ((action === 'promote' && Boolean(x9?.notifyPromoted)) ||
+        (action === 'demote' && Boolean(x9?.notifyDemoted)));
+    if (!shouldBroadcastInGroup && !staffWantsX9) return;
 
     const mentions = [...participants, ...(actorJid ? [actorJid] : [])];
     const targetList = participants.map((p) => `@${p.split('@')[0].split(':')[0]}`).join(', ');
     const actorTag = actorJid ? ` por @${actorJid.split('@')[0].split(':')[0]}` : '';
     const label = action === 'promote' ? 'Promovido(a) a Admin' : 'Rebaixado(a) de Admin';
 
-    await sendQueue.sendHumanizedText(
-      instanceId,
-      sock,
-      group.groupJid,
-      `🕵️ *[MODO X9 — ${label}]*\nAlvo: ${targetList}${actorTag}`,
-      { mentions, simulateTyping: false }
-    );
+    if (shouldBroadcastInGroup) {
+      await sendQueue.sendHumanizedText(
+        instanceId,
+        sock,
+        group.groupJid,
+        `🕵️ *[MODO X9 — ${label}]*\nAlvo: ${targetList}${actorTag}`,
+        { mentions, simulateTyping: false }
+      );
+    }
+
+    await logService
+      .record({
+        tenantId: group.tenantId,
+        instanceId,
+        category: 'security',
+        severity: 'warn',
+        groupJid: group.groupJid,
+        groupName: group.name,
+        actorJid: actorJid || null,
+        targetJid: participants[0] || null,
+        title: `${label} em ${group.name}: ${targetList}`,
+        actionTaken: action === 'promote' ? 'x9_admin_promoted' : 'x9_admin_demoted',
+        details: { participants, actorJid },
+      })
+      .catch(() => {});
+
+    if (staffWantsX9) {
+      await notifyStaffMovement({
+        tenantId: group.tenantId,
+        instanceId,
+        sock,
+        group,
+        globalAdminGroupJid,
+        category: 'x9_event',
+        actionTitle: `${label} (X9)`,
+        actorJid: actorJid || null,
+        targetJid: participants[0] || null,
+        details: `${label}: ${targetList}${actorTag}`,
+      }).catch(() => {});
+    }
   }
 
   public async onGroupEvent(params: {
@@ -128,21 +250,67 @@ class X9Service {
     eventType: 'link_changed' | 'pinned' | 'join_approved' | 'join_rejected';
     detail: string;
     mentions?: string[];
+    actorJid?: string | null;
+    globalAdminGroupJid?: string | null;
   }): Promise<void> {
-    const { instanceId, sock, group, eventType, detail, mentions } = params;
+    const { instanceId, sock, group, eventType, detail, mentions, actorJid, globalAdminGroupJid } = params;
     const x9 = group.config.x9;
-    if (!x9?.enabled) return;
-    if (eventType === 'link_changed' && !x9.notifyLinkChanged) return;
-    if (eventType === 'pinned' && !x9.notifyPinned) return;
-    if ((eventType === 'join_approved' || eventType === 'join_rejected') && !x9.notifyJoinApproval) return;
+    const staffWantsX9 =
+      group.config.staffNotifications?.enabled !== false &&
+      group.config.staffNotifications?.onX9Events !== false &&
+      Boolean(group.adminGroupJid || globalAdminGroupJid);
+    const shouldBroadcastInGroup =
+      Boolean(x9?.enabled) &&
+      ((eventType === 'link_changed' && Boolean(x9?.notifyLinkChanged)) ||
+        (eventType === 'pinned' && Boolean(x9?.notifyPinned)) ||
+        ((eventType === 'join_approved' || eventType === 'join_rejected') && Boolean(x9?.notifyJoinApproval)));
+    if (!shouldBroadcastInGroup && !staffWantsX9) return;
 
-    await sendQueue.sendHumanizedText(
-      instanceId,
-      sock,
-      group.groupJid,
-      `🕵️ *[MODO X9]* ${detail}`,
-      { mentions: mentions || [], simulateTyping: false }
-    );
+    if (shouldBroadcastInGroup) {
+      await sendQueue.sendHumanizedText(
+        instanceId,
+        sock,
+        group.groupJid,
+        `🕵️ *[MODO X9]* ${detail}`,
+        { mentions: mentions || [], simulateTyping: false }
+      );
+    }
+
+    const titleMap: Record<typeof eventType, string> = {
+      link_changed: 'Link de Convite Alterado',
+      pinned: 'Mensagem Fixada/Desafixada',
+      join_approved: 'Solicitação de Entrada Aprovada',
+      join_rejected: 'Solicitação de Entrada Recusada',
+    };
+
+    await logService
+      .record({
+        tenantId: group.tenantId,
+        instanceId,
+        category: 'group_ops',
+        severity: eventType === 'link_changed' ? 'warn' : 'info',
+        groupJid: group.groupJid,
+        groupName: group.name,
+        actorJid: actorJid || mentions?.[0] || null,
+        title: `${titleMap[eventType]} em ${group.name}`,
+        actionTaken: `x9_${eventType}`,
+        details: { detail },
+      })
+      .catch(() => {});
+
+    if (staffWantsX9) {
+      await notifyStaffMovement({
+        tenantId: group.tenantId,
+        instanceId,
+        sock,
+        group,
+        globalAdminGroupJid,
+        category: 'x9_event',
+        actionTitle: titleMap[eventType],
+        actorJid: actorJid || mentions?.[0] || null,
+        details: detail,
+      }).catch(() => {});
+    }
   }
 }
 

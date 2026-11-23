@@ -39,6 +39,7 @@ import {
   isSenderGroupAdmin,
   normalizeMentionJid,
   notifyCommunityStaff,
+  notifyStaffMovement,
   recordMemoryMessage,
   renderGroupTemplate,
 } from './groupHelper.js';
@@ -886,6 +887,7 @@ class WhatsAppSessionManager {
                 .then(async (grp) => {
                   if (!grp || !grp.config.botEnabled) return;
                   if (u.inviteCode !== undefined) {
+                    const tData = await tenantService.getById(rt.tenantId).catch(() => null);
                     await x9Service.onGroupEvent({
                       instanceId: rt.id,
                       sock: rt.sock,
@@ -893,6 +895,8 @@ class WhatsAppSessionManager {
                       eventType: 'link_changed',
                       detail: `O link de convite do grupo *${grp.name}* foi alterado/redefinido.${u.author ? ` Autor: @${cleanJidDigits(u.author)}` : ''}`,
                       mentions: u.author ? [u.author] : [],
+                      actorJid: u.author || null,
+                      globalAdminGroupJid: tData?.tenant.globalSettings.globalAdminGroupJid || null,
                     });
                   }
                 })
@@ -928,6 +932,21 @@ class WhatsAppSessionManager {
           if (call?.status === 'offer' && call?.id && call?.from) {
             try {
               await sock.rejectCall(call.id, call.from);
+              await logService
+                .record(
+                  {
+                    tenantId: rt.tenantId,
+                    instanceId: rt.id,
+                    category: 'security',
+                    severity: 'info',
+                    actorJid: call.from,
+                    actorName: cleanJidDigits(call.from),
+                    title: `Chamada recebida rejeitada automaticamente (${cleanJidDigits(call.from)})`,
+                    actionTaken: 'call_rejected_anticall',
+                  },
+                  { dedupeSeconds: 15 }
+                )
+                .catch(() => {});
             } catch {}
           }
         }
@@ -2556,6 +2575,7 @@ class WhatsAppSessionManager {
         action,
         participants: targetJids,
         actorJid: update.author,
+        globalAdminGroupJid,
       });
 
       const ep = group.config.extraProtections;
@@ -2583,6 +2603,33 @@ class WhatsAppSessionManager {
             `[BLINDAGEM] *Anti-Roubo de Admin acionado!* Ação não autorizada de @${actorDigits} foi revertida.`,
             { mentions: [update.author], simulateTyping: false }
           );
+          await logService
+            .record({
+              tenantId: rt.tenantId,
+              instanceId: rt.id,
+              category: 'security',
+              severity: 'warn',
+              groupJid,
+              groupName: group.name,
+              actorJid: update.author,
+              targetJid: targetJids[0] || null,
+              title: `Anti-Roubo de Admin reverteu ${action} não autorizado em ${group.name}`,
+              actionTaken: 'anti_admin_theft_reverted',
+              details: { action, targetJids, actor: update.author },
+            })
+            .catch(() => {});
+          await notifyStaffMovement({
+            tenantId: rt.tenantId,
+            instanceId: rt.id,
+            sock: rt.sock,
+            group,
+            globalAdminGroupJid,
+            category: 'admin_action',
+            actionTitle: 'Anti-Roubo de Admin Acionado',
+            actorJid: update.author,
+            targetJid: targetJids[0] || null,
+            details: `Tentativa não autorizada de ${action === 'demote' ? 'rebaixar' : 'promover'} admin foi revertida automaticamente.`,
+          }).catch(() => {});
         } catch {}
       }
     }
@@ -2644,15 +2691,35 @@ class WhatsAppSessionManager {
             actionTaken: 'join_blocked_kicked',
             details: { reason: bl.reason, resolvedPhone: bl.resolvedPhone },
           });
-          await notifyCommunityStaff({
+          await notifyStaffMovement({
             tenantId: rt.tenantId,
             instanceId: rt.id,
             sock: rt.sock,
             group,
             globalAdminGroupJid,
-            text: `[BLOQUEADO] *Entrada Barrada pela Blacklist / DDI*\nGrupo: *${group.name}*\nNúmero: ${bl.resolvedPhone || participantJid}\nMotivo: ${bl.reason}`,
+            category: 'moderation_delete',
+            actionTitle: 'Entrada Barrada (Blacklist / DDI)',
+            actorName: 'Blindagem Automática',
+            targetName: bl.resolvedPhone || cleanJidDigits(participantJid),
+            targetJid: participantJid,
+            details: `Motivo: ${bl.reason}. Usuário removido automaticamente ao tentar entrar.`,
           });
           continue;
+        }
+
+        if (group.config.staffNotifications?.onMemberJoinLeave) {
+          await notifyStaffMovement({
+            tenantId: rt.tenantId,
+            instanceId: rt.id,
+            sock: rt.sock,
+            group,
+            globalAdminGroupJid,
+            category: 'member_join_leave',
+            actionTitle: 'Novo Membro Entrou no Grupo',
+            targetJid: participantJid,
+            actorJid: update.author || null,
+            details: update.author ? 'Adicionado(a) ao grupo.' : 'Entrou no grupo.',
+          }).catch(() => {});
         }
 
         const resolved = await jidResolver.resolve(rt.tenantId, participantJid);
@@ -2671,13 +2738,19 @@ class WhatsAppSessionManager {
               titleText: group.config.welcomeCard.titleText,
               subtitleText: group.config.welcomeCard.subtitleText,
             });
-            await rt.sock
+            const sentCard = await rt.sock
               .sendMessage(groupJid, {
                 image: cardBuf,
                 caption: `${mentionTag} entrou em *${group.name}*!`,
                 mentions: [normalizeMentionJid(participantJid)],
               })
-              .catch(() => {});
+              .catch(() => null);
+            const autoDelSec = Math.max(0, Number(group.config.welcomeCard?.autoDeleteSeconds || 0));
+            if (autoDelSec > 0 && sentCard?.key) {
+              setTimeout(() => {
+                moderationEngine.deleteMessageSafely(rt.sock, groupJid, sentCard).catch(() => {});
+              }, autoDelSec * 1000);
+            }
           } catch {}
         }
 
@@ -2854,6 +2927,27 @@ class WhatsAppSessionManager {
 
     if (action === 'remove') {
       void analyticsService.trackEvent(rt.tenantId, groupJid, 'leaves', participants.length).catch(() => {});
+      if (group.config.staffNotifications?.onMemberJoinLeave) {
+        for (const rawParticipant of participants) {
+          const participantJid =
+            typeof rawParticipant === 'string'
+              ? rawParticipant
+              : rawParticipant?.id || rawParticipant?.jid || rawParticipant?.lid;
+          if (!participantJid) continue;
+          await notifyStaffMovement({
+            tenantId: rt.tenantId,
+            instanceId: rt.id,
+            sock: rt.sock,
+            group,
+            globalAdminGroupJid,
+            category: 'member_join_leave',
+            actionTitle: update.author ? 'Membro Removido do Grupo' : 'Membro Saiu do Grupo',
+            actorJid: update.author || null,
+            targetJid: participantJid,
+            details: update.author ? 'Removido(a) por um administrador.' : 'Saiu voluntariamente do grupo.',
+          }).catch(() => {});
+        }
+      }
     }
 
     if (action === 'remove' && group.config.welcomeCard?.goodbyeEnabled) {
@@ -2874,12 +2968,18 @@ class WhatsAppSessionManager {
             theme: group.config.welcomeCard.theme,
             subtitleText: group.config.welcomeCard.goodbyeText,
           });
-          await rt.sock
+          const sentGoodbye = await rt.sock
             .sendMessage(groupJid, {
               image: cardBuf,
               caption: `${memberDisplayName} saiu de *${group.name}*.`,
             })
-            .catch(() => {});
+            .catch(() => null);
+          const autoDelSec = Math.max(0, Number(group.config.welcomeCard?.autoDeleteSeconds || 0));
+          if (autoDelSec > 0 && sentGoodbye?.key) {
+            setTimeout(() => {
+              moderationEngine.deleteMessageSafely(rt.sock, groupJid, sentGoodbye).catch(() => {});
+            }, autoDelSec * 1000);
+          }
         } catch {}
       }
     }
@@ -3286,6 +3386,20 @@ class WhatsAppSessionManager {
               details: { trustScore: scamRes.trustScore },
             })
             .catch(() => {});
+          await notifyStaffMovement({
+            tenantId: rt.tenantId,
+            instanceId: rt.id,
+            sock: rt.sock,
+            group,
+            globalAdminGroupJid,
+            category: 'moderation_delete',
+            actionTitle: 'Proteção Anti-Scam Acionada',
+            actorName: 'Blindagem Anti-Scam',
+            targetName: senderName,
+            targetJid: senderJid,
+            details: `${scamRes.reason} (Trust Score: ${scamRes.trustScore}, penalidade: ${pen})`,
+            excerpt: text || undefined,
+          }).catch(() => {});
           continue;
         } else {
           void trustScoreService.recordCleanInteraction(rt.tenantId, remoteJid, senderJid).catch(() => {});
@@ -3301,6 +3415,7 @@ class WhatsAppSessionManager {
             group,
             msgId: protoMsg.key.id,
             actorJid: senderJid,
+            globalAdminGroupJid,
           });
           continue;
         }
@@ -3317,6 +3432,7 @@ class WhatsAppSessionManager {
             senderJid,
             senderName,
             newText: editedText,
+            globalAdminGroupJid,
           });
         } else if (normalizedMsg.message?.pinInChatMessage) {
           const isPin = Number(normalizedMsg.message.pinInChatMessage.type ?? 1) === 1;
@@ -3330,6 +3446,8 @@ class WhatsAppSessionManager {
                 ? `Uma mensagem foi *fixada* em *${group.name}* por @${cleanJidDigits(senderJid)}.`
                 : `Uma mensagem fixada foi *desafixada* em *${group.name}* por @${cleanJidDigits(senderJid)}.`,
               mentions: [senderJid],
+              actorJid: senderJid,
+              globalAdminGroupJid,
             })
             .catch(() => {});
         } else if (rawMsgId) {
@@ -3588,24 +3706,41 @@ class WhatsAppSessionManager {
         const isPending = Boolean(presRow);
 
         if (presRow && group.config.presentationEnabled) {
-          const cleanPresText = text.trim();
-          const shouldTrackAttempt = cleanPresText.length >= 12 && !cleanPresText.startsWith('!');
-          if (shouldTrackAttempt) {
-            await groupsRepository
-              .updateLastPresentationText(presRow.id, cleanPresText.slice(0, 1000))
+          const hasMediaAttachment = Boolean(
+            normalizedMsg.message?.imageMessage ||
+              normalizedMsg.message?.videoMessage ||
+              normalizedMsg.message?.audioMessage ||
+              normalizedMsg.message?.documentMessage
+          );
+          if (hasMediaAttachment && group.config.allowMediaPresentation === false) {
+            await sendQueue
+              .sendHumanizedText(
+                rt.id,
+                rt.sock,
+                remoteJid,
+                `${formatMentionTag(senderJid)}, neste grupo a apresentação precisa ser enviada em *texto* (mídias não contam como apresentação).`,
+                { mentions: [senderJid], quoted: normalizedMsg, simulateTyping: false }
+              )
               .catch(() => {});
-          }
+          } else {
+            const cleanPresText = text.trim();
+            const shouldTrackAttempt = cleanPresText.length >= 12 && !cleanPresText.startsWith('!');
+            if (shouldTrackAttempt) {
+              await groupsRepository
+                .updateLastPresentationText(presRow.id, cleanPresText.slice(0, 1000))
+                .catch(() => {});
+            }
 
-          if (presRow.presentation_status === 'PENDING' || presRow.presentation_status === 'REJECTED') {
-            const evalRes = await fridayEngine.evaluatePresentation({
-              tenantId: rt.tenantId,
-              criteriaPrompt: group.config.introCriteriaPrompt,
-              requireFields: group.config.requireIntroFields,
-              senderName,
-              messageText: text,
-              presentationEvalMode: group.config.presentationEvalMode,
-            });
-            if (evalRes.isPresentation) {
+            if (presRow.presentation_status === 'PENDING' || presRow.presentation_status === 'REJECTED') {
+              const evalRes = await fridayEngine.evaluatePresentation({
+                tenantId: rt.tenantId,
+                criteriaPrompt: group.config.introCriteriaPrompt,
+                requireFields: group.config.requireIntroFields,
+                senderName,
+                messageText: text,
+                presentationEvalMode: group.config.presentationEvalMode,
+              });
+              if (evalRes.isPresentation) {
               await groupsRepository.approvePresentationBySystem({
                 memberId: presRow.id,
                 approvedBy: 'IA Automática',
@@ -3670,13 +3805,18 @@ class WhatsAppSessionManager {
                 lastPresentationText: cleanPresText.slice(0, 1000),
                 reviewNote: evalRes.reason || 'Aguardando revisão dos administradores',
               });
-              await notifyCommunityStaff({
+              await notifyStaffMovement({
                 tenantId: rt.tenantId,
                 instanceId: rt.id,
                 sock: rt.sock,
                 group,
                 globalAdminGroupJid,
-                text: `[TRIAGEM] *Apresentação enviada para revisão humana*\nGrupo: *${group.name}*\nMembro: ${senderName}\nMotivo: ${evalRes.reason}\nMensagem: "${cleanPresText.slice(0, 260)}"\nRevise no painel: Controle de Moderação > Apresentações.`,
+                category: 'admin_action',
+                actionTitle: 'Apresentação Aguardando Revisão Humana',
+                targetName: senderName,
+                targetJid: senderJid,
+                details: `${evalRes.reason}. Revise no painel em Controle de Moderação > Apresentações.`,
+                excerpt: cleanPresText.slice(0, 220),
               }).catch(() => {});
               await logService.record({
                 tenantId: rt.tenantId,
@@ -3692,6 +3832,7 @@ class WhatsAppSessionManager {
                 details: { reason: evalRes.reason, text },
               });
             }
+          }
           }
         }
 

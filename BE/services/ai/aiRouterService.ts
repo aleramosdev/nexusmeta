@@ -81,6 +81,67 @@ const VALID_PROVIDERS = new Set<AiProviderId>([
 ]);
 const VALID_MODALITY_SCOPES = new Set<AiModalityScope>(['all', 'text', 'vision', 'audio', 'json']);
 
+export const GEMINI_STABLE_FALLBACK_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+  'gemini-3-flash-preview',
+] as const;
+
+export function isTransientCapacityError(err: unknown): boolean {
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  const status = Number((err as any)?.status || (err as any)?.code || 0);
+  if (status === 503 || status === 429 || status === 502 || status === 504) return true;
+  return (
+    msg.includes('503') ||
+    msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('rate limit') ||
+    msg.includes('429') ||
+    msg.includes('temporarily unavailable') ||
+    msg.includes('try again later') ||
+    msg.includes('timeout')
+  );
+}
+
+export function isAuthOrInvalidKeyError(err: unknown): boolean {
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  const status = Number((err as any)?.status || (err as any)?.code || 0);
+  if (status === 401 || status === 403) return true;
+  return (
+    msg.includes('api_key_invalid') ||
+    msg.includes('api key not valid') ||
+    msg.includes('invalid api key') ||
+    msg.includes('incorrect api key') ||
+    msg.includes('unauthorized') ||
+    msg.includes('permission_denied') ||
+    msg.includes('401') ||
+    msg.includes('403')
+  );
+}
+
+export function formatFriendlyAiError(err: unknown, provider: AiProviderId, modelId: string): string {
+  const raw = String((err as any)?.message || err || 'Falha ao conectar com provedor.').trim();
+  if (isAuthOrInvalidKeyError(err)) {
+    return `Chave de API inválida ou sem permissão em "${provider}". Verifique a chave no cofre de credenciais.`;
+  }
+  if (isTransientCapacityError(err)) {
+    return `O modelo "${modelId}" (${provider}) está com pico temporário de demanda (503/429). O roteador alternará automaticamente para rotas de fallback estáveis.`;
+  }
+  const lower = raw.toLowerCase();
+  if (lower.includes('404') || lower.includes('not found') || lower.includes('does not exist')) {
+    return `Modelo "${modelId}" não foi encontrado ou foi descontinuado em "${provider}". Selecione um modelo estável (ex: gemini-2.5-flash).`;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    const innerMsg = parsed?.error?.message || parsed?.message;
+    if (innerMsg) return `${provider}/${modelId}: ${String(innerMsg).slice(0, 220)}`;
+  } catch {}
+  return raw.slice(0, 260);
+}
+
 function resolveDefaultSdkConstructor<T>(mod: T): T {
   return ((mod as any)?.default ?? mod) as T;
 }
@@ -347,7 +408,7 @@ class AiRouterService {
     if (candidates.length === 0 && requiredModality !== 'audio') {
       const geminiKey = await tenantService.resolveGeminiKey(tenantId);
       if (geminiKey.apiKey) {
-        const defaultGeminiModels = ['gemini-3-flash-preview', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+        const defaultGeminiModels = [...GEMINI_STABLE_FALLBACK_MODELS];
         defaultGeminiModels.forEach((modelId, idx) => {
           candidates.push({
             id: null,
@@ -381,8 +442,9 @@ class AiRouterService {
     const msg = String((err as any)?.message || err || 'Erro na chamada de IA').slice(0, 480);
     const lower = msg.toLowerCase();
     const isNotFound = lower.includes('404') || lower.includes('not found') || lower.includes('does not exist');
-    const isAuth = lower.includes('401') || lower.includes('403') || lower.includes('invalid api key');
-    const cooldownSec = isNotFound ? 600 : isAuth ? 900 : 180;
+    const isAuth = isAuthOrInvalidKeyError(err);
+    const isTransient = isTransientCapacityError(err);
+    const cooldownSec = isNotFound ? 600 : isAuth ? 900 : isTransient ? 45 : 180;
 
     const memKey = this.cooldownKey(tenantId, cand.provider, cand.modelId, cand.id);
     this.memoryCooldown.set(memKey, Date.now() + cooldownSec * 1000);
@@ -703,7 +765,13 @@ class AiRouterService {
     }
 
     let lastError: unknown;
+    const triedGeminiPairs = new Set<string>();
+    const geminiEmergencyFallbacks: ResolvedCandidate[] = [];
+
     for (const cand of candidates) {
+      if (cand.provider === 'gemini') {
+        triedGeminiPairs.add(`${cand.apiKey.slice(-8)}:${cand.modelId}`);
+      }
       const started = Date.now();
       try {
         const res =
@@ -730,6 +798,47 @@ class AiRouterService {
         lastError = err;
         console.warn(`[AiRouter] Falha na rota ${cand.provider}/${cand.modelId}:`, err?.message || err);
         await this.markRouteFailure(input.tenantId, cand, err);
+
+        // Se uma rota Gemini sofreu pico temporario (503/429) ou modelo descontinuado (404),
+        // agenda modelos Gemini estaveis com a mesma chave como rede de seguranca
+        if (cand.provider === 'gemini' && !isAuthOrInvalidKeyError(err)) {
+          for (const altModel of GEMINI_STABLE_FALLBACK_MODELS) {
+            const pairKey = `${cand.apiKey.slice(-8)}:${altModel}`;
+            if (triedGeminiPairs.has(pairKey)) continue;
+            triedGeminiPairs.add(pairKey);
+            geminiEmergencyFallbacks.push({
+              ...cand,
+              id: null,
+              modelId: altModel,
+              tier: 'free',
+            });
+          }
+        }
+      }
+    }
+
+    // Rede de seguranca automatica: tenta modelos Gemini estaveis antes de desistir
+    for (const fallbackCand of geminiEmergencyFallbacks.slice(0, 3)) {
+      const started = Date.now();
+      try {
+        const res = await this.executeGeminiCandidate(fallbackCand, input);
+        const latencyMs = Math.max(1, Date.now() - started);
+        return {
+          text: res.text,
+          provider: fallbackCand.provider,
+          modelUsed: fallbackCand.modelId,
+          routeId: null,
+          isFreeTier: true,
+          keySource: fallbackCand.keySource,
+          latencyMs,
+          toolsTriggered: res.toolsTriggered,
+        };
+      } catch (err: any) {
+        lastError = err;
+        console.warn(
+          `[AiRouter] Fallback automático ${fallbackCand.provider}/${fallbackCand.modelId} falhou:`,
+          err?.message || err
+        );
       }
     }
 
@@ -913,13 +1022,74 @@ class AiRouterService {
     return { models: catalogOnly, liveCount: 0, source: 'catalog_fallback' };
   }
 
+  private async validateKeyViaModelsEndpoint(params: {
+    provider: AiProviderId;
+    apiKey: string;
+    baseUrl: string | null;
+  }): Promise<{ valid: boolean; modelsCount: number; statusCode?: number; errorText?: string }> {
+    try {
+      if (params.provider === 'gemini') {
+        const res = await resilientFetch(
+          'ai-key-check-gemini',
+          `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(params.apiKey)}`,
+          {},
+          { timeoutMs: 8000, retries: 1 }
+        );
+        if (res.ok) {
+          const json: any = await res.json().catch(() => ({}));
+          const count = Array.isArray(json?.models) ? json.models.length : 0;
+          return { valid: count > 0, modelsCount: count, statusCode: res.status };
+        }
+        const errText = await res.text().catch(() => '');
+        return { valid: false, modelsCount: 0, statusCode: res.status, errorText: errText };
+      }
+      if (params.provider === 'anthropic') {
+        const res = await resilientFetch(
+          'ai-key-check-anthropic',
+          'https://api.anthropic.com/v1/models',
+          { headers: { 'x-api-key': params.apiKey, 'anthropic-version': '2023-06-01' } },
+          { timeoutMs: 8000, retries: 1 }
+        );
+        if (res.ok) {
+          const json: any = await res.json().catch(() => ({}));
+          return { valid: true, modelsCount: Array.isArray(json?.data) ? json.data.length : 1, statusCode: res.status };
+        }
+        return { valid: false, modelsCount: 0, statusCode: res.status };
+      }
+      if (params.baseUrl) {
+        const res = await resilientFetch(
+          `ai-key-check-${params.provider}`,
+          `${params.baseUrl}/models`,
+          { headers: { Authorization: `Bearer ${params.apiKey}` } },
+          { timeoutMs: 8000, retries: 1 }
+        );
+        if (res.ok) {
+          const json: any = await res.json().catch(() => ({}));
+          const list = Array.isArray(json?.data) ? json.data : Array.isArray(json) ? json : [];
+          return { valid: true, modelsCount: list.length || 1, statusCode: res.status };
+        }
+        return { valid: false, modelsCount: 0, statusCode: res.status };
+      }
+      return { valid: false, modelsCount: 0 };
+    } catch {
+      return { valid: false, modelsCount: 0 };
+    }
+  }
+
   public async testRoute(params: {
     tenantId: string;
     provider: AiProviderId;
     modelId: string;
     credentialId?: string | null;
     customBaseUrl?: string | null;
-  }): Promise<{ ok: boolean; latencyMs: number; reply?: string; error?: string }> {
+  }): Promise<{
+    ok: boolean;
+    latencyMs: number;
+    reply?: string;
+    error?: string;
+    fallbackModelUsed?: string;
+    degradedWarning?: boolean;
+  }> {
     const provider = String(params.provider || 'gemini').toLowerCase() as AiProviderId;
     const baseUrl = this.validateProviderAndBaseUrl(provider, params.customBaseUrl);
     const keyInfo = await this.resolveApiKeyForRoute(params.tenantId, provider, params.credentialId);
@@ -947,17 +1117,16 @@ class AiRouterService {
     try {
       if (cand.modelId.toLowerCase().includes('whisper')) {
         // Valida credencial via /models para modelos STT
-        const disc = await this.discoverProviderModels({
-          tenantId: params.tenantId,
+        const check = await this.validateKeyViaModelsEndpoint({
           provider,
-          credentialId: params.credentialId,
           apiKey: keyInfo.apiKey,
-          customBaseUrl: baseUrl,
+          baseUrl,
         });
         return {
-          ok: disc.source === 'live_api',
+          ok: check.valid,
           latencyMs: Math.max(1, Date.now() - started),
-          reply: disc.source === 'live_api' ? 'Chave STT validada com sucesso.' : 'Catálogo validado localmente.',
+          reply: check.valid ? `Chave STT validada com sucesso (${check.modelsCount} modelos disponíveis).` : undefined,
+          error: check.valid ? undefined : `Chave STT inválida ou sem acesso ao provedor "${provider}".`,
         };
       }
 
@@ -979,10 +1148,71 @@ class AiRouterService {
         reply: out.text || 'OK',
       };
     } catch (err: any) {
+      const transient = isTransientCapacityError(err);
+      const notFound = String(err?.message || '').toLowerCase().includes('404') || String(err?.message || '').toLowerCase().includes('not found');
+
+      // Se o modelo Gemini solicitado estiver em pico temporario (503/429) ou indisponivel,
+      // testa automaticamente modelos Gemini estaveis com a mesma chave e valida /v1beta/models
+      if (cand.provider === 'gemini' && (transient || notFound) && !isAuthOrInvalidKeyError(err)) {
+        const altModels = GEMINI_STABLE_FALLBACK_MODELS.filter((m) => m !== cand.modelId);
+        for (const altModel of altModels) {
+          try {
+            const altOut = await this.executeGeminiCandidate(
+              { ...cand, modelId: altModel },
+              {
+                tenantId: params.tenantId,
+                prompt: 'Responda apenas OK.',
+                temperature: 0,
+                maxOutputTokens: 16,
+              }
+            );
+            return {
+              ok: true,
+              latencyMs: Math.max(1, Date.now() - started),
+              fallbackModelUsed: altModel,
+              degradedWarning: true,
+              reply: `Chave válida! "${cand.modelId}" está em pico temporário (${transient ? '503/429' : '404'}) — fallback automático respondeu "${altOut.text || 'OK'}" via ${altModel}.`,
+            };
+          } catch (altErr: any) {
+            if (isAuthOrInvalidKeyError(altErr)) {
+              return {
+                ok: false,
+                latencyMs: Math.max(1, Date.now() - started),
+                error: formatFriendlyAiError(altErr, provider, altModel),
+              };
+            }
+          }
+        }
+      }
+
+      // Se houve pico de demanda global (503/429) em qualquer provedor, valida a autenticidade da chave via /models
+      if (transient && !isAuthOrInvalidKeyError(err)) {
+        const keyCheck = await this.validateKeyViaModelsEndpoint({
+          provider,
+          apiKey: keyInfo.apiKey,
+          baseUrl,
+        });
+        if (keyCheck.valid) {
+          return {
+            ok: true,
+            latencyMs: Math.max(1, Date.now() - started),
+            degradedWarning: true,
+            reply: `Chave ${provider.toUpperCase()} autenticada (${keyCheck.modelsCount} modelos)! "${cand.modelId}" está com pico temporário de demanda (503/429) — sua chave está válida e o fallback automático assume quando necessário.`,
+          };
+        }
+        if (keyCheck.statusCode === 400 || keyCheck.statusCode === 401 || keyCheck.statusCode === 403) {
+          return {
+            ok: false,
+            latencyMs: Math.max(1, Date.now() - started),
+            error: `Chave de API inválida ou sem permissão em "${provider}" (HTTP ${keyCheck.statusCode}).`,
+          };
+        }
+      }
+
       return {
         ok: false,
         latencyMs: Math.max(1, Date.now() - started),
-        error: err?.message || 'Falha ao conectar com provedor.',
+        error: formatFriendlyAiError(err, provider, cand.modelId),
       };
     }
   }

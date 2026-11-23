@@ -43,6 +43,7 @@ const SECTION_FIELDS: Record<GroupCopySection, Array<keyof GroupConfig>> = {
     'inviteAutoRevokeOnLeak',
     'groupCategory',
     'customTags',
+    'staffNotifications',
   ],
   intro: [
     'welcomeBannerEnabled',

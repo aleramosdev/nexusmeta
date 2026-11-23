@@ -135,13 +135,30 @@ export class AutomationRepository extends BaseRepository {
     );
   }
 
-  // === Group Scheduler (NightMode, Presentations, Scheduled Messages, Invite Rotations) ===
+  // === Group Scheduler (NightMode, DailySummary, Inactivity, Presentations, Scheduled Messages, Invite Rotations) ===
   public async listGroupsWithBotAdmin(): Promise<any[]> {
     return await this.findAll<any>(
-      `SELECT g.*, c.name AS community_name
+      `SELECT g.*, c.name AS community_name, c.admin_group_jid AS community_admin_group_jid
        FROM whatsapp_groups g
        LEFT JOIN communities c ON g.community_id = c.id
        WHERE g.bot_is_admin = 1`
+    );
+  }
+
+  public async listAllActiveGroupsForScheduler(): Promise<any[]> {
+    return await this.findAll<any>(
+      `SELECT g.*, c.name AS community_name, c.admin_group_jid AS community_admin_group_jid
+       FROM whatsapp_groups g
+       LEFT JOIN communities c ON g.community_id = c.id`
+    );
+  }
+
+  public async countRecentGroupMessages(tenantId: string, groupJid: string, hours = 24): Promise<number> {
+    const cutoff = toSqlUtcDate(new Date(Date.now() - Math.max(1, hours) * 3600_000));
+    return await this.countRows(
+      `SELECT COUNT(*) AS cnt FROM ai_chat_memory
+       WHERE tenant_id = ? AND group_jid = ? AND role = 'user' AND created_at >= ?`,
+      [tenantId, groupJid, cutoff]
     );
   }
 

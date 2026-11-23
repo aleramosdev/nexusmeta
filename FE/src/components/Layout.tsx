@@ -5,6 +5,7 @@ import { useAuth } from '@/context/AuthContext';
 import { apiFetch } from '@/services/api';
 import { AccentColorSelector, ThemeTogglerButton } from '@/components/animate-ui/buttons/AnimatedButtons';
 import { WorkspaceSecurityModal } from '@/components/WorkspaceSecurityModal';
+import { NotificationBellButton, RealtimeToastStack } from '@/components/RealtimeNotifications';
 import { AnimatedIconsax, type IconsaxName } from '@/components/icons/AnimatedIconsax';
 import { IconSwap, NotificationBadge, TextStatesSwap } from '@/components/transitions/TransitionsKit';
 import type { AppTab, EmergencyKillSwitchState, SuperAdminTenant } from '@/types';
@@ -804,6 +805,8 @@ export function Layout({
                 </button>
               )}
 
+              <NotificationBellButton onSelectTab={(tab) => onSelectTab(tab)} />
+
               <button
                 type="button"
                 onClick={() => onSelectTab(pendingReviewCount > 0 ? 'reviews' : 'overview')}
@@ -976,6 +979,8 @@ export function Layout({
             <span className="leading-none">Menu</span>
           </button>
         </nav>
+
+        <RealtimeToastStack onSelectTab={(tab) => onSelectTab(tab)} />
       </div>
     </div>
   );

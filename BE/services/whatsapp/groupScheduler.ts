@@ -5,12 +5,16 @@ import { realtimeHub } from '../audit/realtimeHub.js';
 import { tenantService } from '../tenantService.js';
 import {
   formatMentionTag,
+  getGroupAdminJids,
   getGroupRecord,
+  type GroupRecord,
   mergeGroupConfig,
   notifyCommunityStaff,
+  notifyStaffMovement,
   renderGroupTemplate,
   rotateGroupInviteLink,
 } from './groupHelper.js';
+import { automationExtrasService } from './automationExtrasService.js';
 import { jidResolver } from './jidResolver.js';
 import { moderationEngine } from './moderationEngine.js';
 import { botSafetyGuardService } from './botSafetyGuardService.js';
@@ -31,6 +35,7 @@ class GroupScheduler {
   private reconcileJoinRequestsFn: (() => Promise<void>) | null = null;
   private readonly nightPreWarningSentDate = new Map<string, string>();
   private readonly dailySummarySentDate = new Map<string, string>();
+  private readonly inactivityCheckedDate = new Map<string, string>();
 
   public start(
     resolveSocketFn: ResolveGroupSocketFn,
@@ -61,6 +66,8 @@ class GroupScheduler {
     this.isTicking = true;
     try {
       await this.processNightMode();
+      await this.processDailySummaries();
+      await this.processInactivityChecks();
       await this.processPresentations();
       await this.processScheduledMessages();
       await this.processScheduledInviteRotations();
@@ -160,31 +167,6 @@ class GroupScheduler {
         }
       }
 
-      // Resumo Diário do Grupo (0-tokens estruturado)
-      if (cfg.dailySummary?.enabled && cfg.dailySummary.sendTime) {
-        const clockInfo = this.getZoneClockInfo(cfg.nightTimezone || 'America/Sao_Paulo');
-        const sumKey = `${row.tenant_id}:${row.group_jid}`;
-        if (clockInfo.hhmm === cfg.dailySummary.sendTime && this.dailySummarySentDate.get(sumKey) !== clockInfo.dateStr) {
-          this.dailySummarySentDate.set(sumKey, clockInfo.dateStr);
-          const sumConn = this.resolveSocket(row.tenant_id, row.group_jid, row.assigned_instance_id);
-          if (sumConn) {
-            const summaryLines = [
-              `📊 *RESUMO DIÁRIO — ${row.name}*`,
-              `📅 Data: ${clockInfo.dateStr.split('-').reverse().join('/')}`,
-              `👥 Participantes monitorados: *${Number(row.participants_count || 0)}*`,
-              cfg.antiLinkMode !== 'off' ? `🛡️ Blindagem Anti-Link ativa (${cfg.antiLinkMode})` : '',
-              cfg.nightModeEnabled ? `🌙 Modo Noturno: fecha ${cfg.nightCloseTime} • abre ${cfg.nightOpenTime}` : '',
-              `\n💡 Digite \`!menu\` para abrir o Mini-App interativo ou \`!top\` para conferir o ranking de engajamento.`,
-            ]
-              .filter(Boolean)
-              .join('\n');
-            await sendQueue
-              .sendHumanizedText(sumConn.instanceId, sumConn.sock, row.group_jid, summaryLines, { simulateTyping: false })
-              .catch(() => {});
-          }
-        }
-      }
-
       if (row.last_night_state === desiredState) continue;
 
       const conn = this.resolveSocket(row.tenant_id, row.group_jid, row.assigned_instance_id);
@@ -234,6 +216,23 @@ class GroupScheduler {
             evaluatedTime: nowHHMM,
           },
         });
+
+        const tenantData = await tenantService.getById(row.tenant_id).catch(() => null);
+        const grpRec = this.rowToGroupRecord(row, cfg);
+        await notifyStaffMovement({
+          tenantId: row.tenant_id,
+          instanceId: conn.instanceId,
+          sock: conn.sock,
+          group: grpRec,
+          globalAdminGroupJid: tenantData?.tenant.globalSettings.globalAdminGroupJid || null,
+          category: 'admin_action',
+          actionTitle: desiredState === 'closed' ? 'Modo Noturno — Grupo Fechado' : 'Modo Noturno — Grupo Reaberto',
+          actorName: 'Agendador Automático',
+          details:
+            desiredState === 'closed'
+              ? `Grupo fechado automaticamente às ${nowHHMM}. Reabertura prevista: ${cfg.nightOpenTime}.`
+              : `Grupo reaberto automaticamente às ${nowHHMM}. Próximo fechamento: ${cfg.nightCloseTime}.`,
+        }).catch(() => {});
       } catch (err: any) {
         await logService.record(
           {
@@ -249,6 +248,197 @@ class GroupScheduler {
           },
           { dedupeSeconds: 300 }
         );
+      }
+    }
+  }
+
+  private rowToGroupRecord(row: any, cfg: ReturnType<typeof mergeGroupConfig>): GroupRecord {
+    return {
+      id: row.id,
+      tenantId: row.tenant_id,
+      groupJid: row.group_jid,
+      communityId: row.community_id || null,
+      communityName: row.community_name || null,
+      adminGroupJid: row.admin_group_jid_override || row.community_admin_group_jid || null,
+      name: row.name || row.group_jid,
+      description: row.description || '',
+      participantsCount: Number(row.participants_count || 0),
+      assignedInstanceId: row.assigned_instance_id || null,
+      botIsAdmin: Boolean(row.bot_is_admin),
+      inviteUrl: row.invite_url || null,
+      config: cfg,
+      lastNightState: row.last_night_state || null,
+    };
+  }
+
+  public async processDailySummaries(): Promise<void> {
+    if (!this.resolveSocket) return;
+    const rows = await automationRepository.listAllActiveGroupsForScheduler().catch(() => []);
+    const tenantStatusCache = new Map<string, boolean>();
+
+    for (const row of rows) {
+      let cfgRaw: any = {};
+      try {
+        cfgRaw = JSON.parse(row.config_json || '{}');
+      } catch {}
+      const cfg = mergeGroupConfig(cfgRaw);
+      if (!cfg.botEnabled || !cfg.dailySummary?.enabled || !cfg.dailySummary.sendTime) continue;
+
+      let opAllowed = tenantStatusCache.get(row.tenant_id);
+      if (opAllowed === undefined) {
+        const [op, globallyPaused] = await Promise.all([
+          tenantService.isOperational(row.tenant_id),
+          botSafetyGuardService.isGloballyPaused(row.tenant_id),
+        ]);
+        opAllowed = op.allowed && !globallyPaused;
+        tenantStatusCache.set(row.tenant_id, opAllowed);
+      }
+      if (!opAllowed) continue;
+
+      const clockInfo = this.getZoneClockInfo(cfg.nightTimezone || 'America/Sao_Paulo');
+      const sumKey = `${row.tenant_id}:${row.group_jid}`;
+      if (clockInfo.hhmm !== cfg.dailySummary.sendTime) continue;
+      if (this.dailySummarySentDate.get(sumKey) === clockInfo.dateStr) continue;
+
+      const recentMsgs = await automationRepository
+        .countRecentGroupMessages(row.tenant_id, row.group_jid, 24)
+        .catch(() => 0);
+      const minRequired = Math.max(0, Number(cfg.dailySummary.minMessages || 0));
+      if (minRequired > 0 && recentMsgs < minRequired) {
+        this.dailySummarySentDate.set(sumKey, clockInfo.dateStr);
+        continue;
+      }
+
+      const sumConn = this.resolveSocket(row.tenant_id, row.group_jid, row.assigned_instance_id);
+      if (!sumConn) continue;
+
+      this.dailySummarySentDate.set(sumKey, clockInfo.dateStr);
+      const summaryLines = [
+        `📊 *RESUMO DIÁRIO — ${row.name}*`,
+        `📅 Data: ${clockInfo.dateStr.split('-').reverse().join('/')}`,
+        `👥 Participantes monitorados: *${Number(row.participants_count || 0)}*`,
+        `💬 Mensagens registradas (24h): *${recentMsgs}*`,
+        cfg.antiLinkMode !== 'off' ? `🛡️ Blindagem Anti-Link ativa (${cfg.antiLinkMode})` : '',
+        cfg.nightModeEnabled ? `🌙 Modo Noturno: fecha ${cfg.nightCloseTime} • abre ${cfg.nightOpenTime}` : '',
+        `\n💡 Digite \`!menu\` para abrir o Mini-App interativo ou \`!top\` para conferir o ranking de engajamento.`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      await sendQueue
+        .sendHumanizedText(sumConn.instanceId, sumConn.sock, row.group_jid, summaryLines, { simulateTyping: false })
+        .catch(() => {});
+
+      await logService
+        .record({
+          tenantId: row.tenant_id,
+          instanceId: sumConn.instanceId,
+          category: 'group_schedule',
+          severity: 'info',
+          groupJid: row.group_jid,
+          groupName: row.name,
+          title: `Resumo Diário enviado em ${row.name} (${recentMsgs} msgs/24h)`,
+          actionTaken: 'daily_summary_sent',
+          details: { recentMsgs, sendTime: cfg.dailySummary.sendTime },
+        })
+        .catch(() => {});
+    }
+  }
+
+  public async processInactivityChecks(): Promise<void> {
+    if (!this.resolveSocket) return;
+    const rows = await automationRepository.listAllActiveGroupsForScheduler().catch(() => []);
+    const tenantStatusCache = new Map<string, boolean>();
+
+    for (const row of rows) {
+      let cfgRaw: any = {};
+      try {
+        cfgRaw = JSON.parse(row.config_json || '{}');
+      } catch {}
+      const cfg = mergeGroupConfig(cfgRaw);
+      if (!cfg.botEnabled || !cfg.inactivity?.enabled) continue;
+
+      const clockInfo = this.getZoneClockInfo(cfg.nightTimezone || 'America/Sao_Paulo');
+      // Roda a varredura de inatividade 1x por dia na janela das 10:00 (horário do grupo)
+      if (clockInfo.hhmm !== '10:00') continue;
+      const checkKey = `${row.tenant_id}:${row.group_jid}`;
+      if (this.inactivityCheckedDate.get(checkKey) === clockInfo.dateStr) continue;
+
+      let opAllowed = tenantStatusCache.get(row.tenant_id);
+      if (opAllowed === undefined) {
+        const [op, globallyPaused] = await Promise.all([
+          tenantService.isOperational(row.tenant_id),
+          botSafetyGuardService.isGloballyPaused(row.tenant_id),
+        ]);
+        opAllowed = op.allowed && !globallyPaused;
+        tenantStatusCache.set(row.tenant_id, opAllowed);
+      }
+      if (!opAllowed) continue;
+
+      const conn = this.resolveSocket(row.tenant_id, row.group_jid, row.assigned_instance_id);
+      if (!conn) continue;
+
+      this.inactivityCheckedDate.set(checkKey, clockInfo.dateStr);
+      const days = Math.max(1, Number(cfg.inactivity.daysThreshold || 15));
+      const minMsgs = Math.max(0, Number(cfg.inactivity.minMessages || 5));
+      const inactive = await automationExtrasService
+        .listInactiveMembers(row.tenant_id, row.group_jid, days, minMsgs)
+        .catch(() => []);
+      if (!inactive.length) continue;
+
+      const adminJids = new Set(await getGroupAdminJids(conn.sock, row.group_jid).catch(() => []));
+      const eligible = inactive.filter((m) => !adminJids.has(String(m.memberJid || '')));
+      if (!eligible.length) continue;
+
+      const grpRec = this.rowToGroupRecord(row, cfg);
+      const tenantData = await tenantService.getById(row.tenant_id).catch(() => null);
+      const globalAdminGroupJid = tenantData?.tenant.globalSettings.globalAdminGroupJid || null;
+
+      if (cfg.inactivity.autoKick && grpRec.botIsAdmin) {
+        const batch = eligible.slice(0, 5);
+        let kickedCount = 0;
+        for (const m of batch) {
+          const ok = await moderationEngine.kickMemberSafely(conn.sock, row.group_jid, m.memberJid);
+          if (ok) kickedCount++;
+        }
+        if (kickedCount > 0) {
+          await logService
+            .record({
+              tenantId: row.tenant_id,
+              instanceId: conn.instanceId,
+              category: 'moderation',
+              severity: 'action',
+              groupJid: row.group_jid,
+              groupName: row.name,
+              title: `Limpeza de Inativos em ${row.name}: ${kickedCount} membro(s) removido(s)`,
+              actionTaken: 'inactivity_auto_kicked',
+              details: { days, minMsgs, kickedCount, totalEligible: eligible.length },
+            })
+            .catch(() => {});
+          await notifyStaffMovement({
+            tenantId: row.tenant_id,
+            instanceId: conn.instanceId,
+            sock: conn.sock,
+            group: grpRec,
+            globalAdminGroupJid,
+            category: 'admin_action',
+            actionTitle: 'Limpeza Automática de Inativos',
+            actorName: 'Agendador de Inatividade',
+            details: `${kickedCount} membro(s) inativo(s) há ${days}+ dias (<${minMsgs} msgs) foram removidos automaticamente.`,
+          }).catch(() => {});
+        }
+      } else {
+        await notifyStaffMovement({
+          tenantId: row.tenant_id,
+          instanceId: conn.instanceId,
+          sock: conn.sock,
+          group: grpRec,
+          globalAdminGroupJid,
+          category: 'admin_action',
+          actionTitle: 'Relatório de Membros Inativos',
+          actorName: 'Detector de Inatividade',
+          details: `Encontrados ${eligible.length} membro(s) inativo(s) há ${days}+ dias (<${minMsgs} msgs). Use !inativos no grupo para revisar.`,
+        }).catch(() => {});
       }
     }
   }

@@ -98,9 +98,17 @@ class AppErrorBoundary extends React.Component<
 function AppShell() {
   const { user, tenant, loading, refreshSession } = useAuth();
   const [navTarget, setNavTarget] = useState<DeepNavigationTarget | null>(() => {
-    const tabParam = new URLSearchParams(window.location.search).get('tab');
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get('tab');
+    const openGroupId = params.get('openGroupId') || undefined;
+    const openCommunityId = params.get('openCommunityId') || undefined;
+    const subTab = params.get('subTab') || undefined;
+    const filter = params.get('filter') || undefined;
     if (tabParam === 'presentations') return { subTab: 'presentations' };
     if (tabParam === 'blacklist') return { subTab: 'lists' };
+    if (openGroupId || openCommunityId || subTab || filter) {
+      return { openGroupId, openCommunityId, subTab, filter };
+    }
     return null;
   });
   const [activeTab, setActiveTab] = useState<AppTab>(() => {

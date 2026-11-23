@@ -441,6 +441,15 @@ export interface GroupConfig {
     provider: 'auto_free' | 'openai_tts' | 'elevenlabs';
     voiceName: string;
   };
+  staffNotifications?: {
+    enabled: boolean;
+    onModerationDelete: boolean;
+    onAdminActions: boolean;
+    onX9Events: boolean;
+    onMemberJoinLeave: boolean;
+    includeGroupLink: boolean;
+    includePanelLink: boolean;
+  };
 }
 
 export interface TenantOnboardingState {

@@ -50,6 +50,9 @@ interface AuthContextValue {
   impersonateTenant: (tenantId: string | null) => Promise<void>;
   realtimeLogs: AuditLogEntry[];
   setRealtimeLogs: React.Dispatch<React.SetStateAction<AuditLogEntry[]>>;
+  unreadNotificationCount: number;
+  markAllNotificationsRead: () => void;
+  latestNotificationEvent: { entry: AuditLogEntry; seq: number } | null;
   lastInstanceEvent: WhatsAppInstance | null;
   multiChipProgress: MultiChipSyncProgress | null;
   groupsSyncedTick: number;
@@ -90,6 +93,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const [realtimeLogs, setRealtimeLogs] = useState<AuditLogEntry[]>([]);
+  const [unreadNotificationCount, setUnreadNotificationCount] = useState(0);
+  const [latestNotificationEvent, setLatestNotificationEvent] = useState<{
+    entry: AuditLogEntry;
+    seq: number;
+  } | null>(null);
+  const notificationSeqRef = useRef(0);
+  const markAllNotificationsRead = useCallback(() => {
+    setUnreadNotificationCount(0);
+  }, []);
   const [lastInstanceEvent, setLastInstanceEvent] = useState<WhatsAppInstance | null>(null);
   const [multiChipProgress, setMultiChipProgress] = useState<MultiChipSyncProgress | null>(null);
   const [groupsSyncedTick, setGroupsSyncedTick] = useState(0);
@@ -238,10 +250,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const es = new EventSource(url);
     esRef.current = es;
 
+    // Hidrata notificações recentes no sino ao carregar sessão (sem disparar toasts retroativos)
+    apiFetch<{ logs?: AuditLogEntry[] }>('/api/logs?limit=25')
+      .then((res) => {
+        if (Array.isArray(res?.logs) && res.logs.length > 0) {
+          setRealtimeLogs((prev) => {
+            const seen = new Set(prev.map((p) => p.id));
+            const merged = [...prev, ...res.logs!.filter((l) => !seen.has(l.id))];
+            return merged.slice(0, 200);
+          });
+        }
+      })
+      .catch(() => {});
+
     es.addEventListener('audit_log', (ev) => {
       try {
         const entry = JSON.parse((ev as MessageEvent).data) as AuditLogEntry;
-        setRealtimeLogs((prev) => [entry, ...prev.slice(0, 199)]);
+        setRealtimeLogs((prev) => [entry, ...prev.filter((p) => p.id !== entry.id)].slice(0, 200));
+        setUnreadNotificationCount((c) => Math.min(999, c + 1));
+        notificationSeqRef.current += 1;
+        setLatestNotificationEvent({ entry, seq: notificationSeqRef.current });
       } catch {}
     });
 
@@ -349,12 +377,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setTenant(null);
     setPlan(null);
     setRealtimeLogs([]);
+    setUnreadNotificationCount(0);
+    setLatestNotificationEvent(null);
     esRef.current?.close();
   };
 
   const impersonateTenant = async (tenantId: string | null) => {
     setImpersonateTenantId(tenantId);
     setRealtimeLogs([]);
+    setUnreadNotificationCount(0);
+    setLatestNotificationEvent(null);
     await refreshSession();
   };
 
@@ -388,6 +420,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         impersonateTenant,
         realtimeLogs,
         setRealtimeLogs,
+        unreadNotificationCount,
+        markAllNotificationsRead,
+        latestNotificationEvent,
         lastInstanceEvent,
         multiChipProgress,
         groupsSyncedTick,

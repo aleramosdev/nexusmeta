@@ -55,9 +55,9 @@ export const DEFAULT_SYSTEM_COMMANDS: DefaultCommandSeed[] = [
   { commandKey: 'ativacoes', triggerName: 'ativacoes', aliases: ['ativacao', 'modulos'], prefix: '!', permission: 'ADMINS', description: 'Lista e liga/desliga módulos diretamente pelo chat do grupo', category: 'geral', moduleKey: 'core' },
 
   // =========================================================================
-  // 2. GRUPO & EQUIPE (12)
+  // 2. GRUPO & EQUIPE (14)
   // =========================================================================
-  { commandKey: 'status', triggerName: 'status', aliases: ['estado', 'situacao'], prefix: '!', permission: 'ADMINS', description: 'Mostra o estado de proteções, IA, módulos e horários', category: 'grupo', moduleKey: 'moderation_core' },
+  { commandKey: 'status', triggerName: 'status', aliases: ['estado', 'situacao', 'diagnostico', 'saude', 'checkup', 'diag'], prefix: '!', permission: 'ADMINS', description: 'Mostra diagnóstico completo do grupo: proteções, bot admin, fuso, IA e módulos', category: 'grupo', moduleKey: 'moderation_core' },
   { commandKey: 'painel', triggerName: 'painel', aliases: ['dashboard', 'configbot'], prefix: '!', permission: 'ADMINS', description: 'Exibe resumo executivo, links do painel web e atalhos de gestão', category: 'grupo', moduleKey: 'moderation_core' },
   { commandKey: 'menuadmin', triggerName: 'menuadmin', aliases: ['adminmenu', 'miniapp', 'gestao'], prefix: '!', permission: 'ADMINS', description: 'Abre o Mini-App interativo exclusivo de administração do grupo', category: 'grupo', moduleKey: 'core' },
   { commandKey: 'bot', triggerName: 'bot', aliases: ['pausarbot', 'desativarbot', 'ativarbot', 'religarbot'], prefix: '!', permission: 'ADMINS', description: 'Liga ou desliga o bot somente neste grupo (!bot off|on|status)', category: 'grupo', moduleKey: 'core' },
@@ -76,12 +76,10 @@ export const DEFAULT_SYSTEM_COMMANDS: DefaultCommandSeed[] = [
   // 3. MODERAÇÃO & MUTES (10)
   // =========================================================================
   { commandKey: 'warns', triggerName: 'advertencias', aliases: ['faltas', 'pontos', 'warns', 'strikes'], prefix: '!', permission: 'ALL', description: 'Consulta a contagem de advertências de um membro', category: 'moderacao', moduleKey: 'moderation_core' },
-  { commandKey: 'ban', triggerName: 'banir', aliases: ['banimento', 'banirbl', 'ban'], prefix: '!', permission: 'ADMINS', description: 'Remove o membro marcado (use "ln" para Lista Negra)', category: 'moderacao', moduleKey: 'moderation_core', requiresBotAdmin: true },
-  { commandKey: 'kick', triggerName: 'expulsar', aliases: ['remover', 'retirar', 'kick'], prefix: '!', permission: 'ADMINS', description: 'Expulsa o membro marcado ou respondido do grupo', category: 'moderacao', moduleKey: 'moderation_core', requiresBotAdmin: true },
+  { commandKey: 'ban', triggerName: 'banir', aliases: ['expulsar', 'remover', 'retirar', 'kick', 'banimento', 'banirbl', 'ban'], prefix: '!', permission: 'ADMINS', description: 'Expulsa/remove o membro marcado (!banir / !expulsar — adicione "ln" para Lista Negra Global)', category: 'moderacao', moduleKey: 'moderation_core', requiresBotAdmin: true },
   { commandKey: 'warn', triggerName: 'advertir', aliases: ['notificar', 'falta', 'warn', 'strike'], prefix: '!', permission: 'ADMINS', description: 'Aplica uma advertência e remove ao atingir o limite', category: 'moderacao', moduleKey: 'moderation_core' },
-  { commandKey: 'unwarn', triggerName: 'desadvertir', aliases: ['perdoar', 'limparfalta', 'unwarn'], prefix: '!', permission: 'ADMINS', description: 'Remove 1 advertência do membro marcado', category: 'moderacao', moduleKey: 'moderation_core' },
+  { commandKey: 'unwarn', triggerName: 'desadvertir', aliases: ['perdoar', 'limparfalta', 'unwarn', 'limparfaltas', 'zerarfaltas', 'perdoartudo', 'zeraradvertencias'], prefix: '!', permission: 'ADMINS', description: 'Remove 1 advertência do membro (ou zera todas com !limparfaltas / !desadvertir @membro tudo)', category: 'moderacao', moduleKey: 'moderation_core' },
   { commandKey: 'apagar', triggerName: 'apagar', aliases: ['excluir', 'apagarmsg', 'del', 'delete'], prefix: '!', permission: 'ADMINS', description: 'Apaga a mensagem respondida no chat', category: 'moderacao', moduleKey: 'moderation_core', requiresBotAdmin: true },
-  { commandKey: 'zeraradvertencias', triggerName: 'limparfaltas', aliases: ['zerarfaltas', 'perdoartudo', 'zeraradvertencias'], prefix: '!', permission: 'ADMINS', description: 'Zera todas as advertências acumuladas de um membro', category: 'moderacao', moduleKey: 'moderation_core' },
   { commandKey: 'mute', triggerName: 'mutar', aliases: ['mute', 'silenciar'], prefix: '!', permission: 'ADMINS', description: 'Silencia um membro apagando mensagens temporariamente (!mutar @membro 15)', category: 'moderacao', moduleKey: 'moderation_core' },
   { commandKey: 'desmute', triggerName: 'desmutar', aliases: ['desmute'], prefix: '!', permission: 'ADMINS', description: 'Remove o silenciamento ativo de um membro', category: 'moderacao', moduleKey: 'moderation_core' },
   { commandKey: 'mutados', triggerName: 'mutados', aliases: ['silenciados'], prefix: '!', permission: 'ADMINS', description: 'Lista todos os membros atualmente silenciados no grupo', category: 'moderacao', moduleKey: 'moderation_core' },
@@ -112,7 +110,6 @@ export const DEFAULT_SYSTEM_COMMANDS: DefaultCommandSeed[] = [
   { commandKey: 'noturno', triggerName: 'noturno', aliases: ['modonoturno', 'dormir'], prefix: '!', permission: 'ADMINS', description: 'Agenda fechamento noturno (!noturno ligar 23:00 07:00)', category: 'automacao', moduleKey: 'night_mode' },
   { commandKey: 'apresentacao', triggerName: 'apresentacao', aliases: ['apresentar', 'boasvindas'], prefix: '!', permission: 'ADMINS', description: 'Configura apresentação obrigatória (!apresentacao ligar 120)', category: 'automacao', moduleKey: 'presentation' },
   { commandKey: 'stickercmd', triggerName: 'stickercmd', aliases: ['figcmd', 'figurinhacmd'], prefix: '!', permission: 'ADMINS', description: 'Vincula uma figurinha respondida a qualquer comando do bot', category: 'automacao', moduleKey: 'auto_sticker' },
-  { commandKey: 'figia', triggerName: 'figia', aliases: ['stickerai', 'figmodelo', 'figestilo'], prefix: '!', permission: 'ALL', description: 'Cria figurinha personalizada escolhendo modelo/estilo (!figia modelos)', category: 'diversao', moduleKey: 'auto_sticker' },
 
   // =========================================================================
   // 6. UTILIDADES, ANOTAÇÕES & AFK (5)
@@ -148,8 +145,6 @@ export const DEFAULT_SYSTEM_COMMANDS: DefaultCommandSeed[] = [
   { commandKey: 'namorar', triggerName: 'namorar', aliases: ['pediremnamoro'], prefix: '!', permission: 'ALL', description: 'Registra relacionamento de namoro com @membro no grupo', category: 'diversao', moduleKey: 'fun_social' },
   { commandKey: 'casar', triggerName: 'casar', aliases: ['casamento'], prefix: '!', permission: 'ALL', description: 'Oficializa casamento simbólico com @membro no grupo', category: 'diversao', moduleKey: 'fun_social' },
   { commandKey: 'divorciar', triggerName: 'divorciar', aliases: ['terminar'], prefix: '!', permission: 'ALL', description: 'Encerra seu relacionamento atual registrado no grupo', category: 'diversao', moduleKey: 'fun_social' },
-  { commandKey: 'beijar', triggerName: 'beijar', aliases: ['beijo'], prefix: '!', permission: 'ALL', description: 'Envia interação de beijo mencionando @membro', category: 'diversao', moduleKey: 'fun_social' },
-  { commandKey: 'abracar', triggerName: 'abracar', aliases: ['abraco'], prefix: '!', permission: 'ALL', description: 'Envia interação de abraço mencionando @membro', category: 'diversao', moduleKey: 'fun_social' },
   { commandKey: 'futebol', triggerName: 'futebol', aliases: ['jogoshoje', 'placar'], prefix: '!', permission: 'ALL', description: 'Mostra partidas e agenda de futebol do dia', category: 'diversao', moduleKey: 'fun_social' },
 
   // =========================================================================
@@ -179,9 +174,7 @@ export const DEFAULT_SYSTEM_COMMANDS: DefaultCommandSeed[] = [
   // =========================================================================
   { commandKey: 'minerar', triggerName: 'minerar', aliases: ['mina'], prefix: '!', permission: 'ALL', description: 'Escava minérios em busca de recompensas Gold (cooldown 5m)', category: 'rpg', moduleKey: 'economy_rpg' },
   { commandKey: 'pescar', triggerName: 'pescar', aliases: ['pesca'], prefix: '!', permission: 'ALL', description: 'Pesca peixes raros para venda instantânea no grupo', category: 'rpg', moduleKey: 'economy_rpg' },
-  { commandKey: 'plantar', triggerName: 'plantar', aliases: ['semente'], prefix: '!', permission: 'ALL', description: 'Planta sementes na sua fazenda (!plantar trigo|milho|morango)', category: 'rpg', moduleKey: 'economy_rpg' },
-  { commandKey: 'colher', triggerName: 'colher', aliases: ['colheita'], prefix: '!', permission: 'ALL', description: 'Colhe sua plantação pronta na fazenda com lucro', category: 'rpg', moduleKey: 'economy_rpg' },
-  { commandKey: 'fazenda', triggerName: 'fazenda', aliases: ['plantacao'], prefix: '!', permission: 'ALL', description: 'Mostra o status atual da sua horta e sementes disponíveis', category: 'rpg', moduleKey: 'economy_rpg' },
+  { commandKey: 'fazenda', triggerName: 'fazenda', aliases: ['plantacao', 'plantar', 'semente', 'colher', 'colheita'], prefix: '!', permission: 'ALL', description: 'Gerencia sua fazenda: ver status (!fazenda), plantar (!plantar trigo) ou colher (!colher)', category: 'rpg', moduleKey: 'economy_rpg' },
   { commandKey: 'dungeon', triggerName: 'dungeon', aliases: ['masmorra'], prefix: '!', permission: 'ALL', description: 'Enfrenta andares de dungeon com seu herói para ganhar Gold e ATK', category: 'rpg', moduleKey: 'economy_rpg' },
   { commandKey: 'arena', triggerName: 'arena', aliases: ['pvp', 'duelar'], prefix: '!', permission: 'ALL', description: 'Duelo PvP contra outro membro valendo ELO e moedas Gold', category: 'rpg', moduleKey: 'economy_rpg' },
   { commandKey: 'rpg', triggerName: 'rpg', aliases: ['heroi', 'classe', 'skins'], prefix: '!', permission: 'ALL', description: 'Abre sua ficha de RPG, escolhe classe, habilidades e equipamentos', category: 'rpg', moduleKey: 'economy_rpg' },
@@ -221,14 +214,13 @@ export const DEFAULT_SYSTEM_COMMANDS: DefaultCommandSeed[] = [
   { commandKey: 'printfake', triggerName: 'printfake', aliases: ['fakemsg', 'citacao'], prefix: '!', permission: 'ALL', description: 'Cria uma citação/print falso divertido (!printfake @membro | frase)', category: 'diversao', moduleKey: 'fun_social' },
   { commandKey: 'casal', triggerName: 'casal', aliases: ['ship', 'shippar'], prefix: '!', permission: 'ALL', description: 'Calcula afinidade de casal entre dois membros do grupo', category: 'diversao', moduleKey: 'fun_social' },
   { commandKey: 'top5', triggerName: 'top5', aliases: ['top3', 'rankzueiro'], prefix: '!', permission: 'ALL', description: 'Monta um Top 5 aleatório engraçado no grupo (!top5 mais ricos)', category: 'diversao', moduleKey: 'fun_social' },
-  { commandKey: 'tapa', triggerName: 'tapa', aliases: ['chute', 'cafune', 'dancar'], prefix: '!', permission: 'ALL', description: 'Interação animada de brincadeira mencionando @membro', category: 'diversao', moduleKey: 'fun_social' },
+  { commandKey: 'tapa', triggerName: 'tapa', aliases: ['beijar', 'beijo', 'abracar', 'abraco', 'chute', 'cafune', 'dancar'], prefix: '!', permission: 'ALL', description: 'Interação social animada mencionando @membro (!beijar, !abracar, !tapa, !chute, !cafune, !dancar)', category: 'diversao', moduleKey: 'fun_social' },
 
   // =========================================================================
-  // 14. MÍDIA, FIGURINHAS (!s, !ttp, !brat), EFEITOS, ÁUDIO & PESQUISA (9)
+  // 14. MÍDIA, FIGURINHAS (!s, !ttp/!brat), EFEITOS, ÁUDIO & PESQUISA (8)
   // =========================================================================
-  { commandKey: 'sticker', triggerName: 's', aliases: ['f', 'fig', 'sticker', 'figurinha'], prefix: '!', permission: 'ALL', description: 'Transforma imagem ou vídeo enviado/respondido em figurinha', category: 'midia', moduleKey: 'auto_sticker' },
-  { commandKey: 'ttp', triggerName: 'ttp', aliases: ['attp'], prefix: '!', permission: 'ALL', description: 'Cria figurinha estilizada a partir de qualquer texto (!ttp Olá)', category: 'midia', moduleKey: 'auto_sticker' },
-  { commandKey: 'brat', triggerName: 'brat', aliases: ['figbrat'], prefix: '!', permission: 'ALL', description: 'Cria figurinha estilo Brat verde neon com seu texto (!brat texto)', category: 'midia', moduleKey: 'auto_sticker' },
+  { commandKey: 'sticker', triggerName: 's', aliases: ['f', 'fig', 'sticker', 'figurinha', 'figia', 'stickerai', 'figmodelo', 'figestilo'], prefix: '!', permission: 'ALL', description: 'Cria figurinha de imagem/vídeo/texto escolhendo entre 8 estilos (!s modelos, !s neon, !s meme)', category: 'midia', moduleKey: 'auto_sticker' },
+  { commandKey: 'ttp', triggerName: 'ttp', aliases: ['attp', 'brat', 'figbrat'], prefix: '!', permission: 'ALL', description: 'Cria figurinha estilizada de texto (!ttp Olá, !attp Olá ou !brat texto verde neon)', category: 'midia', moduleKey: 'auto_sticker' },
   { commandKey: 'figpronta', triggerName: 'figmeme', aliases: ['figanime', 'figemoji', 'figdesenho', 'figraiva', 'figpronta'], prefix: '!', permission: 'ALL', description: 'Envia figurinhas prontas por categoria (anime, meme, emoji, desenho, raiva)', category: 'midia', moduleKey: 'auto_sticker' },
   { commandKey: 'efeito', triggerName: 'efeito', aliases: ['filtro', 'meme'], prefix: '!', permission: 'ALL', description: 'Aplica filtros (cinza, sepia, inverter, blur, espelhar, meme) na imagem', category: 'midia', moduleKey: 'auto_sticker' },
   { commandKey: 'play', triggerName: 'play', aliases: ['baixar', 'musica', 'download', 'yt', 'tiktok'], prefix: '!', permission: 'ALL', description: 'Busca e envia link/mídia de música ou vídeo (!play nome ou link)', category: 'midia', moduleKey: 'auto_sticker' },
@@ -237,12 +229,10 @@ export const DEFAULT_SYSTEM_COMMANDS: DefaultCommandSeed[] = [
   { commandKey: 'pesquisar', triggerName: 'pesquisar', aliases: ['busca', 'google', 'imagem'], prefix: '!', permission: 'ALL', description: 'Pesquisa rápida de conteúdo ou enciclopédia no chat (!pesquisar tema)', category: 'midia', moduleKey: 'auto_sticker' },
 
   // =========================================================================
-  // 15. GESTÃO DO DONO, ALUGUEL PIX, DIAGNÓSTICO, FUSO & CHANGELOGS (6)
+  // 15. GESTÃO DO DONO, ALUGUEL PIX, FUSO & CHANGELOGS (4)
   // =========================================================================
-  { commandKey: 'aluguel', triggerName: 'aluguel', aliases: ['vencimento', 'assinaturagrupo'], prefix: '!', permission: 'ADMINS', description: 'Mostra o vencimento e status do aluguel deste grupo', category: 'gestao', moduleKey: 'core' },
-  { commandKey: 'renovar', triggerName: 'renovar', aliases: ['pixaluguel', 'pagaraluguel'], prefix: '!', permission: 'ADMINS', description: 'Gera QR Code / Copia e Cola PIX para renovar o aluguel do grupo', category: 'gestao', moduleKey: 'core' },
+  { commandKey: 'aluguel', triggerName: 'aluguel', aliases: ['vencimento', 'assinaturagrupo', 'renovar', 'pixaluguel', 'pagaraluguel'], prefix: '!', permission: 'ADMINS', description: 'Consulta vencimento do aluguel ou gera PIX de renovação (!aluguel / !renovar)', category: 'gestao', moduleKey: 'core' },
   { commandKey: 'divulgar', triggerName: 'divulgar', aliases: ['transmissao', 'aviso_geral'], prefix: '!', permission: 'OWNER', description: 'Envia aviso/divulgação para os grupos administrados pelo bot', category: 'gestao', moduleKey: 'core' },
-  { commandKey: 'diagnostico', triggerName: 'diagnostico', aliases: ['saude', 'checkup', 'diag'], prefix: '!', permission: 'ADMINS', description: 'Mostra a saúde do bot, fuso horário e recursos ligados no grupo', category: 'gestao', moduleKey: 'core' },
   { commandKey: 'fuso', triggerName: 'fuso', aliases: ['horario', 'hora', 'timezone'], prefix: '!', permission: 'ALL', description: 'Mostra ou altera o fuso horário sincronizado do bot (!fuso America/Sao_Paulo)', category: 'gestao', moduleKey: 'core' },
   { commandKey: 'changelogs', triggerName: 'changelogs', aliases: ['novidades', 'versao', 'atualizacoes'], prefix: '!', permission: 'ALL', description: 'Exibe o que mudou nas últimas versões do NexusWA Bot', category: 'geral', moduleKey: 'core' },
   // === SUPER-UPGRADE v3: CLUBE VIP & NEXUSMIND IA ===
@@ -252,6 +242,30 @@ export const DEFAULT_SYSTEM_COMMANDS: DefaultCommandSeed[] = [
   { commandKey: 'memegrupo', triggerName: 'memegrupo', aliases: ['memeia', 'fazermeme'], prefix: '!', permission: 'ALL', description: 'Cria um meme + figurinha WebP usando memórias e momentos reais deste grupo', category: 'diversao', moduleKey: 'auto_sticker' },
   { commandKey: 'perfilia', triggerName: 'perfilia', aliases: ['meuperfilia', 'oqueiasabe'], prefix: '!', permission: 'ALL', description: 'Mostra o que a IA NexusMind aprendeu sobre você neste grupo', category: 'automacao', moduleKey: 'ai_chat' },
 ];
+
+export const DEPRECATED_MERGED_SYSTEM_KEYS = new Set([
+  'kick',
+  'zeraradvertencias',
+  'diagnostico',
+  'figia',
+  'brat',
+  'beijar',
+  'abracar',
+  'plantar',
+  'colher',
+  'renovar',
+]);
+
+const CONSOLIDATED_ALIAS_SYNC_KEYS = new Set([
+  'ban',
+  'unwarn',
+  'status',
+  'sticker',
+  'ttp',
+  'tapa',
+  'fazenda',
+  'aluguel',
+]);
 
 const LEGACY_ENGLISH_TRIGGERS = new Set([
   'ban',
@@ -332,6 +346,17 @@ class CommandService {
     const tombstones = new Set<string>(deletedKeys);
 
     let changed = false;
+
+    // Remove comandos nativos redundantes que foram unificados em comandos canônicos com aliases retrocompatíveis
+    for (const obsoleteKey of DEPRECATED_MERGED_SYSTEM_KEYS) {
+      const legacyRow = byKey.get(obsoleteKey);
+      if (legacyRow && legacyRow.is_system) {
+        await commandsRepository.deleteSystemCommandByKey(tenantId, obsoleteKey).catch(() => {});
+        byKey.delete(obsoleteKey);
+        changed = true;
+      }
+    }
+
     for (const c of DEFAULT_SYSTEM_COMMANDS) {
       const row = byKey.get(c.commandKey);
       if (!row) {
@@ -354,11 +379,22 @@ class CommandService {
       } else if (row.is_system) {
         const needsLegacyTranslation = LEGACY_ENGLISH_TRIGGERS.has(String(row.trigger_name)) || c.commandKey === 'menu';
         const needsModuleSync = !row.module_key || (row.module_key === 'core' && c.moduleKey !== 'core');
-        if (needsLegacyTranslation) {
+        let needsMergedAliasSync = false;
+        if (CONSOLIDATED_ALIAS_SYNC_KEYS.has(c.commandKey)) {
+          let existingAliases: string[] = [];
+          try {
+            existingAliases = JSON.parse(row.aliases_json || '[]');
+          } catch {}
+          const aliasSet = new Set(existingAliases.map((a) => String(a).toLowerCase()));
+          if (c.aliases.some((a) => !aliasSet.has(a.toLowerCase()))) {
+            needsMergedAliasSync = true;
+          }
+        }
+        if (needsLegacyTranslation || needsMergedAliasSync) {
           await commandsRepository.updateSystemCommandTranslation({
             id: row.id,
             tenantId,
-            triggerName: c.triggerName,
+            triggerName: needsLegacyTranslation ? c.triggerName : String(row.trigger_name || c.triggerName),
             aliasesJson: JSON.stringify(c.aliases),
             description: c.description,
             category: c.category,
