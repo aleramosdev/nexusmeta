@@ -180,8 +180,8 @@ class InstancesController {
       throw new NotFoundError('Chip não encontrado.');
     }
     try {
-      const count = await sessionManager.syncGroupsForInstance(String(req.params.id));
-      res.json({ success: true, count });
+      const report = await sessionManager.syncGroupsWithReport(String(req.params.id));
+      res.json({ success: true, count: report.totalGroups, ...report });
     } catch (err: any) {
       throw new ValidationError(err?.message || 'Erro ao sincronizar grupos do chip.');
     }
@@ -215,6 +215,7 @@ class InstancesController {
     await sessionManager.disconnectInstance(instanceId).catch(() => {});
     await clearInstanceAuthState(instanceId);
     await instancesRepository.deleteById(instanceId, tenantId);
+    await sessionManager.cleanupDeletedInstanceGroups(tenantId, instanceId).catch(() => {});
     res.json({ success: true });
   }
 

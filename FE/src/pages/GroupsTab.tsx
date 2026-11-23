@@ -179,14 +179,34 @@ export function GroupsTab({
     setSyncing(true);
     setFeedback(null);
     try {
-      const res = await apiFetch<{ chipsSynced: number; totalGroups: number }>('/api/groups/sync-all', {
+      const res = await apiFetch<{
+        chipsSynced: number;
+        totalGroups: number;
+        addedGroups?: number;
+        updatedGroups?: number;
+        removedGroups?: number;
+        removedCommunities?: number;
+        rateLimited?: boolean;
+        warning?: string;
+      }>('/api/groups/sync-all', {
         method: 'POST',
       });
       await loadData();
-      setFeedback({
-        type: 'ok',
-        text: `Sincronização concluída: ${res.totalGroups} grupo(s)/comunidade(s) atualizados em ${res.chipsSynced} chip(s).`,
-      });
+      if (res.rateLimited && res.warning) {
+        setFeedback({ type: 'err', text: res.warning });
+      } else {
+        const details: string[] = [];
+        if (res.addedGroups && res.addedGroups > 0) details.push(`+${res.addedGroups} novo(s)`);
+        if (res.removedGroups && res.removedGroups > 0) details.push(`-${res.removedGroups} removido(s)`);
+        if (res.removedCommunities && res.removedCommunities > 0) {
+          details.push(`-${res.removedCommunities} comunidade(s) encerrada(s)`);
+        }
+        const suffix = details.length > 0 ? ` (${details.join(', ')})` : '';
+        setFeedback({
+          type: 'ok',
+          text: `Sincronização concluída: ${res.totalGroups} grupo(s) ativo(s)${suffix} em ${res.chipsSynced} chip(s).`,
+        });
+      }
     } catch (err: any) {
       setFeedback({ type: 'err', text: err?.message || 'Erro ao sincronizar com o WhatsApp.' });
     } finally {

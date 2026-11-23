@@ -80,6 +80,7 @@ export async function apiFetch<T = any>(
   try {
     res = await fetch(path, {
       ...options,
+      cache: options.cache ?? 'no-store',
       credentials: options.credentials ?? 'include',
       headers,
       signal: options.signal || controller.signal,

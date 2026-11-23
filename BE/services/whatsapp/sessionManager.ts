@@ -103,6 +103,18 @@ const DEFAULT_CIRCULATION_CONFIG: MultiChipCirculationConfig = {
 
 const WARMUP_DAILY_CAPS = [30, 60, 120, 200, 300, 420];
 
+export interface SyncGroupsReport {
+  totalGroups: number;
+  addedGroups: number;
+  updatedGroups: number;
+  removedGroups: number;
+  removedCommunities: number;
+  adminGroups: number;
+  communitiesCount: number;
+  rateLimited?: boolean;
+  warning?: string;
+}
+
 class WhatsAppSessionManager {
   private instances = new Map<string, InstanceRuntime>();
   private aiCooldownMap = new Map<string, number>();
@@ -110,7 +122,7 @@ class WhatsAppSessionManager {
   private groupRawMessagesBuffer = new Map<string, any[]>();
   private recentJoinHandled = new Map<string, number>();
   private recentHistoryDelivery = new Map<string, number>();
-  private syncInFlight = new Map<string, Promise<number>>();
+  private syncInFlight = new Map<string, Promise<SyncGroupsReport>>();
   private lastGroupSyncAt = new Map<string, number>();
   private groupSyncCooldownUntil = new Map<string, number>();
   private suppressGroupSyncEventsUntil = new Map<string, number>();
@@ -1002,6 +1014,10 @@ class WhatsAppSessionManager {
   public async syncTenantConnectedInstances(tenantId: string): Promise<{
     chipsSynced: number;
     totalGroups: number;
+    addedGroups: number;
+    updatedGroups: number;
+    removedGroups: number;
+    removedCommunities: number;
     rateLimited?: boolean;
     warning?: string;
   }> {
@@ -1010,13 +1026,21 @@ class WhatsAppSessionManager {
     if (connected.length === 0) {
       throw new Error('Nenhum chip WhatsApp conectado neste workspace no momento.');
     }
-    let totalGroups = 0;
     let chipsSynced = 0;
+    let addedGroups = 0;
+    let updatedGroups = 0;
+    let removedGroups = 0;
+    let removedCommunities = 0;
     let rateLimited = false;
     for (const inst of connected) {
       try {
-        totalGroups += await this.syncGroupsForInstance(inst.id);
+        const rep = await this.syncGroupsWithReport(inst.id);
         chipsSynced++;
+        addedGroups += rep.addedGroups;
+        updatedGroups += rep.updatedGroups;
+        removedGroups += rep.removedGroups;
+        removedCommunities += rep.removedCommunities;
+        if (rep.rateLimited) rateLimited = true;
       } catch (err: any) {
         if (this.isRateOverlimitError(err)) {
           rateLimited = true;
@@ -1029,29 +1053,49 @@ class WhatsAppSessionManager {
       }
     }
 
+    const realTotalGroups = await groupsRepository.countTenantGroups(tenantId).catch(() => 0);
+
     if (rateLimited) {
-      const cachedCount = await groupsRepository.countTenantGroups(tenantId).catch(() => 0);
-      if (chipsSynced === 0 && cachedCount === 0) {
+      if (chipsSynced === 0 && realTotalGroups === 0) {
         throw new Error(
           'WhatsApp aplicou limite temporário (rate-overlimit) na consulta de grupos. Aguarde cerca de 60 segundos e tente novamente.'
         );
       }
       return {
         chipsSynced,
-        totalGroups: totalGroups || cachedCount,
+        totalGroups: realTotalGroups,
+        addedGroups,
+        updatedGroups,
+        removedGroups,
+        removedCommunities,
         rateLimited: true,
         warning:
           'WhatsApp aplicou limite temporário (rate-overlimit). Exibindo os grupos já sincronizados; aguarde ~60s para nova atualização completa.',
       };
     }
 
-    return { chipsSynced: connected.length, totalGroups };
+    return {
+      chipsSynced,
+      totalGroups: realTotalGroups,
+      addedGroups,
+      updatedGroups,
+      removedGroups,
+      removedCommunities,
+    };
   }
 
   public async syncGroupsForInstance(
     instanceId: string,
     options?: { silentRateLimit?: boolean }
   ): Promise<number> {
+    const rep = await this.syncGroupsWithReport(instanceId, options);
+    return rep.totalGroups;
+  }
+
+  public async syncGroupsWithReport(
+    instanceId: string,
+    options?: { silentRateLimit?: boolean }
+  ): Promise<SyncGroupsReport> {
     const existingFlight = this.syncInFlight.get(instanceId);
     if (existingFlight) {
       return existingFlight;
@@ -1067,7 +1111,7 @@ class WhatsAppSessionManager {
   private async executeSyncGroupsForInstance(
     instanceId: string,
     options?: { silentRateLimit?: boolean }
-  ): Promise<number> {
+  ): Promise<SyncGroupsReport> {
     const rt = await this.getRuntimeState(instanceId);
     if (!rt ||!rt.sock || rt.status!== 'connected') {
       throw new Error('Este chip não está conectado no momento.');
@@ -1078,7 +1122,17 @@ class WhatsAppSessionManager {
     if (now < cooldownUntil) {
       const secs = Math.max(1, Math.ceil((cooldownUntil - now) / 1000));
       if (options?.silentRateLimit) {
-        return await groupsRepository.countTenantGroups(rt.tenantId).catch(() => 0);
+        const cached = await groupsRepository.countTenantGroups(rt.tenantId).catch(() => 0);
+        return {
+          totalGroups: cached,
+          addedGroups: 0,
+          updatedGroups: 0,
+          removedGroups: 0,
+          removedCommunities: 0,
+          adminGroups: 0,
+          communitiesCount: 0,
+          rateLimited: true,
+        };
       }
       throw new Error(
         `WhatsApp em resfriamento anti-rate-limit (rate-overlimit). Aguarde ${secs}s antes de sincronizar novamente.`
@@ -1093,7 +1147,17 @@ class WhatsAppSessionManager {
       if (this.isRateOverlimitError(err)) {
         this.groupSyncCooldownUntil.set(instanceId, Date.now() + 60_000);
         if (options?.silentRateLimit) {
-          return await groupsRepository.countTenantGroups(rt.tenantId).catch(() => 0);
+          const cached = await groupsRepository.countTenantGroups(rt.tenantId).catch(() => 0);
+          return {
+            totalGroups: cached,
+            addedGroups: 0,
+            updatedGroups: 0,
+            removedGroups: 0,
+            removedCommunities: 0,
+            adminGroups: 0,
+            communitiesCount: 0,
+            rateLimited: true,
+          };
         }
         throw new Error(
           'WhatsApp retornou limite temporário (rate-overlimit). Aguarde ~60 segundos e tente novamente.'
@@ -1105,8 +1169,14 @@ class WhatsAppSessionManager {
     this.lastGroupSyncAt.set(instanceId, Date.now());
     this.suppressGroupSyncEventsUntil.set(instanceId, Date.now() + 5000);
     const groups = (Object.values(groupsObj || {}) as any[]).filter((g) => g?.id && g.id.endsWith('@g.us'));
+    const activeGroupJids = new Set<string>(groups.map((g) => String(g.id)));
     const myPhone = rt.userPhone || cleanJidDigits(rt.sock.user?.id || rt.sock.authState?.creds?.me?.id);
     const myLid = cleanJidDigits(rt.userLid || rt.sock.user?.lid || rt.sock.authState?.creds?.me?.lid);
+
+    // Instâncias válidas do workspace (para limpar referências a chips antigos já excluídos)
+    const tenantInstances = await instancesRepository.listByTenantOrdered(rt.tenantId).catch(() => []);
+    const validInstanceIds = new Set<string>(tenantInstances.map((i: any) => String(i.id)));
+    validInstanceIds.add(rt.id);
 
     // 1. Mapeia e cria/atualiza automaticamente Comunidades reais do WhatsApp
     const parentCommunityMap = new Map<string, string>(); // wa_parent_jid -> communities.id
@@ -1149,9 +1219,17 @@ class WhatsAppSessionManager {
       }
     }
 
-    // 2. Carrega participacoes previas de outros chips para consolidar multi-chip sem perder historico
+    // 2. Carrega participações prévias de outros chips para consolidar multi-chip E reconciliar grupos que o chip saiu
     const existingGroupRows = await groupsRepository.listExistingGroupsForSync(rt.tenantId);
-    const existingByJid = new Map<string, { communityId: string | null; chips: any[] }>();
+    const existingByJid = new Map<
+      string,
+      {
+        communityId: string | null;
+        waParentJid: string | null;
+        assignedInstanceId: string | null;
+        chips: any[];
+      }
+    >();
     for (const row of existingGroupRows) {
       let chips: any[] = [];
       try {
@@ -1159,11 +1237,16 @@ class WhatsAppSessionManager {
       } catch {}
       existingByJid.set(row.group_jid, {
         communityId: row.community_id || null,
+        waParentJid: row.wa_parent_jid || null,
+        assignedInstanceId: row.assigned_instance_id || null,
         chips: Array.isArray(chips) ? chips : [],
       });
     }
 
     let adminGroups = 0;
+    let addedGroups = 0;
+    let updatedGroups = 0;
+
     for (const g of groups) {
       let botIsAdmin = false;
       let botRole: 'OWNER' | 'ADMIN' | 'MEMBER' = 'MEMBER';
@@ -1213,9 +1296,16 @@ class WhatsAppSessionManager {
       const waParentJid: string | null = g.isCommunity ? g.id : g.linkedParent || null;
       const syncedCommId = waParentJid ? parentCommunityMap.get(waParentJid) || null : null;
       const existingInfo = existingByJid.get(g.id);
-      const effectiveCommunityId = syncedCommId || existingInfo?.communityId || null;
+      if (existingInfo) updatedGroups++;
+      else addedGroups++;
 
-      const prevChips = (existingInfo?.chips || []).filter((c: any) => c.instanceId !== rt.id);
+      // Se o grupo era vinculado a uma comunidade sincronizada do WhatsApp e saiu dela, desvincula; se era comunidade manual, preserva!
+      const detachedFromWaCommunity = Boolean(!waParentJid && existingInfo?.waParentJid);
+      const effectiveCommunityId = syncedCommId || (detachedFromWaCommunity ? null : existingInfo?.communityId || null);
+
+      const prevChips = (existingInfo?.chips || []).filter(
+        (c: any) => c?.instanceId && c.instanceId !== rt.id && validInstanceIds.has(String(c.instanceId))
+      );
       const nextChips = [
         ...prevChips,
         {
@@ -1226,10 +1316,9 @@ class WhatsAppSessionManager {
           isAdmin: botIsAdmin,
         },
       ];
-      this.groupParticipatingChips.set(
-        `${rt.tenantId}:${g.id}`,
-        nextChips.map((c: any) => String(c.instanceId)).filter(Boolean)
-      );
+      const nextChipIds = nextChips.map((c: any) => String(c.instanceId)).filter(Boolean);
+      this.groupParticipatingChips.set(`${rt.tenantId}:${g.id}`, nextChipIds);
+
       const anyChipAdmin = nextChips.some((c: any) => c.isAdmin);
       const effectiveRole: 'OWNER' | 'ADMIN' | 'MEMBER' =
         botRole === 'OWNER' || nextChips.some((c: any) => c.botRole === 'OWNER')
@@ -1238,12 +1327,16 @@ class WhatsAppSessionManager {
           ? 'ADMIN'
           : 'MEMBER';
 
+      const currentAssignedStillInGroup =
+        existingInfo?.assignedInstanceId && nextChipIds.includes(existingInfo.assignedInstanceId);
+
       const defaultCfgJson = JSON.stringify(createDefaultGroupConfig());
       await groupsRepository.upsertSyncedGroup({
         tenantId: rt.tenantId,
         groupJid: g.id,
         communityId: effectiveCommunityId,
         waParentJid,
+        clearCommunityIfDetached: detachedFromWaCommunity,
         isCommunity: Boolean(g.isCommunity),
         isCommunityAnnounce: Boolean(g.isCommunityAnnounce),
         name: String(g.subject || 'Grupo Sem Nome').slice(0, 250),
@@ -1251,6 +1344,7 @@ class WhatsAppSessionManager {
         participantsCount: Array.isArray(g.participants) ? g.participants.length : 0,
         adminsCount,
         assignedInstanceId: rt.id,
+        forceAssignedInstance: !currentAssignedStillInGroup,
         botIsAdmin: anyChipAdmin,
         botRole: effectiveRole,
         isLocked: Boolean(g.announce),
@@ -1259,22 +1353,87 @@ class WhatsAppSessionManager {
       });
     }
 
+    // 3. RECONCILIAÇÃO / LIMPEZA: remove este chip dos grupos que não vieram mais do WhatsApp e apaga grupos dos quais nenhum chip participa mais!
+    const groupJidsToDelete: string[] = [];
+    for (const row of existingGroupRows) {
+      if (activeGroupJids.has(row.group_jid)) continue;
+
+      let prevChips: any[] = [];
+      try {
+        const parsed = JSON.parse(row.participating_instances_json || '[]');
+        if (Array.isArray(parsed)) prevChips = parsed;
+      } catch {}
+
+      const remainingChips = prevChips.filter(
+        (c: any) => c?.instanceId && String(c.instanceId) !== rt.id && validInstanceIds.has(String(c.instanceId))
+      );
+
+      if (remainingChips.length === 0) {
+        groupJidsToDelete.push(row.group_jid);
+        this.groupParticipatingChips.delete(`${rt.tenantId}:${row.group_jid}`);
+      } else {
+        const remIds = remainingChips.map((c: any) => String(c.instanceId));
+        this.groupParticipatingChips.set(`${rt.tenantId}:${row.group_jid}`, remIds);
+        const anyAdmin = remainingChips.some((c: any) => Boolean(c.isAdmin));
+        const nextRole: 'OWNER' | 'ADMIN' | 'MEMBER' = remainingChips.some((c: any) => c.botRole === 'OWNER')
+          ? 'OWNER'
+          : anyAdmin
+          ? 'ADMIN'
+          : 'MEMBER';
+        const nextAssigned =
+          row.assigned_instance_id && remIds.includes(row.assigned_instance_id)
+            ? row.assigned_instance_id
+            : remIds[0] || null;
+        await groupsRepository.updateGroupParticipationAfterChipLeft({
+          tenantId: rt.tenantId,
+          groupJid: row.group_jid,
+          participatingInstancesJson: JSON.stringify(remainingChips),
+          botIsAdmin: anyAdmin,
+          botRole: nextRole,
+          assignedInstanceId: nextAssigned,
+        });
+      }
+    }
+
+    const removedGroups = await groupsRepository.deleteGroupsByJids(rt.tenantId, groupJidsToDelete);
+    const removedCommunities = await groupsRepository.deleteEmptySyncedCommunities(
+      rt.tenantId,
+      Array.from(communityCandidates.keys())
+    );
+
     realtimeHub.emit(rt.tenantId, 'groups_synced', {
       instanceId: rt.id,
       instanceName: rt.name,
       count: groups.length,
+      addedGroups,
+      updatedGroups,
+      removedGroups,
+      removedCommunities,
       communitiesCount: communityCandidates.size,
       adminGroups,
     });
+
+    const pruneSummary =
+      removedGroups > 0 || removedCommunities > 0
+        ? ` | Removidos: ${removedGroups} grupo(s) saído(s)${removedCommunities > 0 ? ` e ${removedCommunities} comunidade(s) vazia(s)` : ''}`
+        : '';
 
     await logService.record({
       tenantId: rt.tenantId,
       instanceId: rt.id,
       category: 'connection',
       severity: 'info',
-      title: `Sincronização concluída: ${groups.length} grupo(s) e ${communityCandidates.size} comunidade(s) mapeados (${adminGroups} como Admin) pelo chip "${rt.name}"`,
+      title: `Sincronização concluída: ${groups.length} grupo(s) ativo(s) (+${addedGroups} novo(s), ${adminGroups} Admin)${pruneSummary} pelo chip "${rt.name}"`,
       actionTaken: 'groups_synced',
-      details: { count: groups.length, communitiesCount: communityCandidates.size, adminGroups },
+      details: {
+        count: groups.length,
+        addedGroups,
+        updatedGroups,
+        removedGroups,
+        removedCommunities,
+        communitiesCount: communityCandidates.size,
+        adminGroups,
+      },
     });
 
     // Verifica e aprova solicitações de entrada pendentes imediatamente após sincronizar grupos
@@ -1284,7 +1443,138 @@ class WhatsAppSessionManager {
       });
     }, 2500);
 
-    return groups.length;
+    return {
+      totalGroups: groups.length,
+      addedGroups,
+      updatedGroups,
+      removedGroups,
+      removedCommunities,
+      adminGroups,
+      communitiesCount: communityCandidates.size,
+    };
+  }
+
+  public async pruneChipFromGroup(
+    tenantId: string,
+    instanceId: string,
+    groupJid: string
+  ): Promise<{ removedGroup: boolean; removedCommunities: number }> {
+    const row = await groupsRepository.findGroupForChipPrune(tenantId, groupJid).catch(() => null);
+    if (!row) return { removedGroup: false, removedCommunities: 0 };
+
+    const tenantInstances = await instancesRepository.listByTenantOrdered(tenantId).catch(() => []);
+    const validInstanceIds = new Set<string>(tenantInstances.map((i: any) => String(i.id)));
+
+    let prevChips: any[] = [];
+    try {
+      const parsed = JSON.parse(row.participating_instances_json || '[]');
+      if (Array.isArray(parsed)) prevChips = parsed;
+    } catch {}
+
+    const remainingChips = prevChips.filter(
+      (c: any) => c?.instanceId && String(c.instanceId) !== instanceId && validInstanceIds.has(String(c.instanceId))
+    );
+
+    if (remainingChips.length === 0) {
+      await groupsRepository.deleteGroupsByJids(tenantId, [groupJid]);
+      this.groupParticipatingChips.delete(`${tenantId}:${groupJid}`);
+      const removedCommunities = await groupsRepository.deleteEmptySyncedCommunities(tenantId, []).catch(() => 0);
+      realtimeHub.emit(tenantId, 'groups_synced', {
+        instanceId,
+        removedGroups: 1,
+        removedCommunities,
+        reason: 'bot_left_group',
+      });
+      await logService
+        .record({
+          tenantId,
+          instanceId,
+          category: 'connection',
+          severity: 'info',
+          groupJid,
+          groupName: row.name,
+          title: `Grupo "${row.name}" removido automaticamente do painel (chip saiu/removido no WhatsApp)`,
+          actionTaken: 'group_pruned_on_leave',
+        })
+        .catch(() => {});
+      return { removedGroup: true, removedCommunities };
+    }
+
+    const remIds = remainingChips.map((c: any) => String(c.instanceId));
+    this.groupParticipatingChips.set(`${tenantId}:${groupJid}`, remIds);
+    const anyAdmin = remainingChips.some((c: any) => Boolean(c.isAdmin));
+    const nextRole: 'OWNER' | 'ADMIN' | 'MEMBER' = remainingChips.some((c: any) => c.botRole === 'OWNER')
+      ? 'OWNER'
+      : anyAdmin
+      ? 'ADMIN'
+      : 'MEMBER';
+    const nextAssigned =
+      row.assigned_instance_id && remIds.includes(row.assigned_instance_id)
+        ? row.assigned_instance_id
+        : remIds[0] || null;
+    await groupsRepository.updateGroupParticipationAfterChipLeft({
+      tenantId,
+      groupJid,
+      participatingInstancesJson: JSON.stringify(remainingChips),
+      botIsAdmin: anyAdmin,
+      botRole: nextRole,
+      assignedInstanceId: nextAssigned,
+    });
+    realtimeHub.emit(tenantId, 'groups_synced', { instanceId, reason: 'chip_left_group' });
+    return { removedGroup: false, removedCommunities: 0 };
+  }
+
+  public async cleanupDeletedInstanceGroups(tenantId: string, deletedInstanceId: string): Promise<number> {
+    this.instances.delete(deletedInstanceId);
+    const existingRows = await groupsRepository.listExistingGroupsForSync(tenantId).catch(() => []);
+    const tenantInstances = await instancesRepository.listByTenantOrdered(tenantId).catch(() => []);
+    const validInstanceIds = new Set<string>(tenantInstances.map((i: any) => String(i.id)));
+
+    const toDelete: string[] = [];
+    for (const row of existingRows) {
+      let prevChips: any[] = [];
+      try {
+        const parsed = JSON.parse(row.participating_instances_json || '[]');
+        if (Array.isArray(parsed)) prevChips = parsed;
+      } catch {}
+
+      const hadDeleted =
+        row.assigned_instance_id === deletedInstanceId ||
+        prevChips.some((c: any) => String(c?.instanceId) === deletedInstanceId);
+      if (!hadDeleted) continue;
+
+      const remaining = prevChips.filter(
+        (c: any) => c?.instanceId && String(c.instanceId) !== deletedInstanceId && validInstanceIds.has(String(c.instanceId))
+      );
+      if (remaining.length === 0) {
+        toDelete.push(row.group_jid);
+        this.groupParticipatingChips.delete(`${tenantId}:${row.group_jid}`);
+      } else {
+        const remIds = remaining.map((c: any) => String(c.instanceId));
+        this.groupParticipatingChips.set(`${tenantId}:${row.group_jid}`, remIds);
+        const anyAdmin = remaining.some((c: any) => Boolean(c.isAdmin));
+        const nextRole: 'OWNER' | 'ADMIN' | 'MEMBER' = remaining.some((c: any) => c.botRole === 'OWNER')
+          ? 'OWNER'
+          : anyAdmin
+          ? 'ADMIN'
+          : 'MEMBER';
+        await groupsRepository.updateGroupParticipationAfterChipLeft({
+          tenantId,
+          groupJid: row.group_jid,
+          participatingInstancesJson: JSON.stringify(remaining),
+          botIsAdmin: anyAdmin,
+          botRole: nextRole,
+          assignedInstanceId: remIds[0] || null,
+        });
+      }
+    }
+
+    const removed = await groupsRepository.deleteGroupsByJids(tenantId, toDelete);
+    await groupsRepository.deleteEmptySyncedCommunities(tenantId, []).catch(() => 0);
+    if (removed > 0 || toDelete.length > 0) {
+      realtimeHub.emit(tenantId, 'groups_synced', { removedGroups: removed, reason: 'instance_deleted' });
+    }
+    return removed;
   }
 
   /**
@@ -2212,6 +2502,25 @@ class WhatsAppSessionManager {
   private async handleParticipantsUpdate(rt: InstanceRuntime, update: any): Promise<void> {
     const { id: groupJid, action, participants } = update;
     if (!groupJid ||!groupJid.endsWith('@g.us') ||!Array.isArray(participants)) return;
+
+    // Se o próprio chip saiu ou foi removido do grupo no WhatsApp, remove imediatamente do painel mesmo se o bot estiver pausado
+    if (action === 'remove') {
+      const myPhone = rt.userPhone || cleanJidDigits(rt.sock?.user?.id || rt.sock?.authState?.creds?.me?.id);
+      const myLid = cleanJidDigits(rt.userLid || rt.sock?.user?.lid || rt.sock?.authState?.creds?.me?.lid);
+      const botWasRemoved = participants.some((rawP: any) => {
+        const pId = typeof rawP === 'string' ? rawP : rawP?.id || rawP?.jid || rawP?.lid || '';
+        const pPhone = typeof rawP === 'object' ? cleanJidDigits(rawP?.phoneNumber || rawP?.pn || '') : '';
+        const pDigits = cleanJidDigits(pId);
+        return Boolean(
+          (myPhone && (pDigits === myPhone || pPhone === myPhone)) ||
+            (myLid && pDigits === myLid)
+        );
+      });
+      if (botWasRemoved) {
+        await this.pruneChipFromGroup(rt.tenantId, rt.id, groupJid).catch(() => {});
+        return;
+      }
+    }
 
     const group = await getGroupRecord(rt.tenantId, groupJid);
     if (!group || !group.config.botEnabled) return;

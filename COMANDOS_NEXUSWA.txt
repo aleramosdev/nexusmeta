@@ -1,0 +1,1149 @@
+================================================================================
+              NEXUSWA — CATÁLOGO COMPLETO DE COMANDOS DO WHATSAPP
+================================================================================
+Gerado automaticamente a partir do código-fonte oficial do NexusWA.
+Total de comandos nativos registrados: 148
+Dica: Use Ctrl+F para pesquisar por nome do comando, alias, categoria ou função.
+Prefixo padrão: ! (também aceita / . # em comandos de emergência).
+
+--------------------------------------------------------------------------------
+ÍNDICE RÁPIDO (PESQUISA DIRETA POR GATILHO)
+--------------------------------------------------------------------------------
+!abracar               [TODOS]  Envia interação de abraço mencionando @membro  | Aliases: !abraco
+!abrir                 [ADMIN]  Reabre o grupo para mensagens de todos os membros  | Aliases: !liberar, !destrancar, !unlock
+!adivinha              [TODOS]  Adivinhe o número secreto de 1 a 10 (!adivinha 7)  | Aliases: !numero
+!advertencias          [TODOS]  Consulta a contagem de advertências de um membro  | Aliases: !faltas, !pontos, !warns, !strikes
+!advertir              [ADMIN]  Aplica uma advertência e remove ao atingir o limite  | Aliases: !notificar, !falta, !warn, !strike
+!afk                   [TODOS]  Define seu status como ausente com motivo personalizado  | Aliases: !ausente
+!akinator              [TODOS]  O gênio tenta adivinhar o personagem em que você está pensando  | Aliases: !genio
+!aluguel               [ADMIN]  Mostra o vencimento e status do aluguel deste grupo  | Aliases: !vencimento, !assinaturagrupo
+!anagrama              [TODOS]  Desembaralhe as letras para descobrir a palavra oculta
+!anotar                [ADMIN]  Salva ou atualiza anotação rápida (!anotar titulo | conteúdo)  | Aliases: !salvarnota
+!antiflood             [ADMIN]  Liga ou desliga proteção contra rajada de mensagens  | Aliases: !rajada, !travaspam
+!antilink              [ADMIN]  Define nível do bloqueio (!antilink desligado|grupos|liberados|tudo)  | Aliases: !links, !travarlinks
+!apagar                [ADMIN]  Apaga a mensagem respondida no chat  | Aliases: !excluir, !apagarmsg, !del, !delete
+!apresentacao          [ADMIN]  Configura apresentação obrigatória (!apresentacao ligar 120)  | Aliases: !apresentar, !boasvindas
+!aprovar               [ADMIN]  Aprova apresentação de membro ou ticket REV-XXXX  | Aliases: !aprovado, !aceitar
+!arena                 [TODOS]  Duelo PvP contra outro membro valendo ELO e moedas Gold  | Aliases: !pvp, !duelar
+!ativacoes             [ADMIN]  Lista e liga/desliga módulos diretamente pelo chat do grupo  | Aliases: !ativacao, !modulos
+!aviator               [TODOS]  Aposta multiplicadora estilo crash (!aviator 50 2.5)  | Aliases: !aviao, !crash
+!banir                 [ADMIN]  Remove o membro marcado (use "ln" para Lista Negra)  | Aliases: !banimento, !banirbl, !ban
+!beijar                [TODOS]  Envia interação de beijo mencionando @membro  | Aliases: !beijo
+!bicho                 [TODOS]  Aposta nos 25 animais do Jogo do Bicho (!bicho leao 50)  | Aliases: !jogodobicho
+!bingo                 [TODOS]  Sorteia cartela rápida de Bingo valendo Gold (!bingo 50)  | Aliases: !cartela
+!blackjack             [TODOS]  Joga Blackjack 21 contra a banca valendo Gold (!blackjack 50)  | Aliases: !21, !vinteeum
+!bloquear              [ADMIN]  Bloqueia mídia em revisão (!bloquear REV-XXXX [banir])  | Aliases: !rejeitar, !recusar
+!boss                  [TODOS]  Ataca o Chefe diário do grupo em raid cooperativa valendo Gold  | Aliases: !chefe, !raid
+!bot                   [ADMIN]  Liga ou desliga o bot somente neste grupo (!bot off|on|status)  | Aliases: !pausarbot, !desativarbot, !ativarbot, !religarbot
+!brat                  [TODOS]  Cria figurinha estilo Brat verde neon com seu texto (!brat texto)  | Aliases: !figbrat
+!caixa                 [TODOS]  Abre caixa misteriosa com multiplicadores (!caixa 2 50)  | Aliases: !caixamisteriosa
+!caracoroa             [TODOS]  Joga cara ou coroa instantaneamente no chat  | Aliases: !moeda
+!casal                 [TODOS]  Calcula afinidade de casal entre dois membros do grupo  | Aliases: !ship, !shippar
+!casar                 [TODOS]  Oficializa casamento simbólico com @membro no grupo  | Aliases: !casamento
+!changelogs            [TODOS]  Exibe o que mudou nas últimas versões do NexusWA Bot  | Aliases: !novidades, !versao, !atualizacoes
+!charada               [TODOS]  Lança ou responde uma charada no grupo valendo prêmio  | Aliases: !enigma
+!chuva                 [TODOS]  Faz chover moedas Gold para os membros ativos no chat  | Aliases: !chuvagold, !rain
+!cofre                 [TODOS]  Consulta ou doa moedas para o Cofre Comunitário do grupo  | Aliases: !pote
+!colher                [TODOS]  Colhe sua plantação pronta na fazenda com lucro  | Aliases: !colheita
+!comandos              [TODOS]  Mostra a lista completa de comandos ativos do grupo  | Aliases: !comando, !ajuda, !lista, !opcoes, !menu, !help, !cmds
+!comprar               [TODOS]  Abre a loja do grupo ou compra item (!comprar escudo)  | Aliases: !loja, !shop
+!conquistas            [TODOS]  Exibe suas medalhas e conquistas desbloqueadas no grupo  | Aliases: !medalhas, !trofeus
+!corrida               [TODOS]  Aposta em corrida rápida no grupo (!corrida 1 50)  | Aliases: !cavalos
+!craft                 [TODOS]  Transforma recursos e moedas em equipamentos na Forja  | Aliases: !forjar, !forja
+!daily                 [TODOS]  Resgata sua recompensa diária e restaura energia  | Aliases: !diaria, !resgatar
+!damas                 [TODOS]  Desafio rápido de Damas contra outro membro (!damas @membro)  | Aliases: !tabuleiro
+!delnota               [ADMIN]  Exclui uma anotação salva (!delnota titulo)  | Aliases: !apagarnota, !removernota
+!depositar             [TODOS]  Transfere moedas da carteira para proteção no banco  | Aliases: !dep
+!desadvertir           [ADMIN]  Remove 1 advertência do membro marcado  | Aliases: !perdoar, !limparfalta, !unwarn
+!desmutar              [ADMIN]  Remove o silenciamento ativo de um membro  | Aliases: !desmute
+!diagnostico           [ADMIN]  Mostra a saúde do bot, fuso horário e recursos ligados no grupo  | Aliases: !saude, !checkup, !diag
+!divorciar             [TODOS]  Encerra seu relacionamento atual registrado no grupo  | Aliases: !terminar
+!divulgar              [DONO]   Envia aviso/divulgação para os grupos administrados pelo bot  | Aliases: !transmissao, !aviso_geral
+!double                [TODOS]  Roleta de cores vermelho (2x), preto (2x) ou branco (5x)  | Aliases: !blaze
+!duelo                 [TODOS]  Desafio 1 contra 1 apostando moedas Gold (!duelo @membro 50)  | Aliases: !apostar, !x1
+!dungeon               [TODOS]  Enfrenta andares de dungeon com seu herói para ganhar Gold e ATK  | Aliases: !masmorra
+!efeito                [TODOS]  Aplica filtros (cinza, sepia, inverter, blur, espelhar, meme) na imagem  | Aliases: !filtro, !meme
+!emojigold             [ADMIN]  Lança manualmente o desafio relâmpago de Emoji Gold no grupo  | Aliases: !desafioemoji
+!emprestimo            [TODOS]  Solicita ou quita empréstimo no banco do grupo  | Aliases: !credito, !emprestar
+!energia               [TODOS]  Mostra sua energia atual para ações de trabalho e RPG  | Aliases: !stamina
+!equipe                [ADMIN]  Envia alerta prioritário para o grupo da administração  | Aliases: !chamaradm, !socorro, !staff
+!eu                    [TODOS]  Mostra mensagens, advertências, XP e saldo no grupo  | Aliases: !perfil, !meustatus, !meuperfil
+!eununca               [TODOS]  Sorteia uma rodada clássica de "Eu Nunca..." para o grupo  | Aliases: !eujaeununca
+!expulsar              [ADMIN]  Expulsa o membro marcado ou respondido do grupo  | Aliases: !remover, !retirar, !kick
+!fazenda               [TODOS]  Mostra o status atual da sua horta e sementes disponíveis  | Aliases: !plantacao
+!fechar                [ADMIN]  Fecha o grupo permitindo mensagens apenas de admins  | Aliases: !trancar, !lock
+!figia                 [TODOS]  Cria figurinha personalizada escolhendo modelo/estilo (!figia modelos)  | Aliases: !stickerai, !figmodelo, !figestilo
+!figmeme               [TODOS]  Envia figurinhas prontas por categoria (anime, meme, emoji, desenho, raiva)  | Aliases: !figanime, !figemoji, !figdesenho, !figraiva, !figpronta
+!forca                 [TODOS]  Inicia ou joga uma rodada de Jogo da Forca no chat
+!fuso                  [TODOS]  Mostra ou altera o fuso horário sincronizado do bot (!fuso America/Sao_Paulo)  | Aliases: !horario, !hora, !timezone
+!futebol               [TODOS]  Mostra partidas e agenda de futebol do dia  | Aliases: !jogoshoje, !placar
+!gartic                [TODOS]  Adivinhe a palavra a partir da dica temática (!gartic palpite)  | Aliases: !desenho, !dica
+!gold                  [TODOS]  Consulta saldo na carteira, banco e energia na Economia Gold  | Aliases: !saldo, !carteira
+!ia                    [ADMIN]  Liga ou desliga a IA no grupo (!ia ligar|desligar)  | Aliases: !robo, !inteligencia
+!inativos              [ADMIN]  Lista membros inativos segundo dias e mínimo de mensagens  | Aliases: !fantasmas
+!info                  [TODOS]  Exibe resumo do grupo, comunidade e administradores  | Aliases: !sobre, !grupo, !infogrupo
+!internacional         [ADMIN]  Liga ou desliga o bloqueio de números estrangeiros  | Aliases: !ddi, !estrangeiros
+!investir              [TODOS]  Aplica ou resgata moedas com rendimento automático  | Aliases: !aplicar, !rendimento
+!isentar               [ADMIN]  Isenta um membro da obrigatoriedade de apresentação  | Aliases: !isento, !dispensar
+!jackpot               [TODOS]  Gira o Mega Jackpot acumulado do grupo (!jackpot 50)  | Aliases: !acumulado
+!jogos                 [TODOS]  Lista e busca nos 216 jogos HTML5 interativos no navegador  | Aliases: !arcade, !games
+!letra                 [TODOS]  Pesquisa a letra ou informações de uma música (!letra artista - música)  | Aliases: !lyrics
+!limparfaltas          [ADMIN]  Zera todas as advertências acumuladas de um membro  | Aliases: !zerarfaltas, !perdoartudo, !zeraradvertencias
+!link                  [ADMIN]  Gera e exibe o link oficial de convite do grupo  | Aliases: !convite, !linkconvite, !linkgrupo
+!listabranca           [ADMIN]  Autoriza número internacional/exceção na Lista Branca  | Aliases: !lb, !liberarnumero, !whitelist, !wl
+!listanegra            [ADMIN]  Adiciona número/usuário à Lista Negra Global e remove  | Aliases: !ln, !proibirnumero, !blacklist, !bl
+!loteria               [TODOS]  Compra bilhete ou realiza o sorteio da Loteria do grupo  | Aliases: !bilhete
+!medidor               [TODOS]  Calcula porcentagem aleatória em categorias de humor (!medidor sorte @membro)  | Aliases: !porcentagem
+!memegrupo             [TODOS]  Cria um meme + figurinha WebP usando memórias e momentos reais deste grupo  | Aliases: !memeia, !fazermeme
+!memorias              [TODOS]  Lista ou ensina uma memória individual da IA para este grupo (!lembrar fato)  | Aliases: !lembrar, !memoria, !cerebro, !nexusmind
+!menuadmin             [ADMIN]  Abre o Mini-App interativo exclusivo de administração do grupo  | Aliases: !adminmenu, !miniapp, !gestao
+!mercado               [TODOS]  Compra e vende itens entre membros do grupo (!mercado)  | Aliases: !market, !vender
+!minerar               [TODOS]  Escava minérios em busca de recompensas Gold (cooldown 5m)  | Aliases: !mina
+!missoes               [TODOS]  Exibe o progresso das suas missões diárias no grupo  | Aliases: !quests, !tarefas
+!momento               [TODOS]  Eterniza uma frase respondida no Hall da Fama ou lista momentos do grupo  | Aliases: !hall, !perola, !momentos
+!mutados               [ADMIN]  Lista todos os membros atualmente silenciados no grupo  | Aliases: !silenciados
+!mutar                 [ADMIN]  Silencia um membro apagando mensagens temporariamente (!mutar @membro 15)  | Aliases: !mute, !silenciar
+!namorar               [TODOS]  Registra relacionamento de namoro com @membro no grupo  | Aliases: !pediremnamoro
+!nota                  [TODOS]  Exibe uma anotação salva do grupo (!nota titulo)  | Aliases: !vernota
+!notas                 [TODOS]  Lista todas as anotações disponíveis neste grupo  | Aliases: !listarnotas
+!noturno               [ADMIN]  Agenda fechamento noturno (!noturno ligar 23:00 07:00)  | Aliases: !modonoturno, !dormir
+!painel                [ADMIN]  Exibe resumo executivo, links do painel web e atalhos de gestão  | Aliases: !dashboard, !configbot
+!panico                [DONO]   Desliga ou religa o bot em TODOS os grupos imediatamente (Kill Switch Geral)  | Aliases: !botgeral, !desativargeral, !retomargeral, !desativarpanico, !killswitch
+!participar            [TODOS]  Confirma sua participação no sorteio ativo do grupo  | Aliases: !entrarsorteio
+!pendentes             [ADMIN]  Lista membros aguardando apresentação no grupo  | Aliases: !aguardando, !fila
+!perfilia              [TODOS]  Mostra o que a IA NexusMind aprendeu sobre você neste grupo  | Aliases: !meuperfilia, !oqueiasabe
+!perfilzueiro          [TODOS]  Gera uma ficha divertida aleatória para você ou @membro  | Aliases: !ficha
+!perguntar             [TODOS]  Faz uma pergunta direta para a Inteligência Artificial  | Aliases: !pergunte, !responder, !ask
+!pescar                [TODOS]  Pesca peixes raros para venda instantânea no grupo  | Aliases: !pesca
+!pesquisar             [TODOS]  Pesquisa rápida de conteúdo ou enciclopédia no chat (!pesquisar tema)  | Aliases: !busca, !google, !imagem
+!pet                   [TODOS]  Adota, alimenta e treina seu mascote de batalha no RPG  | Aliases: !mascote
+!pixgold               [TODOS]  Transfere moedas da carteira para @membro (!pixgold @membro 50)  | Aliases: !doar, !transferirgold
+!plantar               [TODOS]  Planta sementes na sua fazenda (!plantar trigo|milho|morango)  | Aliases: !semente
+!play                  [TODOS]  Busca e envia link/mídia de música ou vídeo (!play nome ou link)  | Aliases: !baixar, !musica, !download, !yt, !tiktok
+!ppt                   [TODOS]  Pedra, Papel ou Tesoura contra o bot (!ppt pedra)  | Aliases: !jokenpo
+!printfake             [TODOS]  Cria uma citação/print falso divertido (!printfake @membro | frase)  | Aliases: !fakemsg, !citacao
+!promover              [ADMIN]  Promove o membro marcado a administrador do grupo  | Aliases: !tornaradm, !elevar
+!quiz                  [TODOS]  Perguntas e respostas rápidas no chat do grupo  | Aliases: !perguntaquiz
+!rankgold              [TODOS]  Exibe o ranking de riqueza (carteira + banco) do grupo  | Aliases: !topgold, !ricos
+!ranking               [TODOS]  Exibe rankings de mensagens, XP, diário, semanal ou Gold  | Aliases: !top, !ativos, !rank
+!rebaixar              [ADMIN]  Remove o cargo de administrador do membro marcado  | Aliases: !tiraradm, !removeradm
+!regras                [TODOS]  Exibe a descrição e regras oficiais do grupo  | Aliases: !normas, !diretrizes
+!removerlista          [ADMIN]  Remove um número da Lista Negra Global  | Aliases: !desbanir, !tirarln, !unblacklist, !unbl
+!renovar               [ADMIN]  Gera QR Code / Copia e Cola PIX para renovar o aluguel do grupo  | Aliases: !pixaluguel, !pagaraluguel
+!reportar              [TODOS]  Denuncia uma mensagem/membro para a equipe de administradores  | Aliases: !denunciar, !report
+!reset                 [ADMIN]  Reseta o link de convite deste grupo e gera um novo  | Aliases: !novolink, !resetar, !resetlink, !redefinirlink, !revogarlink
+!reset_todos           [ADMIN]  Reseta os links de todos os grupos e comunidades administradas  | Aliases: !resettodos, !resetartodos, !resetar_todos
+!resolver              [ADMIN]  Marca um ticket de denúncia REP-XXXX como resolvido ou descartado  | Aliases: !fecharreport, !resolvido
+!resumir               [TODOS]  Usa a IA para resumir os últimos assuntos do grupo  | Aliases: !resumochat, !sintese, !resumo
+!roletarussa           [TODOS]  Roleta russa aleatória de 1 em 6 chances no chat  | Aliases: !roleta
+!roubar                [TODOS]  Tenta assaltar a carteira de @membro (respeitando Escudo)  | Aliases: !assaltar
+!rpg                   [TODOS]  Abre sua ficha de RPG, escolhe classe, habilidades e equipamentos  | Aliases: !heroi, !classe, !skins
+!s                     [TODOS]  Transforma imagem ou vídeo enviado/respondido em figurinha  | Aliases: !f, !fig, !sticker, !figurinha
+!sacar                 [TODOS]  Retira moedas do banco para sua carteira no chat  | Aliases: !saque
+!slot                  [TODOS]  Caça-níqueis 3 rolos apostando moedas Gold (!slot 50)  | Aliases: !cacaniquel, !caca
+!sortear               [ADMIN]  Sorteia aleatoriamente o vencedor e encerra o sorteio  | Aliases: !finalizarsorteio
+!sorteio               [ADMIN]  Abre um novo sorteio oficial no grupo (!sorteio Prêmio)  | Aliases: !criarsorteio
+!status                [ADMIN]  Mostra o estado de proteções, IA, módulos e horários  | Aliases: !estado, !situacao
+!stickercmd            [ADMIN]  Vincula uma figurinha respondida a qualquer comando do bot  | Aliases: !figcmd, !figurinhacmd
+!tapa                  [TODOS]  Interação animada de brincadeira mencionando @membro  | Aliases: !chute, !cafune, !dancar
+!termo                 [TODOS]  Jogo diário de adivinhar palavras de 5 letras (!termo livro)  | Aliases: !wordle
+!teste                 [TODOS]  Verifica se o bot está ativo e o tempo de resposta  | Aliases: !ativo, !latencia, !sinal, !ping, !online
+!todos                 [ADMIN]  Menciona todos os membros do grupo em aviso oficial  | Aliases: !marcartodos, !geral, !all
+!top5                  [TODOS]  Monta um Top 5 aleatório engraçado no grupo (!top5 mais ricos)  | Aliases: !top3, !rankzueiro
+!torre                 [TODOS]  Escala andares da Torre Infinita com recompensas progressivas  | Aliases: !torreinfinita
+!trabalhar             [TODOS]  Trabalha no cargo atual para ganhar moedas Gold  | Aliases: !work, !emprego
+!ttp                   [TODOS]  Cria figurinha estilizada a partir de qualquer texto (!ttp Olá)  | Aliases: !attp
+!velha                 [TODOS]  Partida de Jogo da Velha contra um amigo no chat (!velha @membro)  | Aliases: !jogodavelha
+!vinganca              [TODOS]  Dá o troco contra o último membro que assaltou sua carteira  | Aliases: !revanche
+!vip                   [TODOS]  Exibe planos do Clube VIP com PIX automático ou validade do seu VIP  | Aliases: !assinar, !clubevip, !meuvip
+!voz                   [TODOS]  Converte texto ou aplica efeito de áudio no grupo (!voz texto)  | Aliases: !tts, !efeitoaudio, !falar
+
+================================================================================
+01. GERAL & SISTEMA (8 comandos)
+================================================================================
+
+Comando   : !ativacoes
+Aliases   : !ativacao, !modulos
+Permissão : ADMIN DO GRUPO
+Módulo    : core | Chave interna: ativacoes
+Descrição : Lista e liga/desliga módulos diretamente pelo chat do grupo
+
+Comando   : !changelogs
+Aliases   : !novidades, !versao, !atualizacoes
+Permissão : TODOS (Membros e Admins)
+Módulo    : core | Chave interna: changelogs
+Descrição : Exibe o que mudou nas últimas versões do NexusWA Bot
+
+Comando   : !comandos
+Aliases   : !comando, !ajuda, !lista, !opcoes, !menu, !help, !cmds
+Permissão : TODOS (Membros e Admins)
+Módulo    : core | Chave interna: menu
+Descrição : Mostra a lista completa de comandos ativos do grupo
+
+Comando   : !eu
+Aliases   : !perfil, !meustatus, !meuperfil
+Permissão : TODOS (Membros e Admins)
+Módulo    : leveling | Chave interna: meuperfil
+Descrição : Mostra mensagens, advertências, XP e saldo no grupo
+
+Comando   : !info
+Aliases   : !sobre, !grupo, !infogrupo
+Permissão : TODOS (Membros e Admins)
+Módulo    : core | Chave interna: infogrupo
+Descrição : Exibe resumo do grupo, comunidade e administradores
+
+Comando   : !ranking
+Aliases   : !top, !ativos, !rank
+Permissão : TODOS (Membros e Admins)
+Módulo    : leveling | Chave interna: ranking
+Descrição : Exibe rankings de mensagens, XP, diário, semanal ou Gold
+
+Comando   : !regras
+Aliases   : !normas, !diretrizes
+Permissão : TODOS (Membros e Admins)
+Módulo    : core | Chave interna: regras
+Descrição : Exibe a descrição e regras oficiais do grupo
+
+Comando   : !teste
+Aliases   : !ativo, !latencia, !sinal, !ping, !online
+Permissão : TODOS (Membros e Admins)
+Módulo    : core | Chave interna: ping
+Descrição : Verifica se o bot está ativo e o tempo de resposta
+
+================================================================================
+02. GRUPO (14 comandos)
+================================================================================
+
+Comando   : !abrir
+Aliases   : !liberar, !destrancar, !unlock
+Permissão : ADMIN DO GRUPO
+Módulo    : moderation_core | Chave interna: abrir
+Descrição : Reabre o grupo para mensagens de todos os membros
+
+Comando   : !bot
+Aliases   : !pausarbot, !desativarbot, !ativarbot, !religarbot
+Permissão : ADMIN DO GRUPO
+Módulo    : core | Chave interna: bot
+Descrição : Liga ou desliga o bot somente neste grupo (!bot off|on|status)
+
+Comando   : !equipe
+Aliases   : !chamaradm, !socorro, !staff
+Permissão : ADMIN DO GRUPO
+Módulo    : moderation_core | Chave interna: staff
+Descrição : Envia alerta prioritário para o grupo da administração
+
+Comando   : !fechar
+Aliases   : !trancar, !lock
+Permissão : ADMIN DO GRUPO
+Módulo    : moderation_core | Chave interna: fechar
+Descrição : Fecha o grupo permitindo mensagens apenas de admins
+
+Comando   : !inativos
+Aliases   : !fantasmas
+Permissão : ADMIN DO GRUPO
+Módulo    : inactivity | Chave interna: inativos
+Descrição : Lista membros inativos segundo dias e mínimo de mensagens
+
+Comando   : !link
+Aliases   : !convite, !linkconvite, !linkgrupo
+Permissão : ADMIN DO GRUPO
+Módulo    : moderation_core | Chave interna: linkgrupo
+Descrição : Gera e exibe o link oficial de convite do grupo
+
+Comando   : !menuadmin
+Aliases   : !adminmenu, !miniapp, !gestao
+Permissão : ADMIN DO GRUPO
+Módulo    : core | Chave interna: menuadmin
+Descrição : Abre o Mini-App interativo exclusivo de administração do grupo
+
+Comando   : !painel
+Aliases   : !dashboard, !configbot
+Permissão : ADMIN DO GRUPO
+Módulo    : moderation_core | Chave interna: painel
+Descrição : Exibe resumo executivo, links do painel web e atalhos de gestão
+
+Comando   : !promover
+Aliases   : !tornaradm, !elevar
+Permissão : ADMIN DO GRUPO
+Módulo    : moderation_core | Chave interna: promover
+Descrição : Promove o membro marcado a administrador do grupo
+
+Comando   : !rebaixar
+Aliases   : !tiraradm, !removeradm
+Permissão : ADMIN DO GRUPO
+Módulo    : moderation_core | Chave interna: rebaixar
+Descrição : Remove o cargo de administrador do membro marcado
+
+Comando   : !reset
+Aliases   : !novolink, !resetar, !resetlink, !redefinirlink, !revogarlink
+Permissão : ADMIN DO GRUPO
+Módulo    : moderation_core | Chave interna: revogarlink
+Descrição : Reseta o link de convite deste grupo e gera um novo
+
+Comando   : !reset_todos
+Aliases   : !resettodos, !resetartodos, !resetar_todos
+Permissão : ADMIN DO GRUPO
+Módulo    : moderation_core | Chave interna: resettodos
+Descrição : Reseta os links de todos os grupos e comunidades administradas
+
+Comando   : !status
+Aliases   : !estado, !situacao
+Permissão : ADMIN DO GRUPO
+Módulo    : moderation_core | Chave interna: status
+Descrição : Mostra o estado de proteções, IA, módulos e horários
+
+Comando   : !todos
+Aliases   : !marcartodos, !geral, !all
+Permissão : ADMIN DO GRUPO
+Módulo    : moderation_core | Chave interna: todos
+Descrição : Menciona todos os membros do grupo em aviso oficial
+
+================================================================================
+03. MODERAÇÃO & ADMINISTRAÇÃO DE GRUPOS (12 comandos)
+================================================================================
+
+Comando   : !advertencias
+Aliases   : !faltas, !pontos, !warns, !strikes
+Permissão : TODOS (Membros e Admins)
+Módulo    : moderation_core | Chave interna: warns
+Descrição : Consulta a contagem de advertências de um membro
+
+Comando   : !advertir
+Aliases   : !notificar, !falta, !warn, !strike
+Permissão : ADMIN DO GRUPO
+Módulo    : moderation_core | Chave interna: warn
+Descrição : Aplica uma advertência e remove ao atingir o limite
+
+Comando   : !apagar
+Aliases   : !excluir, !apagarmsg, !del, !delete
+Permissão : ADMIN DO GRUPO
+Módulo    : moderation_core | Chave interna: apagar
+Descrição : Apaga a mensagem respondida no chat
+
+Comando   : !banir
+Aliases   : !banimento, !banirbl, !ban
+Permissão : ADMIN DO GRUPO
+Módulo    : moderation_core | Chave interna: ban
+Descrição : Remove o membro marcado (use "ln" para Lista Negra)
+
+Comando   : !desadvertir
+Aliases   : !perdoar, !limparfalta, !unwarn
+Permissão : ADMIN DO GRUPO
+Módulo    : moderation_core | Chave interna: unwarn
+Descrição : Remove 1 advertência do membro marcado
+
+Comando   : !desmutar
+Aliases   : !desmute
+Permissão : ADMIN DO GRUPO
+Módulo    : moderation_core | Chave interna: desmute
+Descrição : Remove o silenciamento ativo de um membro
+
+Comando   : !expulsar
+Aliases   : !remover, !retirar, !kick
+Permissão : ADMIN DO GRUPO
+Módulo    : moderation_core | Chave interna: kick
+Descrição : Expulsa o membro marcado ou respondido do grupo
+
+Comando   : !limparfaltas
+Aliases   : !zerarfaltas, !perdoartudo, !zeraradvertencias
+Permissão : ADMIN DO GRUPO
+Módulo    : moderation_core | Chave interna: zeraradvertencias
+Descrição : Zera todas as advertências acumuladas de um membro
+
+Comando   : !mutados
+Aliases   : !silenciados
+Permissão : ADMIN DO GRUPO
+Módulo    : moderation_core | Chave interna: mutados
+Descrição : Lista todos os membros atualmente silenciados no grupo
+
+Comando   : !mutar
+Aliases   : !mute, !silenciar
+Permissão : ADMIN DO GRUPO
+Módulo    : moderation_core | Chave interna: mute
+Descrição : Silencia um membro apagando mensagens temporariamente (!mutar @membro 15)
+
+Comando   : !reportar
+Aliases   : !denunciar, !report
+Permissão : TODOS (Membros e Admins)
+Módulo    : moderation_core | Chave interna: reportar
+Descrição : Denuncia uma mensagem/membro para a equipe de administradores
+
+Comando   : !resolver
+Aliases   : !fecharreport, !resolvido
+Permissão : ADMIN DO GRUPO
+Módulo    : moderation_core | Chave interna: resolver
+Descrição : Marca um ticket de denúncia REP-XXXX como resolvido ou descartado
+
+================================================================================
+04. SEGURANÇA, EMERGÊNCIA & KILL SWITCH (8 comandos)
+================================================================================
+
+Comando   : !antiflood
+Aliases   : !rajada, !travaspam
+Permissão : ADMIN DO GRUPO
+Módulo    : anti_spam | Chave interna: antiflood
+Descrição : Liga ou desliga proteção contra rajada de mensagens
+
+Comando   : !antilink
+Aliases   : !links, !travarlinks
+Permissão : ADMIN DO GRUPO
+Módulo    : anti_spam | Chave interna: antilink
+Descrição : Define nível do bloqueio (!antilink desligado|grupos|liberados|tudo)
+
+Comando   : !bloquear
+Aliases   : !rejeitar, !recusar
+Permissão : ADMIN DO GRUPO
+Módulo    : shield_media | Chave interna: bloquear
+Descrição : Bloqueia mídia em revisão (!bloquear REV-XXXX [banir])
+
+Comando   : !internacional
+Aliases   : !ddi, !estrangeiros
+Permissão : ADMIN DO GRUPO
+Módulo    : shield_media | Chave interna: internacional
+Descrição : Liga ou desliga o bloqueio de números estrangeiros
+
+Comando   : !listabranca
+Aliases   : !lb, !liberarnumero, !whitelist, !wl
+Permissão : ADMIN DO GRUPO
+Módulo    : anti_spam | Chave interna: whitelist
+Descrição : Autoriza número internacional/exceção na Lista Branca
+
+Comando   : !listanegra
+Aliases   : !ln, !proibirnumero, !blacklist, !bl
+Permissão : ADMIN DO GRUPO
+Módulo    : anti_spam | Chave interna: blacklist
+Descrição : Adiciona número/usuário à Lista Negra Global e remove
+
+Comando   : !panico
+Aliases   : !botgeral, !desativargeral, !retomargeral, !desativarpanico, !killswitch
+Permissão : DONO / MULTI-DONOS
+Módulo    : core | Chave interna: panico
+Descrição : Desliga ou religa o bot em TODOS os grupos imediatamente (Kill Switch Geral)
+
+Comando   : !removerlista
+Aliases   : !desbanir, !tirarln, !unblacklist, !unbl
+Permissão : ADMIN DO GRUPO
+Módulo    : anti_spam | Chave interna: unblacklist
+Descrição : Remove um número da Lista Negra Global
+
+================================================================================
+05. AUTOMACAO (11 comandos)
+================================================================================
+
+Comando   : !apresentacao
+Aliases   : !apresentar, !boasvindas
+Permissão : ADMIN DO GRUPO
+Módulo    : presentation | Chave interna: apresentacao
+Descrição : Configura apresentação obrigatória (!apresentacao ligar 120)
+
+Comando   : !aprovar
+Aliases   : !aprovado, !aceitar
+Permissão : ADMIN DO GRUPO
+Módulo    : presentation | Chave interna: aprovar
+Descrição : Aprova apresentação de membro ou ticket REV-XXXX
+
+Comando   : !ia
+Aliases   : !robo, !inteligencia
+Permissão : ADMIN DO GRUPO
+Módulo    : ai_chat | Chave interna: ia
+Descrição : Liga ou desliga a IA no grupo (!ia ligar|desligar)
+
+Comando   : !isentar
+Aliases   : !isento, !dispensar
+Permissão : ADMIN DO GRUPO
+Módulo    : presentation | Chave interna: isentar
+Descrição : Isenta um membro da obrigatoriedade de apresentação
+
+Comando   : !memorias
+Aliases   : !lembrar, !memoria, !cerebro, !nexusmind
+Permissão : TODOS (Membros e Admins)
+Módulo    : ai_chat | Chave interna: memorias
+Descrição : Lista ou ensina uma memória individual da IA para este grupo (!lembrar fato)
+
+Comando   : !noturno
+Aliases   : !modonoturno, !dormir
+Permissão : ADMIN DO GRUPO
+Módulo    : night_mode | Chave interna: noturno
+Descrição : Agenda fechamento noturno (!noturno ligar 23:00 07:00)
+
+Comando   : !pendentes
+Aliases   : !aguardando, !fila
+Permissão : ADMIN DO GRUPO
+Módulo    : presentation | Chave interna: pendentes
+Descrição : Lista membros aguardando apresentação no grupo
+
+Comando   : !perfilia
+Aliases   : !meuperfilia, !oqueiasabe
+Permissão : TODOS (Membros e Admins)
+Módulo    : ai_chat | Chave interna: perfilia
+Descrição : Mostra o que a IA NexusMind aprendeu sobre você neste grupo
+
+Comando   : !perguntar
+Aliases   : !pergunte, !responder, !ask
+Permissão : TODOS (Membros e Admins)
+Módulo    : ai_chat | Chave interna: perguntar
+Descrição : Faz uma pergunta direta para a Inteligência Artificial
+
+Comando   : !resumir
+Aliases   : !resumochat, !sintese, !resumo
+Permissão : TODOS (Membros e Admins)
+Módulo    : ai_chat | Chave interna: resumir
+Descrição : Usa a IA para resumir os últimos assuntos do grupo
+
+Comando   : !stickercmd
+Aliases   : !figcmd, !figurinhacmd
+Permissão : ADMIN DO GRUPO
+Módulo    : auto_sticker | Chave interna: stickercmd
+Descrição : Vincula uma figurinha respondida a qualquer comando do bot
+
+================================================================================
+06. JOGOS, CASSINO, RPG & DIVERSÃO (33 comandos)
+================================================================================
+
+Comando   : !abracar
+Aliases   : !abraco
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_social | Chave interna: abracar
+Descrição : Envia interação de abraço mencionando @membro
+
+Comando   : !adivinha
+Aliases   : !numero
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_games | Chave interna: adivinha
+Descrição : Adivinhe o número secreto de 1 a 10 (!adivinha 7)
+
+Comando   : !akinator
+Aliases   : !genio
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_games | Chave interna: akinator
+Descrição : O gênio tenta adivinhar o personagem em que você está pensando
+
+Comando   : !anagrama
+Aliases   : (nenhum)
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_games | Chave interna: anagrama
+Descrição : Desembaralhe as letras para descobrir a palavra oculta
+
+Comando   : !beijar
+Aliases   : !beijo
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_social | Chave interna: beijar
+Descrição : Envia interação de beijo mencionando @membro
+
+Comando   : !caracoroa
+Aliases   : !moeda
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_games | Chave interna: caracoroa
+Descrição : Joga cara ou coroa instantaneamente no chat
+
+Comando   : !casal
+Aliases   : !ship, !shippar
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_social | Chave interna: casal
+Descrição : Calcula afinidade de casal entre dois membros do grupo
+
+Comando   : !casar
+Aliases   : !casamento
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_social | Chave interna: casar
+Descrição : Oficializa casamento simbólico com @membro no grupo
+
+Comando   : !charada
+Aliases   : !enigma
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_games | Chave interna: charada
+Descrição : Lança ou responde uma charada no grupo valendo prêmio
+
+Comando   : !damas
+Aliases   : !tabuleiro
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_games | Chave interna: damas
+Descrição : Desafio rápido de Damas contra outro membro (!damas @membro)
+
+Comando   : !divorciar
+Aliases   : !terminar
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_social | Chave interna: divorciar
+Descrição : Encerra seu relacionamento atual registrado no grupo
+
+Comando   : !eununca
+Aliases   : !eujaeununca
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_games | Chave interna: eununca
+Descrição : Sorteia uma rodada clássica de "Eu Nunca..." para o grupo
+
+Comando   : !figia
+Aliases   : !stickerai, !figmodelo, !figestilo
+Permissão : TODOS (Membros e Admins)
+Módulo    : auto_sticker | Chave interna: figia
+Descrição : Cria figurinha personalizada escolhendo modelo/estilo (!figia modelos)
+
+Comando   : !forca
+Aliases   : (nenhum)
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_games | Chave interna: forca
+Descrição : Inicia ou joga uma rodada de Jogo da Forca no chat
+
+Comando   : !futebol
+Aliases   : !jogoshoje, !placar
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_social | Chave interna: futebol
+Descrição : Mostra partidas e agenda de futebol do dia
+
+Comando   : !gartic
+Aliases   : !desenho, !dica
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_games | Chave interna: gartic
+Descrição : Adivinhe a palavra a partir da dica temática (!gartic palpite)
+
+Comando   : !jogos
+Aliases   : !arcade, !games
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_games | Chave interna: jogos
+Descrição : Lista e busca nos 216 jogos HTML5 interativos no navegador
+
+Comando   : !medidor
+Aliases   : !porcentagem
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_social | Chave interna: medidor
+Descrição : Calcula porcentagem aleatória em categorias de humor (!medidor sorte @membro)
+
+Comando   : !memegrupo
+Aliases   : !memeia, !fazermeme
+Permissão : TODOS (Membros e Admins)
+Módulo    : auto_sticker | Chave interna: memegrupo
+Descrição : Cria um meme + figurinha WebP usando memórias e momentos reais deste grupo
+
+Comando   : !momento
+Aliases   : !hall, !perola, !momentos
+Permissão : TODOS (Membros e Admins)
+Módulo    : ai_chat | Chave interna: momento
+Descrição : Eterniza uma frase respondida no Hall da Fama ou lista momentos do grupo
+
+Comando   : !namorar
+Aliases   : !pediremnamoro
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_social | Chave interna: namorar
+Descrição : Registra relacionamento de namoro com @membro no grupo
+
+Comando   : !participar
+Aliases   : !entrarsorteio
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_social | Chave interna: participar
+Descrição : Confirma sua participação no sorteio ativo do grupo
+
+Comando   : !perfilzueiro
+Aliases   : !ficha
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_social | Chave interna: perfilzueiro
+Descrição : Gera uma ficha divertida aleatória para você ou @membro
+
+Comando   : !ppt
+Aliases   : !jokenpo
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_games | Chave interna: ppt
+Descrição : Pedra, Papel ou Tesoura contra o bot (!ppt pedra)
+
+Comando   : !printfake
+Aliases   : !fakemsg, !citacao
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_social | Chave interna: printfake
+Descrição : Cria uma citação/print falso divertido (!printfake @membro | frase)
+
+Comando   : !quiz
+Aliases   : !perguntaquiz
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_games | Chave interna: quiz
+Descrição : Perguntas e respostas rápidas no chat do grupo
+
+Comando   : !roletarussa
+Aliases   : !roleta
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_games | Chave interna: roletarussa
+Descrição : Roleta russa aleatória de 1 em 6 chances no chat
+
+Comando   : !sortear
+Aliases   : !finalizarsorteio
+Permissão : ADMIN DO GRUPO
+Módulo    : fun_social | Chave interna: sortear
+Descrição : Sorteia aleatoriamente o vencedor e encerra o sorteio
+
+Comando   : !sorteio
+Aliases   : !criarsorteio
+Permissão : ADMIN DO GRUPO
+Módulo    : fun_social | Chave interna: sorteio
+Descrição : Abre um novo sorteio oficial no grupo (!sorteio Prêmio)
+
+Comando   : !tapa
+Aliases   : !chute, !cafune, !dancar
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_social | Chave interna: tapa
+Descrição : Interação animada de brincadeira mencionando @membro
+
+Comando   : !termo
+Aliases   : !wordle
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_games | Chave interna: termo
+Descrição : Jogo diário de adivinhar palavras de 5 letras (!termo livro)
+
+Comando   : !top5
+Aliases   : !top3, !rankzueiro
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_social | Chave interna: top5
+Descrição : Monta um Top 5 aleatório engraçado no grupo (!top5 mais ricos)
+
+Comando   : !velha
+Aliases   : !jogodavelha
+Permissão : TODOS (Membros e Admins)
+Módulo    : fun_games | Chave interna: velha
+Descrição : Partida de Jogo da Velha contra um amigo no chat (!velha @membro)
+
+================================================================================
+07. UTILIDADES, FERRAMENTAS & INFORMAÇÕES (5 comandos)
+================================================================================
+
+Comando   : !afk
+Aliases   : !ausente
+Permissão : TODOS (Membros e Admins)
+Módulo    : notes_afk | Chave interna: afk
+Descrição : Define seu status como ausente com motivo personalizado
+
+Comando   : !anotar
+Aliases   : !salvarnota
+Permissão : ADMIN DO GRUPO
+Módulo    : notes_afk | Chave interna: anotar
+Descrição : Salva ou atualiza anotação rápida (!anotar titulo | conteúdo)
+
+Comando   : !delnota
+Aliases   : !apagarnota, !removernota
+Permissão : ADMIN DO GRUPO
+Módulo    : notes_afk | Chave interna: delnota
+Descrição : Exclui uma anotação salva (!delnota titulo)
+
+Comando   : !nota
+Aliases   : !vernota
+Permissão : TODOS (Membros e Admins)
+Módulo    : notes_afk | Chave interna: nota
+Descrição : Exibe uma anotação salva do grupo (!nota titulo)
+
+Comando   : !notas
+Aliases   : !listarnotas
+Permissão : TODOS (Membros e Admins)
+Módulo    : notes_afk | Chave interna: notas
+Descrição : Lista todas as anotações disponíveis neste grupo
+
+================================================================================
+08. ECONOMIA GOLD, LOJA, FAZENDA & MERCADO (22 comandos)
+================================================================================
+
+Comando   : !chuva
+Aliases   : !chuvagold, !rain
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_core | Chave interna: chuva
+Descrição : Faz chover moedas Gold para os membros ativos no chat
+
+Comando   : !cofre
+Aliases   : !pote
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_core | Chave interna: cofre
+Descrição : Consulta ou doa moedas para o Cofre Comunitário do grupo
+
+Comando   : !comprar
+Aliases   : !loja, !shop
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_core | Chave interna: comprar
+Descrição : Abre a loja do grupo ou compra item (!comprar escudo)
+
+Comando   : !conquistas
+Aliases   : !medalhas, !trofeus
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_core | Chave interna: conquistas
+Descrição : Exibe suas medalhas e conquistas desbloqueadas no grupo
+
+Comando   : !craft
+Aliases   : !forjar, !forja
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_rpg | Chave interna: craft
+Descrição : Transforma recursos e moedas em equipamentos na Forja
+
+Comando   : !daily
+Aliases   : !diaria, !resgatar
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_core | Chave interna: daily
+Descrição : Resgata sua recompensa diária e restaura energia
+
+Comando   : !depositar
+Aliases   : !dep
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_core | Chave interna: depositar
+Descrição : Transfere moedas da carteira para proteção no banco
+
+Comando   : !duelo
+Aliases   : !apostar, !x1
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_core | Chave interna: duelo
+Descrição : Desafio 1 contra 1 apostando moedas Gold (!duelo @membro 50)
+
+Comando   : !emojigold
+Aliases   : !desafioemoji
+Permissão : ADMIN DO GRUPO
+Módulo    : economy_core | Chave interna: emojigold
+Descrição : Lança manualmente o desafio relâmpago de Emoji Gold no grupo
+
+Comando   : !emprestimo
+Aliases   : !credito, !emprestar
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_core | Chave interna: emprestimo
+Descrição : Solicita ou quita empréstimo no banco do grupo
+
+Comando   : !energia
+Aliases   : !stamina
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_core | Chave interna: energia
+Descrição : Mostra sua energia atual para ações de trabalho e RPG
+
+Comando   : !gold
+Aliases   : !saldo, !carteira
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_core | Chave interna: gold
+Descrição : Consulta saldo na carteira, banco e energia na Economia Gold
+
+Comando   : !investir
+Aliases   : !aplicar, !rendimento
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_core | Chave interna: investir
+Descrição : Aplica ou resgata moedas com rendimento automático
+
+Comando   : !loteria
+Aliases   : !bilhete
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_core | Chave interna: loteria
+Descrição : Compra bilhete ou realiza o sorteio da Loteria do grupo
+
+Comando   : !mercado
+Aliases   : !market, !vender
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_core | Chave interna: mercado
+Descrição : Compra e vende itens entre membros do grupo (!mercado)
+
+Comando   : !missoes
+Aliases   : !quests, !tarefas
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_core | Chave interna: missoes
+Descrição : Exibe o progresso das suas missões diárias no grupo
+
+Comando   : !pixgold
+Aliases   : !doar, !transferirgold
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_core | Chave interna: pixgold
+Descrição : Transfere moedas da carteira para @membro (!pixgold @membro 50)
+
+Comando   : !rankgold
+Aliases   : !topgold, !ricos
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_core | Chave interna: rankgold
+Descrição : Exibe o ranking de riqueza (carteira + banco) do grupo
+
+Comando   : !roubar
+Aliases   : !assaltar
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_core | Chave interna: roubar
+Descrição : Tenta assaltar a carteira de @membro (respeitando Escudo)
+
+Comando   : !sacar
+Aliases   : !saque
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_core | Chave interna: sacar
+Descrição : Retira moedas do banco para sua carteira no chat
+
+Comando   : !trabalhar
+Aliases   : !work, !emprego
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_core | Chave interna: trabalhar
+Descrição : Trabalha no cargo atual para ganhar moedas Gold
+
+Comando   : !vinganca
+Aliases   : !revanche
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_core | Chave interna: vinganca
+Descrição : Dá o troco contra o último membro que assaltou sua carteira
+
+================================================================================
+09. CASSINO (9 comandos)
+================================================================================
+
+Comando   : !aviator
+Aliases   : !aviao, !crash
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_casino | Chave interna: aviator
+Descrição : Aposta multiplicadora estilo crash (!aviator 50 2.5)
+
+Comando   : !bicho
+Aliases   : !jogodobicho
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_casino | Chave interna: bicho
+Descrição : Aposta nos 25 animais do Jogo do Bicho (!bicho leao 50)
+
+Comando   : !bingo
+Aliases   : !cartela
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_casino | Chave interna: bingo
+Descrição : Sorteia cartela rápida de Bingo valendo Gold (!bingo 50)
+
+Comando   : !blackjack
+Aliases   : !21, !vinteeum
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_casino | Chave interna: blackjack
+Descrição : Joga Blackjack 21 contra a banca valendo Gold (!blackjack 50)
+
+Comando   : !caixa
+Aliases   : !caixamisteriosa
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_casino | Chave interna: caixa
+Descrição : Abre caixa misteriosa com multiplicadores (!caixa 2 50)
+
+Comando   : !corrida
+Aliases   : !cavalos
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_casino | Chave interna: corrida
+Descrição : Aposta em corrida rápida no grupo (!corrida 1 50)
+
+Comando   : !double
+Aliases   : !blaze
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_casino | Chave interna: double
+Descrição : Roleta de cores vermelho (2x), preto (2x) ou branco (5x)
+
+Comando   : !jackpot
+Aliases   : !acumulado
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_casino | Chave interna: jackpot
+Descrição : Gira o Mega Jackpot acumulado do grupo (!jackpot 50)
+
+Comando   : !slot
+Aliases   : !cacaniquel, !caca
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_casino | Chave interna: slot
+Descrição : Caça-níqueis 3 rolos apostando moedas Gold (!slot 50)
+
+================================================================================
+10. RPG (11 comandos)
+================================================================================
+
+Comando   : !arena
+Aliases   : !pvp, !duelar
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_rpg | Chave interna: arena
+Descrição : Duelo PvP contra outro membro valendo ELO e moedas Gold
+
+Comando   : !boss
+Aliases   : !chefe, !raid
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_rpg | Chave interna: boss
+Descrição : Ataca o Chefe diário do grupo em raid cooperativa valendo Gold
+
+Comando   : !colher
+Aliases   : !colheita
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_rpg | Chave interna: colher
+Descrição : Colhe sua plantação pronta na fazenda com lucro
+
+Comando   : !dungeon
+Aliases   : !masmorra
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_rpg | Chave interna: dungeon
+Descrição : Enfrenta andares de dungeon com seu herói para ganhar Gold e ATK
+
+Comando   : !fazenda
+Aliases   : !plantacao
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_rpg | Chave interna: fazenda
+Descrição : Mostra o status atual da sua horta e sementes disponíveis
+
+Comando   : !minerar
+Aliases   : !mina
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_rpg | Chave interna: minerar
+Descrição : Escava minérios em busca de recompensas Gold (cooldown 5m)
+
+Comando   : !pescar
+Aliases   : !pesca
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_rpg | Chave interna: pescar
+Descrição : Pesca peixes raros para venda instantânea no grupo
+
+Comando   : !pet
+Aliases   : !mascote
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_rpg | Chave interna: pet
+Descrição : Adota, alimenta e treina seu mascote de batalha no RPG
+
+Comando   : !plantar
+Aliases   : !semente
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_rpg | Chave interna: plantar
+Descrição : Planta sementes na sua fazenda (!plantar trigo|milho|morango)
+
+Comando   : !rpg
+Aliases   : !heroi, !classe, !skins
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_rpg | Chave interna: rpg
+Descrição : Abre sua ficha de RPG, escolhe classe, habilidades e equipamentos
+
+Comando   : !torre
+Aliases   : !torreinfinita
+Permissão : TODOS (Membros e Admins)
+Módulo    : economy_rpg | Chave interna: torre
+Descrição : Escala andares da Torre Infinita com recompensas progressivas
+
+================================================================================
+11. FIGURINHAS, MÍDIA & EFEITOS (9 comandos)
+================================================================================
+
+Comando   : !brat
+Aliases   : !figbrat
+Permissão : TODOS (Membros e Admins)
+Módulo    : auto_sticker | Chave interna: brat
+Descrição : Cria figurinha estilo Brat verde neon com seu texto (!brat texto)
+
+Comando   : !efeito
+Aliases   : !filtro, !meme
+Permissão : TODOS (Membros e Admins)
+Módulo    : auto_sticker | Chave interna: efeito
+Descrição : Aplica filtros (cinza, sepia, inverter, blur, espelhar, meme) na imagem
+
+Comando   : !figmeme
+Aliases   : !figanime, !figemoji, !figdesenho, !figraiva, !figpronta
+Permissão : TODOS (Membros e Admins)
+Módulo    : auto_sticker | Chave interna: figpronta
+Descrição : Envia figurinhas prontas por categoria (anime, meme, emoji, desenho, raiva)
+
+Comando   : !letra
+Aliases   : !lyrics
+Permissão : TODOS (Membros e Admins)
+Módulo    : auto_sticker | Chave interna: letra
+Descrição : Pesquisa a letra ou informações de uma música (!letra artista - música)
+
+Comando   : !pesquisar
+Aliases   : !busca, !google, !imagem
+Permissão : TODOS (Membros e Admins)
+Módulo    : auto_sticker | Chave interna: pesquisar
+Descrição : Pesquisa rápida de conteúdo ou enciclopédia no chat (!pesquisar tema)
+
+Comando   : !play
+Aliases   : !baixar, !musica, !download, !yt, !tiktok
+Permissão : TODOS (Membros e Admins)
+Módulo    : auto_sticker | Chave interna: play
+Descrição : Busca e envia link/mídia de música ou vídeo (!play nome ou link)
+
+Comando   : !s
+Aliases   : !f, !fig, !sticker, !figurinha
+Permissão : TODOS (Membros e Admins)
+Módulo    : auto_sticker | Chave interna: sticker
+Descrição : Transforma imagem ou vídeo enviado/respondido em figurinha
+
+Comando   : !ttp
+Aliases   : !attp
+Permissão : TODOS (Membros e Admins)
+Módulo    : auto_sticker | Chave interna: ttp
+Descrição : Cria figurinha estilizada a partir de qualquer texto (!ttp Olá)
+
+Comando   : !voz
+Aliases   : !tts, !efeitoaudio, !falar
+Permissão : TODOS (Membros e Admins)
+Módulo    : auto_sticker | Chave interna: voz
+Descrição : Converte texto ou aplica efeito de áudio no grupo (!voz texto)
+
+================================================================================
+12. GESTAO (6 comandos)
+================================================================================
+
+Comando   : !aluguel
+Aliases   : !vencimento, !assinaturagrupo
+Permissão : ADMIN DO GRUPO
+Módulo    : core | Chave interna: aluguel
+Descrição : Mostra o vencimento e status do aluguel deste grupo
+
+Comando   : !diagnostico
+Aliases   : !saude, !checkup, !diag
+Permissão : ADMIN DO GRUPO
+Módulo    : core | Chave interna: diagnostico
+Descrição : Mostra a saúde do bot, fuso horário e recursos ligados no grupo
+
+Comando   : !divulgar
+Aliases   : !transmissao, !aviso_geral
+Permissão : DONO / MULTI-DONOS
+Módulo    : core | Chave interna: divulgar
+Descrição : Envia aviso/divulgação para os grupos administrados pelo bot
+
+Comando   : !fuso
+Aliases   : !horario, !hora, !timezone
+Permissão : TODOS (Membros e Admins)
+Módulo    : core | Chave interna: fuso
+Descrição : Mostra ou altera o fuso horário sincronizado do bot (!fuso America/Sao_Paulo)
+
+Comando   : !renovar
+Aliases   : !pixaluguel, !pagaraluguel
+Permissão : ADMIN DO GRUPO
+Módulo    : core | Chave interna: renovar
+Descrição : Gera QR Code / Copia e Cola PIX para renovar o aluguel do grupo
+
+Comando   : !vip
+Aliases   : !assinar, !clubevip, !meuvip
+Permissão : TODOS (Membros e Admins)
+Módulo    : core | Chave interna: vip
+Descrição : Exibe planos do Clube VIP com PIX automático ou validade do seu VIP
+
+================================================================================
+EXTRAS: SUBCOMANDOS ESPECIAIS, COMANDOS NO PRIVADO (PV) E INTERAÇÕES SEM PREFIXO
+================================================================================
+
+1. COMANDOS DE EMERGÊNCIA NO PRIVADO (PV) DO DONO / MULTI-DONOS:
+   - !panico [motivo]          -> Ativa Kill Switch Global (pausa o bot em TODOS os grupos)
+   - !panico off               -> Desativa Kill Switch Global e religa o bot
+   - !botgeral off [motivo]    -> Pausa o bot globalmente em todos os grupos
+   - !botgeral on              -> Religa o bot globalmente em todos os grupos
+   - !botgeral status          -> Mostra se o Kill Switch Global está ativo ou não
+   - !desativargeral           -> Alias para ativar pausa global de emergência
+   - !retomargeral             -> Alias para retomar o bot globalmente
+   - !desativarpanico          -> Alias para cancelar o modo pânico
+   - !killswitch               -> Consulta ou controla o Kill Switch Global
+
+2. CONTROLE DO BOT POR GRUPO (Admins do Grupo):
+   - !bot off                  -> Desativa o bot APENAS neste grupo
+   - !bot on                   -> Reativa o bot neste grupo
+   - !bot status               -> Verifica se o bot está ativo ou pausado neste grupo
+   - !pausarbot / !desativarbot / !ativarbot / !religarbot -> Aliases diretos
+
+3. SUBCOMANDOS DO MENU INTERATIVO & MINI-APP:
+   - !menu                     -> Abre o Mini-App Interativo numerado (separado: Menu Membro vs Menu Admin)
+   - !menu lista               -> Lista em texto todos os comandos ativos
+   - !menuadmin                -> Abre o Mini-App exclusivo de Administrador + link Web Mobile
+   - (Durante sessão !menu)    -> Responda apenas com o número (1..9), 0 (voltar) ou sair
+
+4. MODELOS DE FIGURINHAS (!s / !fig / !sticker):
+   - !s modelos                -> Lista todos os 8 modelos de figurinhas disponíveis
+   - !s classico               -> Recorte limpo (0 Tokens)
+   - !s meme TOPO|BASE         -> Estilo Meme Impact clássico (0 Tokens)
+   - !s neon                   -> Moldura Neon Cyber (0 Tokens)
+   - !s redondo                -> Selo circular minimalista (0 Tokens)
+   - !s brat <texto>           -> Estilo Brat Aesthetic (0 Tokens)
+   - !s chibi / !s anime / !s cartoon -> Estilos com IA Generativa (se liberado no grupo)
+
+5. CENTRAL DE ATIVAÇÕES NUMERADAS (!ativacoes):
+   - !ativacoes                -> Mostra a lista numerada (1 a 40) de proteções e módulos do grupo
+   - !ativacoes <numero> on    -> Ativa a proteção/módulo correspondente (ex: !ativacoes 1 on)
+   - !ativacoes <numero> off   -> Desativa a proteção/módulo correspondente
+
+6. NEXUSMIND (IA PRÓPRIA EVOLUTIVA COM MEMÓRIA POR GRUPO):
+   - !memorias                 -> Exibe o que a IA aprendeu sobre cultura, gírias e fatos DESTE grupo
+   - !momento [frase/responder]-> Salva uma pérola/momento marcante no Hall da Fama do grupo
+   - !memegrupo [tema]         -> Gera um Meme em figurinha WebP 512x512 usando a memória real do grupo
+   - !perfilia                 -> Mostra o que a IA já aprendeu sobre você (e status cross-group p/ Admins)
+
+7. CLUBE VIP AUTOMÁTICO (PIX):
+   - !vip / !assinar / !clubevip / !meuvip -> Exibe planos VIP disponíveis com link PIX e status da assinatura
+
+================================================================================
+FIM DO CATÁLOGO — NEXUSWA
+================================================================================

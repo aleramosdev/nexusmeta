@@ -59,6 +59,7 @@ export function createApp() {
   const app = express();
 
   app.disable('x-powered-by');
+  app.set('etag', false);
   app.set('trust proxy', 1);
 
   // 1. Correlação Request-Id + AsyncLocalStorage + Telemetria HTTP
@@ -137,6 +138,13 @@ export function createApp() {
 
   // 7. Router versionado da API (/api e /api/v1 compartilham o mesmo pipeline MVC e Rate Limiters)
   const apiRouter = express.Router();
+
+  // Garante que respostas da API nunca fiquem presas em cache HTTP 304 no navegador após sincronizações
+  apiRouter.use((_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+    next();
+  });
 
   apiRouter.use('/auth/login', loginRateLimiter);
   apiRouter.use('/auth/2fa', twoFactorRateLimiter);

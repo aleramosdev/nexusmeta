@@ -17,14 +17,27 @@ const LIBSIGNAL_NOISE_PATTERNS = [
   'Decrypted message with closed session',
   'Removing old closed session',
   'Failed to decrypt message with any known session',
+  'SessionEntry',
+  'Skipping message with old counter',
 ];
 
 function installLibsignalConsoleFilter(): void {
   const wrap =
     (orig: (...args: any[]) => void) =>
     (...args: any[]) => {
+      if (args.length === 0) return;
+      if (args.length === 1 && typeof args[0] === 'string' && args[0].trim() === '') return;
       const first = typeof args[0] === 'string' ? args[0] : '';
       if (first && LIBSIGNAL_NOISE_PATTERNS.some((p) => first.includes(p))) {
+        return;
+      }
+      if (
+        args.length === 1 &&
+        args[0] &&
+        typeof args[0] === 'object' &&
+        (args[0].constructor?.name === 'SessionEntry' ||
+          ('_chains' in args[0] && 'registrationId' in args[0] && 'currentRatchet' in args[0]))
+      ) {
         return;
       }
       orig(...args);

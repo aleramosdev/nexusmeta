@@ -275,8 +275,23 @@ export function MultiChipTab({
     setBusyId(id);
     setMessage(null);
     try {
-      const res = await apiFetch<{ count: number }>(`/api/instances/${id}/sync-groups`, { method: 'POST' });
-      setMessage({ type: 'ok', text: `${res.count} grupo(s) e comunidade(s) sincronizados com o painel.` });
+      const res = await apiFetch<{
+        count: number;
+        addedGroups?: number;
+        removedGroups?: number;
+        removedCommunities?: number;
+      }>(`/api/instances/${id}/sync-groups`, { method: 'POST' });
+      const parts: string[] = [];
+      if (res.addedGroups && res.addedGroups > 0) parts.push(`+${res.addedGroups} novo(s)`);
+      if (res.removedGroups && res.removedGroups > 0) parts.push(`-${res.removedGroups} removido(s)`);
+      if (res.removedCommunities && res.removedCommunities > 0) {
+        parts.push(`-${res.removedCommunities} comunidade(s) encerrada(s)`);
+      }
+      const suffix = parts.length > 0 ? ` (${parts.join(', ')})` : '';
+      setMessage({
+        type: 'ok',
+        text: `${res.count} grupo(s) ativo(s) sincronizado(s)${suffix} com o painel.`,
+      });
       await loadAll();
     } catch (err: any) {
       setMessage({ type: 'err', text: err?.message });

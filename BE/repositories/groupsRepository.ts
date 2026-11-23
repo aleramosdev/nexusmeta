@@ -1033,13 +1033,109 @@ export class GroupsRepository extends BaseRepository {
     );
   }
 
-  public async listExistingGroupsForSync(
-    tenantId: string
-  ): Promise<Array<{ group_jid: string; community_id: string | null; participating_instances_json: string | null }>> {
+  public async listExistingGroupsForSync(tenantId: string): Promise<
+    Array<{
+      id: string;
+      group_jid: string;
+      name: string;
+      community_id: string | null;
+      wa_parent_jid: string | null;
+      assigned_instance_id: string | null;
+      participating_instances_json: string | null;
+    }>
+  > {
     return await this.findAll<any>(
-      `SELECT group_jid, community_id, participating_instances_json FROM whatsapp_groups WHERE tenant_id = ?`,
+      `SELECT id, group_jid, name, community_id, wa_parent_jid, assigned_instance_id, participating_instances_json
+       FROM whatsapp_groups
+       WHERE tenant_id = ?`,
       [tenantId]
     );
+  }
+
+  public async findGroupForChipPrune(
+    tenantId: string,
+    groupJid: string
+  ): Promise<{
+    id: string;
+    group_jid: string;
+    name: string;
+    community_id: string | null;
+    wa_parent_jid: string | null;
+    assigned_instance_id: string | null;
+    participating_instances_json: string | null;
+  } | null> {
+    return await this.findOne<any>(
+      `SELECT id, group_jid, name, community_id, wa_parent_jid, assigned_instance_id, participating_instances_json
+       FROM whatsapp_groups
+       WHERE tenant_id = ? AND group_jid = ?
+       LIMIT 1`,
+      [tenantId, groupJid]
+    );
+  }
+
+  public async updateGroupParticipationAfterChipLeft(params: {
+    tenantId: string;
+    groupJid: string;
+    participatingInstancesJson: string;
+    botIsAdmin: boolean;
+    botRole: 'OWNER' | 'ADMIN' | 'MEMBER';
+    assignedInstanceId: string | null;
+  }): Promise<void> {
+    await this.run(
+      `UPDATE whatsapp_groups
+       SET participating_instances_json = ?,
+           bot_is_admin = ?,
+           bot_role = ?,
+           assigned_instance_id = ?,
+           synced_at = ?
+       WHERE tenant_id = ? AND group_jid = ?`,
+      [
+        params.participatingInstancesJson,
+        params.botIsAdmin ? 1 : 0,
+        params.botRole,
+        params.assignedInstanceId,
+        this.nowUtc(),
+        params.tenantId,
+        params.groupJid,
+      ]
+    );
+  }
+
+  public async deleteGroupsByJids(tenantId: string, groupJids: string[]): Promise<number> {
+    const unique = Array.from(new Set(groupJids.filter(Boolean)));
+    if (unique.length === 0) return 0;
+    let deleted = 0;
+    const chunkSize = 50;
+    for (let i = 0; i < unique.length; i += chunkSize) {
+      const slice = unique.slice(i, i + chunkSize);
+      const placeholders = slice.map(() => '?').join(', ');
+      const res = await this.run(
+        `DELETE FROM whatsapp_groups WHERE tenant_id = ? AND group_jid IN (${placeholders})`,
+        [tenantId, ...slice]
+      );
+      deleted += Number(res.affectedRows || 0);
+    }
+    return deleted;
+  }
+
+  public async deleteEmptySyncedCommunities(tenantId: string, activeWaParentJids: string[] = []): Promise<number> {
+    const activeSet = new Set(activeWaParentJids.filter(Boolean));
+    const syncedComms = await this.findAll<{ id: string; wa_parent_jid: string | null; groups_count: number }>(
+      `SELECT c.id, c.wa_parent_jid,
+        (SELECT COUNT(*) FROM whatsapp_groups wg WHERE wg.community_id = c.id) AS groups_count
+       FROM communities c
+       WHERE c.tenant_id = ? AND c.wa_parent_jid IS NOT NULL`,
+      [tenantId]
+    );
+    let removed = 0;
+    for (const c of syncedComms) {
+      const count = Number(c.groups_count || 0);
+      if (count === 0 && (!c.wa_parent_jid || !activeSet.has(c.wa_parent_jid))) {
+        const res = await this.run(`DELETE FROM communities WHERE id = ? AND tenant_id = ?`, [c.id, tenantId]);
+        if (res.affectedRows) removed++;
+      }
+    }
+    return removed;
   }
 
   public async upsertSyncedGroup(params: {
@@ -1047,6 +1143,7 @@ export class GroupsRepository extends BaseRepository {
     groupJid: string;
     communityId: string | null;
     waParentJid: string | null;
+    clearCommunityIfDetached?: boolean;
     isCommunity: boolean;
     isCommunityAnnounce: boolean;
     name: string;
@@ -1054,6 +1151,7 @@ export class GroupsRepository extends BaseRepository {
     participantsCount: number;
     adminsCount: number;
     assignedInstanceId: string;
+    forceAssignedInstance?: boolean;
     botIsAdmin: boolean;
     botRole: 'OWNER' | 'ADMIN' | 'MEMBER';
     isLocked: boolean;
@@ -1061,12 +1159,17 @@ export class GroupsRepository extends BaseRepository {
     defaultConfigJson: string;
   }): Promise<void> {
     const now = this.nowUtc();
+    const communityClause = params.clearCommunityIfDetached
+      ? `community_id = ?, wa_parent_jid = ?,`
+      : `community_id = COALESCE(?, community_id), wa_parent_jid = COALESCE(?, wa_parent_jid),`;
+    const assignedClause = params.forceAssignedInstance
+      ? `assigned_instance_id = ?`
+      : `assigned_instance_id = COALESCE(assigned_instance_id, ?)`;
     const res = await this.run(
       `UPDATE whatsapp_groups
        SET name = ?,
            description = ?,
-           community_id = COALESCE(?, community_id),
-           wa_parent_jid = COALESCE(?, wa_parent_jid),
+           ${communityClause}
            is_community = ?,
            is_community_announce = ?,
            participants_count = ?,
@@ -1076,7 +1179,7 @@ export class GroupsRepository extends BaseRepository {
            is_locked = ?,
            participating_instances_json = ?,
            synced_at = ?,
-           assigned_instance_id = COALESCE(assigned_instance_id, ?)
+           ${assignedClause}
        WHERE tenant_id = ? AND group_jid = ?`,
       [
         params.name,
