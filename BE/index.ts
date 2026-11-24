@@ -26,17 +26,22 @@ function installLibsignalConsoleFilter(): void {
     (orig: (...args: any[]) => void) =>
     (...args: any[]) => {
       if (args.length === 0) return;
-      if (args.length === 1 && typeof args[0] === 'string' && args[0].trim() === '') return;
+      // Suprime linhas totalmente em branco ou só whitespace/newlines (ex: libsignal console.info('\n'))
+      if (args.every((a) => a === undefined || a === null || (typeof a === 'string' && a.trim() === ''))) {
+        return;
+      }
       const first = typeof args[0] === 'string' ? args[0] : '';
       if (first && LIBSIGNAL_NOISE_PATTERNS.some((p) => first.includes(p))) {
         return;
       }
       if (
-        args.length === 1 &&
-        args[0] &&
-        typeof args[0] === 'object' &&
-        (args[0].constructor?.name === 'SessionEntry' ||
-          ('_chains' in args[0] && 'registrationId' in args[0] && 'currentRatchet' in args[0]))
+        args.some(
+          (a) =>
+            a &&
+            typeof a === 'object' &&
+            (a.constructor?.name === 'SessionEntry' ||
+              ('_chains' in a && 'registrationId' in a && 'currentRatchet' in a))
+        )
       ) {
         return;
       }

@@ -140,13 +140,13 @@ export function Layout({
 
   const handleToggleGlobalKillSwitch = async (nextActive: boolean) => {
     if (killSwitchBusy) return;
-    if (
-      nextActive &&
-      typeof window !== 'undefined' &&
-      !window.confirm(
-        'ATIVAR PAUSA GLOBAL DE EMERGÊNCIA?\n\nO bot deixará de responder, moderar e disparar agendamentos em TODOS os grupos até você clicar em "Retomar Bot" ou enviar !botgeral on.'
-      )
-    ) {
+      if (
+        nextActive &&
+        typeof window !== 'undefined' &&
+        !window.confirm(
+          'ATIVAR PAUSA GLOBAL DE EMERGÊNCIA?\n\nTODOS os 11 subsistemas (Grupos, IA, PV/Anti-PV, Ligações, Boas-Vindas, Aprovações, Postagens, Chuva Gold, Workflows, Clube VIP, Omnichannel e Fila de Envio) serão congelados imediatamente até você clicar em "Retomar Bot Agora" ou enviar !botgeral on.'
+        )
+      ) {
       return;
     }
     setKillSwitchBusy(true);
@@ -867,7 +867,7 @@ export function Layout({
             <div className="flex items-center gap-2 text-rose-300 font-semibold">
               <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-ping shrink-0" />
               <span>
-                <strong>MODO EMERGÊNCIA (KILL SWITCH ATIVO):</strong> O bot está pausado globalmente em TODOS os grupos.
+                <strong>MODO EMERGÊNCIA (KILL SWITCH ATIVO):</strong> Todos os 11 subsistemas (IA, Grupos, PV/Anti-PV, Ligações, Aprovações, Postagens, Chuva Gold, Workflows, VIP, Omnichannel e Fila de Envio) estão congelados.
                 {killSwitch.reason ? ` Motivo: ${killSwitch.reason}` : ''}
                 {killSwitch.activatedBy ? ` • Por: ${killSwitch.activatedBy}` : ''}
               </span>

@@ -4,6 +4,7 @@ import { NotFoundError, ValidationError } from '../../middlewares/http.middlewar
 import { groupsRepository } from '../../repositories/groupsRepository.js';
 import { vipClubRepository, type VipPlanRow, type VipSubscriptionRow } from '../../repositories/vipClubRepository.js';
 import { logService } from '../audit/logService.js';
+import { botSafetyGuardService } from '../whatsapp/botSafetyGuardService.js';
 import { moderationEngine } from '../whatsapp/moderationEngine.js';
 import { sendQueue } from '../whatsapp/sendQueue.js';
 import { sessionManager } from '../whatsapp/sessionManager.js';
@@ -293,6 +294,7 @@ class VipClubService {
     let kicked = 0;
 
     for (const s of remind72h) {
+      if (await botSafetyGuardService.isGloballyPaused(s.tenant_id)) continue;
       await vipClubRepository.markReminderSent(s.id, '72h');
       const conn = sessionManager.resolveSocketForGroup(s.tenant_id, s.member_jid || `${s.member_phone}@s.whatsapp.net`);
       if (conn) {
@@ -310,6 +312,7 @@ class VipClubService {
     }
 
     for (const s of remind24h) {
+      if (await botSafetyGuardService.isGloballyPaused(s.tenant_id)) continue;
       await vipClubRepository.markReminderSent(s.id, '24h');
       const conn = sessionManager.resolveSocketForGroup(s.tenant_id, s.member_jid || `${s.member_phone}@s.whatsapp.net`);
       if (conn) {
@@ -327,6 +330,7 @@ class VipClubService {
     }
 
     for (const s of expiredBeyondGrace) {
+      if (await botSafetyGuardService.isGloballyPaused(s.tenant_id)) continue;
       await vipClubRepository.setSubscriptionStatus(s.tenant_id, s.id, 'EXPIRED');
       let targetGroupIds: string[] = [];
       try {

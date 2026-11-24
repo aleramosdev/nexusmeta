@@ -1,4 +1,5 @@
 import { automationRepository } from '../../repositories/automationRepository.js';
+import { botSafetyGuardService } from './botSafetyGuardService.js';
 import { economyService } from './economyService.js';
 import { getEmojiGoldPool, getGoldConfigs, isValidGoldEmoji } from './goldConfigLoader.js';
 import { type GroupRecord, mergeGroupConfig } from './groupHelper.js';
@@ -41,6 +42,9 @@ class EmojiGoldService {
     group: GroupRecord;
   }): Promise<{ emoji: string; baseReward: number }> {
     const { tenantId, instanceId, sock, group } = params;
+    if (await botSafetyGuardService.isGloballyPaused(tenantId)) {
+      return { emoji: '🪙', baseReward: 0 };
+    }
     const ecoCfg = group.config.economy;
     const rawGoldCfg = getGoldConfigs()?.emojiGold || {};
     const custom = ecoCfg.emojiGold || {};
@@ -88,8 +92,16 @@ class EmojiGoldService {
   public async tickGroups(resolveSocket: ResolveGroupSocketFn): Promise<void> {
     const groups = await automationRepository.listAllActiveGroupsForScheduler().catch(() => []);
     const now = Date.now();
+    const pausedCache = new Map<string, boolean>();
 
     for (const row of groups) {
+      let isPaused = pausedCache.get(row.tenant_id);
+      if (isPaused === undefined) {
+        isPaused = await botSafetyGuardService.isGloballyPaused(row.tenant_id);
+        pausedCache.set(row.tenant_id, isPaused);
+      }
+      if (isPaused) continue;
+
       let cfg: any;
       try {
         cfg = mergeGroupConfig(JSON.parse(row.config_json || '{}'));

@@ -2,6 +2,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { whatsappIdentityRepository } from '../../repositories/whatsappIdentityRepository.js';
 import type { InstanceQueueTelemetry } from '../../types/index.js';
 import { formatNowInTimezone } from '../../utils/timezone.js';
+import { botSafetyGuardService } from './botSafetyGuardService.js';
 
 interface GroupLookupCacheEntry {
   name: string;
@@ -80,6 +81,8 @@ export interface EnqueueOptions {
   minDelayMs?: number;
   maxDelayMs?: number;
   retries?: number;
+  tenantId?: string;
+  bypassKillSwitch?: boolean;
   persistMeta?: {
     tenantId: string;
     targetJid: string;
@@ -92,6 +95,45 @@ class SendQueueManager {
   private queues = new Map<string, Promise<any>>();
   private pacing = new Map<string, PacingWindow>();
   private telemetry = new Map<string, TelemetryState>();
+  private instanceTenantMap = new Map<string, string>();
+  private abortEpochByTenant = new Map<string, number>();
+
+  constructor() {
+    botSafetyGuardService.onKillSwitchActivated((tenantId) => {
+      this.abortPendingForTenant(tenantId);
+    });
+  }
+
+  public registerInstanceTenant(instanceId: string, tenantId: string): void {
+    if (instanceId && tenantId) {
+      this.instanceTenantMap.set(instanceId, tenantId);
+    }
+  }
+
+  public getTenantForInstance(instanceId: string): string | null {
+    return this.instanceTenantMap.get(instanceId) || null;
+  }
+
+  public abortPendingForTenant(tenantId: string): void {
+    if (!tenantId) return;
+    const prev = this.abortEpochByTenant.get(tenantId) || 0;
+    this.abortEpochByTenant.set(tenantId, prev + 1);
+  }
+
+  private async isBlockedByKillSwitch(
+    instanceId: string,
+    options?: { tenantId?: string; bypassKillSwitch?: boolean; persistMeta?: { tenantId?: string } },
+    enqueuedEpoch?: number
+  ): Promise<boolean> {
+    if (options?.bypassKillSwitch) return false;
+    const tenantId =
+      options?.tenantId || options?.persistMeta?.tenantId || this.instanceTenantMap.get(instanceId) || null;
+    if (!tenantId) return false;
+    if (enqueuedEpoch !== undefined && (this.abortEpochByTenant.get(tenantId) || 0) !== enqueuedEpoch) {
+      return true;
+    }
+    return await botSafetyGuardService.isGloballyPaused(tenantId).catch(() => false);
+  }
 
   private ensureTelemetry(instanceId: string): TelemetryState {
     let state = this.telemetry.get(instanceId);
@@ -161,11 +203,29 @@ class SendQueueManager {
         .catch(() => {});
     }
 
+    const effectiveTenantId =
+      options?.tenantId || options?.persistMeta?.tenantId || this.instanceTenantMap.get(instanceId) || null;
+    const enqueuedEpoch = effectiveTenantId ? this.abortEpochByTenant.get(effectiveTenantId) || 0 : 0;
+
     const prev = this.queues.get(instanceId) || Promise.resolve();
     const next = prev
       .catch(() => {})
       .then(async () => {
         try {
+          if (await this.isBlockedByKillSwitch(instanceId, options, enqueuedEpoch)) {
+            if (persistId) {
+              void whatsappIdentityRepository
+                .updateOutboundQueueJobStatus({
+                  id: persistId,
+                  status: 'failed',
+                  attempts: 0,
+                  lastError: 'Cancelado pelo Kill Switch Global',
+                })
+                .catch(() => {});
+            }
+            return null as unknown as T;
+          }
+
           if (persistId) {
             void whatsappIdentityRepository
               .updateOutboundQueueJobStatus({ id: persistId, status: 'processing' })
@@ -176,6 +236,9 @@ class SendQueueManager {
           let lastErr: unknown;
           let res!: T;
           while (attempt <= maxRetries) {
+            if (await this.isBlockedByKillSwitch(instanceId, options, enqueuedEpoch)) {
+              return null as unknown as T;
+            }
             try {
               attempt += 1;
               res = await fn();
@@ -256,9 +319,12 @@ class SendQueueManager {
       communityName?: string | null;
       senderName?: string;
       timezone?: string;
+      tenantId?: string;
+      bypassKillSwitch?: boolean;
     }
   ): Promise<any> {
     if (!sock || !jid || !text?.trim()) return null;
+    if (await this.isBlockedByKillSwitch(instanceId, options)) return null;
 
     const isGroupChat = jid.endsWith('@g.us');
     let workingText = text.trim();
@@ -360,55 +426,68 @@ class SendQueueManager {
 
     const shouldSplit = options?.splitLongMessages !== false;
     const chunks = shouldSplit ? splitTextNaturally(workingText, 750) : [workingText];
+    const effectiveTenantId = options?.tenantId || this.instanceTenantMap.get(instanceId) || null;
+    const enqueuedEpoch = effectiveTenantId ? this.abortEpochByTenant.get(effectiveTenantId) || 0 : 0;
 
-    return this.enqueue(instanceId, async () => {
-      // Marca como lido naturalmente antes de comecar a responder
-      if (options?.readKey || options?.quoted?.key) {
-        await this.simulateHumanRead(sock, options?.readKey || options?.quoted?.key);
-      }
+    return this.enqueue(
+      instanceId,
+      async () => {
+        if (await this.isBlockedByKillSwitch(instanceId, options, enqueuedEpoch)) return null;
 
-      const doTyping = options?.simulateTyping !== false;
-      let lastSent: any = null;
-
-      for (let i = 0; i < chunks.length; i++) {
-        const chunk = chunks[i];
-        if (doTyping) {
-          try {
-            await sock.presenceSubscribe(jid).catch(() => {});
-            await sock.sendPresenceUpdate('composing', jid).catch(() => {});
-            // Ritmo de digitacao humana (~35-55 ms por caractere com jitter, entre 900ms e 4200ms)
-            const jitter = 200 + Math.floor(Math.random() * 450);
-            const delayMs = Math.min(Math.max(chunk.length * 24 + jitter, 900), 4200);
-            await new Promise((r) => setTimeout(r, delayMs));
-            await sock.sendPresenceUpdate('paused', jid).catch(() => {});
-          } catch {}
+        // Marca como lido naturalmente antes de comecar a responder
+        if (options?.readKey || options?.quoted?.key) {
+          await this.simulateHumanRead(sock, options?.readKey || options?.quoted?.key);
         }
 
-        const msgPayload: any = { text: chunk };
-        const chunkHasMention = chunk.includes('@');
-        if (normalizedMentions.length > 0 && (i === 0 || chunkHasMention)) {
-          msgPayload.mentions = normalizedMentions;
-        }
-        if (groupMentionsList.length > 0 && (i === 0 || chunk.includes(`@${jid}`))) {
-          msgPayload.contextInfo = {
-            ...(msgPayload.contextInfo || {}),
-            groupMentions: groupMentionsList,
-            nonJidMentions: 1,
-          };
-          msgPayload.mentionAll = true;
-        }
-        lastSent = await sock.sendMessage(
-          jid,
-          msgPayload,
-          i === 0 && options?.quoted ? { quoted: options.quoted } : undefined
-        );
+        const doTyping = options?.simulateTyping !== false;
+        let lastSent: any = null;
 
-        if (i < chunks.length - 1) {
-          await new Promise((r) => setTimeout(r, 700 + Math.floor(Math.random() * 500)));
+        for (let i = 0; i < chunks.length; i++) {
+          if (await this.isBlockedByKillSwitch(instanceId, options, enqueuedEpoch)) return lastSent;
+
+          const chunk = chunks[i];
+          if (doTyping) {
+            try {
+              await sock.presenceSubscribe(jid).catch(() => {});
+              await sock.sendPresenceUpdate('composing', jid).catch(() => {});
+              // Ritmo de digitacao humana (~35-55 ms por caractere com jitter, entre 900ms e 4200ms)
+              const jitter = 200 + Math.floor(Math.random() * 450);
+              const delayMs = Math.min(Math.max(chunk.length * 24 + jitter, 900), 4200);
+              await new Promise((r) => setTimeout(r, delayMs));
+              await sock.sendPresenceUpdate('paused', jid).catch(() => {});
+            } catch {}
+          }
+
+          // Re-checa imediatamente após delay de digitação caso o Pânico tenha sido acionado no meio!
+          if (await this.isBlockedByKillSwitch(instanceId, options, enqueuedEpoch)) return lastSent;
+
+          const msgPayload: any = { text: chunk };
+          const chunkHasMention = chunk.includes('@');
+          if (normalizedMentions.length > 0 && (i === 0 || chunkHasMention)) {
+            msgPayload.mentions = normalizedMentions;
+          }
+          if (groupMentionsList.length > 0 && (i === 0 || chunk.includes(`@${jid}`))) {
+            msgPayload.contextInfo = {
+              ...(msgPayload.contextInfo || {}),
+              groupMentions: groupMentionsList,
+              nonJidMentions: 1,
+            };
+            msgPayload.mentionAll = true;
+          }
+          lastSent = await sock.sendMessage(
+            jid,
+            msgPayload,
+            i === 0 && options?.quoted ? { quoted: options.quoted } : undefined
+          );
+
+          if (i < chunks.length - 1) {
+            await new Promise((r) => setTimeout(r, 700 + Math.floor(Math.random() * 500)));
+          }
         }
-      }
-      return lastSent;
-    });
+        return lastSent;
+      },
+      { tenantId: options?.tenantId, bypassKillSwitch: options?.bypassKillSwitch }
+    );
   }
 }
 

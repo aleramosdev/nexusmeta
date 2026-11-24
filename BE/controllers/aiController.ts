@@ -30,6 +30,7 @@ export const playgroundBodySchema = z.object({
   groupJid: z.string().trim().max(160).optional().default('playground@g.us'),
   isPendingPresentation: z.boolean().optional().default(false),
   overrideGroupPersona: z.string().max(1200).optional(),
+  senderRole: z.enum(['OWNER', 'ADMIN', 'MEMBER', 'NEWCOMER']).optional(),
 });
 
 export const knowledgeBodySchema = z.object({
@@ -244,7 +245,7 @@ class AiController {
 
   public async runPlayground(req: Request, res: Response): Promise<void> {
     const tenantId = req.effectiveTenantId!;
-    const { message, groupJid, isPendingPresentation, overrideGroupPersona } = req.body as z.infer<
+    const { message, groupJid, isPendingPresentation, overrideGroupPersona, senderRole } = req.body as z.infer<
       typeof playgroundBodySchema
     >;
 
@@ -261,6 +262,7 @@ class AiController {
       isPendingPresentation,
       isPlayground: true,
       overrideGroupPersona: overrideGroupPersona?.trim() ? overrideGroupPersona.trim() : undefined,
+      senderRole: senderRole || (isPendingPresentation ? 'NEWCOMER' : 'ADMIN'),
     });
 
     res.json({ success: true, result });
@@ -268,7 +270,10 @@ class AiController {
 
   public async clearMemory(req: Request, res: Response): Promise<void> {
     const tenantId = req.effectiveTenantId!;
-    await aiRepository.clearChatMemory(tenantId, req.params.groupJid);
+    await Promise.all([
+      aiRepository.clearChatMemory(tenantId, req.params.groupJid),
+      aiRepository.clearChatMemory(tenantId, `playground:${req.params.groupJid}`),
+    ]);
     res.json({ success: true });
   }
 
@@ -471,6 +476,15 @@ class AiController {
     });
     res.json({ success: true, ...result });
   }
+
+  public async runDiagnostics(req: Request, res: Response): Promise<void> {
+    if (req.isImpersonating) {
+      throw new ForbiddenError('Diagnóstico usando chaves do cliente bloqueado durante suporte (impersonação).');
+    }
+    const diagnostics = await aiRouterService.runFullDiagnostics(req.effectiveTenantId!);
+    res.json({ success: true, diagnostics });
+  }
+
   public async generateAvatar(req: Request, res: Response): Promise<void> {
     const tenantId = req.effectiveTenantId!;
     const data = await tenantService.getById(tenantId);

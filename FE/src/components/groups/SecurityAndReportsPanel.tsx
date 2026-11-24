@@ -148,12 +148,39 @@ export function SecurityAndReportsPanel({
         </div>
 
         {killSwitch.active && (
-          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-200 space-y-1">
+          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-200 space-y-2">
             <div><strong>Acionado por:</strong> {killSwitch.activatedBy || 'Sistema'} ({killSwitch.channel || 'panel'})</div>
             {killSwitch.reason && <div><strong>Motivo:</strong> {killSwitch.reason}</div>}
             {killSwitch.activatedAt && (
               <div><strong>Horário:</strong> {new Date(killSwitch.activatedAt).toLocaleString('pt-BR')}</div>
             )}
+            <div className="pt-1 border-t border-rose-500/30">
+              <div className="text-[11px] font-bold text-rose-100 mb-1.5">
+                11 subsistemas congelados imediatamente (0 envios na fila):
+              </div>
+              <div className="flex flex-wrap gap-1.5 text-[10px]">
+                {[
+                  'Chat & IA Grupos',
+                  'PV & Anti-PV',
+                  'Anti-Call (Ligações)',
+                  'Boas-Vindas & X9',
+                  'Pedidos de Entrada',
+                  'Postagens & TTL',
+                  'Chuva Emoji Gold',
+                  'Workflows & Crons',
+                  'Clube VIP',
+                  'Ponte Telegram/Discord',
+                  'Fila SendQueue (Abortada)',
+                ].map((label) => (
+                  <span
+                    key={label}
+                    className="px-2 py-0.5 rounded-full bg-rose-950/60 border border-rose-400/30 text-rose-100 font-semibold"
+                  >
+                    ❄️ {label}
+                  </span>
+                ))}
+              </div>
+            </div>
           </div>
         )}
 

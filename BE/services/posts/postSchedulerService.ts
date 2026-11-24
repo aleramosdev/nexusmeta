@@ -102,6 +102,7 @@ class PostSchedulerService {
   public async processScheduledCleanups(): Promise<void> {
     const due = await postsRepository.listDueCleanups(20);
     for (const row of due) {
+      if (await botSafetyGuardService.isGloballyPaused(row.tenant_id)) continue;
       let msgKey: any = null;
       try {
         msgKey = JSON.parse(row.message_key_json || 'null');

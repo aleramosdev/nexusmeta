@@ -698,6 +698,7 @@ class WhatsAppSessionManager {
       });
 
       rt.sock = sock;
+      sendQueue.registerInstanceTenant(rt.id, rt.tenantId);
 
       sock.ev.on('creds.update', async () => {
         try {
@@ -886,6 +887,7 @@ class WhatsAppSessionManager {
               getGroupRecord(rt.tenantId, u.id)
                 .then(async (grp) => {
                   if (!grp || !grp.config.botEnabled) return;
+                  if (await botSafetyGuardService.isGloballyPaused(rt.tenantId)) return;
                   if (u.inviteCode !== undefined) {
                     const tData = await tenantService.getById(rt.tenantId).catch(() => null);
                     await x9Service.onGroupEvent({
@@ -928,6 +930,7 @@ class WhatsAppSessionManager {
 
       sock.ev.on('call', async (calls: any[]) => {
         if (rt.sock !== sock || !Array.isArray(calls)) return;
+        if (await botSafetyGuardService.isGloballyPaused(rt.tenantId)) return;
         for (const call of calls) {
           if (call?.status === 'offer' && call?.id && call?.from) {
             try {
@@ -2371,7 +2374,8 @@ class WhatsAppSessionManager {
 
     if (group.config.autoSendHistoryOnJoin !== false) {
       const targetForHistory = participantPn || participantJid;
-      setTimeout(() => {
+      setTimeout(async () => {
+        if (await botSafetyGuardService.isGloballyPaused(rt.tenantId).catch(() => false)) return;
         if (this.hasRecentHistoryDelivery(groupJid, targetForHistory)) return;
         this.sendRecentGroupHistoryToMember({
           tenantId: rt.tenantId,
@@ -2391,6 +2395,7 @@ class WhatsAppSessionManager {
     const rt = this.instances.get(instanceId);
     if (!rt || rt.status !== 'connected' || !rt.sock) return;
     if (typeof (rt.sock as any).groupRequestParticipantsList !== 'function') return;
+    if (await botSafetyGuardService.isGloballyPaused(rt.tenantId)) return;
 
     const op = await tenantService.isOperational(rt.tenantId);
     if (!op.allowed) return;
@@ -2449,6 +2454,7 @@ class WhatsAppSessionManager {
     const now = Date.now();
     for (const rt of this.instances.values()) {
       if (rt.status === 'connected' && rt.sock) {
+        if (await botSafetyGuardService.isGloballyPaused(rt.tenantId)) continue;
         if (now < (this.groupSyncCooldownUntil.get(rt.id) || 0)) continue;
         const last = this.lastJoinReconcileAt.get(rt.id) || 0;
         if (now - last < 120_000) continue;
@@ -2460,6 +2466,7 @@ class WhatsAppSessionManager {
 
   private async handleJoinRequest(rt: InstanceRuntime, reqUpdate: any): Promise<void> {
     try {
+      if (await botSafetyGuardService.isGloballyPaused(rt.tenantId)) return;
       const groupJid = reqUpdate?.id;
       const rawParticipant = reqUpdate?.participant;
       const participantJid =
@@ -2747,8 +2754,9 @@ class WhatsAppSessionManager {
               .catch(() => null);
             const autoDelSec = Math.max(0, Number(group.config.welcomeCard?.autoDeleteSeconds || 0));
             if (autoDelSec > 0 && sentCard?.key) {
-              setTimeout(() => {
-                moderationEngine.deleteMessageSafely(rt.sock, groupJid, sentCard).catch(() => {});
+              setTimeout(async () => {
+                if (await botSafetyGuardService.isGloballyPaused(rt.tenantId).catch(() => false)) return;
+                moderationEngine.deleteMessageSafely(rt.sock, groupJid, sentCard, rt.tenantId).catch(() => {});
               }, autoDelSec * 1000);
             }
           } catch {}
@@ -2756,7 +2764,8 @@ class WhatsAppSessionManager {
 
         // Compartilha o Histórico Recente Nativo do WhatsApp no grupo ao entrar
         if (group.config.autoSendHistoryOnJoin !== false && !this.hasRecentHistoryDelivery(groupJid, participantJid)) {
-          setTimeout(() => {
+          setTimeout(async () => {
+            if (await botSafetyGuardService.isGloballyPaused(rt.tenantId).catch(() => false)) return;
             if (this.hasRecentHistoryDelivery(groupJid, participantJid)) return;
             this.sendRecentGroupHistoryToMember({
               tenantId: rt.tenantId,
@@ -2976,8 +2985,9 @@ class WhatsAppSessionManager {
             .catch(() => null);
           const autoDelSec = Math.max(0, Number(group.config.welcomeCard?.autoDeleteSeconds || 0));
           if (autoDelSec > 0 && sentGoodbye?.key) {
-            setTimeout(() => {
-              moderationEngine.deleteMessageSafely(rt.sock, groupJid, sentGoodbye).catch(() => {});
+            setTimeout(async () => {
+              if (await botSafetyGuardService.isGloballyPaused(rt.tenantId).catch(() => false)) return;
+              moderationEngine.deleteMessageSafely(rt.sock, groupJid, sentGoodbye, rt.tenantId).catch(() => {});
             }, autoDelSec * 1000);
           }
         } catch {}
@@ -3012,6 +3022,7 @@ class WhatsAppSessionManager {
           remoteJid.endsWith('@g.us') &&
           msg.messageStubType === (WAMessageStubType?.GROUP_CHANGE_INVITE_LINK ?? 22)
         ) {
+          if (await botSafetyGuardService.isGloballyPaused(rt.tenantId)) continue;
           const grp = await getGroupRecord(rt.tenantId, remoteJid).catch(() => null);
           if (grp && grp.config.botEnabled) {
             await x9Service
@@ -3090,7 +3101,7 @@ class WhatsAppSessionManager {
                       st.active
                         ? `🚨 *KILL SWITCH GLOBAL ATIVO* (${st.reason || 'sem motivo'}). Envie \`!botgeral on\` para religar.`
                         : '🟢 *Bot operando normalmente em todos os grupos.* Envie `!panico` ou `!botgeral off` para pausar tudo.',
-                      { quoted: msg, simulateTyping: false }
+                      { quoted: msg, simulateTyping: false, tenantId: rt.tenantId, bypassKillSwitch: true }
                     )
                     .catch(() => {});
                   continue;
@@ -3116,10 +3127,15 @@ class WhatsAppSessionManager {
                     remoteJid,
                     turnOffPanic
                       ? '✅ *KILL SWITCH GLOBAL DESATIVADO!* O bot voltou a operar em todos os grupos.'
-                      : '🚨 *KILL SWITCH GLOBAL ATIVADO!* Bot silenciado em TODOS os grupos. Envie `!botgeral on` para religar.',
-                    { quoted: msg, simulateTyping: false }
+                      : '🚨 *KILL SWITCH GLOBAL ATIVADO!* Bot silenciado em TODOS os subsistemas (Grupos, PV/Anti-PV, Ligações, Boas-Vindas, Aprovações, Postagens, Jogos, Workflows, VIP e Omnichannel). Envie `!botgeral on` para religar.',
+                    { quoted: msg, simulateTyping: false, tenantId: rt.tenantId, bypassKillSwitch: true }
                   )
                   .catch(() => {});
+                continue;
+              }
+
+              // Se o Botão de Pânico Global estiver ativo, Anti-PV NÃO responde nem bloqueia ninguém!
+              if (await botSafetyGuardService.isGloballyPaused(rt.tenantId)) {
                 continue;
               }
 
@@ -3215,10 +3231,19 @@ class WhatsAppSessionManager {
           await this.trimGroupRecentMessages(rt.tenantId, remoteJid);
         }
 
-        if (!isRealtimeNotify || msg.key?.fromMe || !senderJid) continue;
+        if (!isRealtimeNotify || !senderJid) continue;
 
         const { content: unwrappedContent, text, contextInfo, mentionedJids } = extractBaileysMessageContent(msg.message);
         const normalizedMsg = unwrappedContent && unwrappedContent !== msg.message ? { ...msg, message: unwrappedContent } : msg;
+
+        // Evita loop infinito com mensagens do próprio aparelho (fromMe: true),
+        // liberando EXCLUSIVAMENTE comandos explícitos de emergência/diagnóstico (!testaria, !panico, !botgeral, !bot)
+        const trimmedRaw = (text || '').trim();
+        const isAllowedSelfCommand =
+          /^[!/\.#](testaria|testia|diagnosticoia|panico|botgeral|desativargeral|retomargeral|desativarpanico|killswitch|bot)\b/i.test(
+            trimmedRaw
+          );
+        if (msg.key?.fromMe && !isAllowedSelfCommand) continue;
 
         const group = await getGroupRecord(rt.tenantId, remoteJid);
         if (!group) {
@@ -4190,7 +4215,12 @@ export async function detectBotMentionOrReply(params: {
     } else if (params.aiName && params.aiName.trim().length >= 2) {
       const escaped = params.aiName.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const nameMentionRegex = new RegExp(`(?:^|\\s)@${escaped}(?:\\b|\\s|$|,|!|\\?|:)`, 'i');
-      if (nameMentionRegex.test(params.text)) {
+      // Reconhece também chamada direta pelo nome sem @ no início da frase (ex: "Gege, me ajuda" ou "Oi Gege!")
+      const directCallRegex =
+        params.aiName.trim().length >= 3
+          ? new RegExp(`^(?:(?:oi+|ol[aá]+|ei+|hey|opa|fala|salve)[,!\\s]+)?${escaped}(?:\\s*[,!?:\\-]|\\s+\\S)`, 'i')
+          : null;
+      if (nameMentionRegex.test(params.text) || (directCallRegex && directCallRegex.test(params.text.trim()))) {
         isMentioned = true;
       }
     }

@@ -126,6 +126,9 @@ class CommandRouter {
       all: 'todos',
       ask: 'perguntar',
       resumo: 'resumir',
+      testaria: 'ia',
+      testia: 'ia',
+      diagnosticoia: 'ia',
       reset: 'revogarlink',
       novolink: 'revogarlink',
       revogarlink: 'revogarlink',
@@ -455,15 +458,22 @@ class CommandRouter {
     typedCmd = ''
   ): Promise<void> {
     const cmd = matched.commandKey;
-    const reply = async (text: string, mentions?: string[]) => {
+    const reply = async (
+      text: string,
+      mentions?: string[],
+      replyOpts?: { bypassKillSwitch?: boolean }
+    ) => {
       const sent = await sendQueue.sendHumanizedText(ctx.instanceId, ctx.sock, ctx.group.groupJid, text, {
         quoted: ctx.msg,
         mentions,
-        simulateTyping: true,
+        simulateTyping: !replyOpts?.bypassKillSwitch,
         readKey: ctx.msg.key,
+        tenantId: ctx.tenantId,
+        bypassKillSwitch: replyOpts?.bypassKillSwitch,
       });
       if (matched.autoDeleteReplySec > 0 && sent?.key) {
-        setTimeout(() => {
+        setTimeout(async () => {
+          if (await botSafetyGuardService.isGloballyPaused(ctx.tenantId).catch(() => false)) return;
           ctx.sock.sendMessage(ctx.group.groupJid, { delete: sent.key }).catch(() => {});
         }, matched.autoDeleteReplySec * 1000);
       }
@@ -749,7 +759,9 @@ class CommandRouter {
           await reply(
             st.active
               ? `🚨 *KILL SWITCH GLOBAL ATIVO*\n• Acionado por: ${st.activatedBy || 'Dono'}\n• Motivo: ${st.reason || '-'}\n• Use \`!botgeral on\` para religar o bot em todos os grupos.`
-              : `🟢 *Bot operando normalmente em todos os grupos.*\nUse \`!panico [motivo]\` ou \`!botgeral off\` para pausar tudo imediatamente.`
+              : `🟢 *Bot operando normalmente em todos os grupos.*\nUse \`!panico [motivo]\` ou \`!botgeral off\` para pausar tudo imediatamente.`,
+            undefined,
+            { bypassKillSwitch: true }
           );
           return;
         }
@@ -762,7 +774,11 @@ class CommandRouter {
             reason: 'Retomado via WhatsApp',
             channel: 'whatsapp',
           });
-          await reply('✅ *KILL SWITCH GLOBAL DESATIVADO!* O bot voltou a operar normalmente em todos os grupos.');
+          await reply(
+            '✅ *KILL SWITCH GLOBAL DESATIVADO!* O bot voltou a operar normalmente em todos os grupos.',
+            undefined,
+            { bypassKillSwitch: true }
+          );
           return;
         }
 
@@ -776,8 +792,10 @@ class CommandRouter {
             channel: 'whatsapp',
           });
           await reply(
-            '🚨 *KILL SWITCH GLOBAL ATIVADO!* O bot foi imediatamente silenciado em *TODOS os grupos* (IA, moderação, postagens e agendadores pausados).\n\n' +
-              'Para religar quando estiver seguro, envie `!botgeral on` (ou `!desativarpanico`) ou desative no Painel Web.'
+            '🚨 *KILL SWITCH GLOBAL ATIVADO!* O bot foi imediatamente silenciado em *TODOS os subsistemas* (Grupos, PV/Anti-PV, Ligações, Boas-Vindas, Aprovações, Postagens, Chuva Gold, Workflows, Clube VIP, Omnichannel e Fila de Envio).\n\n' +
+              'Para religar quando estiver seguro, envie `!botgeral on` (ou `!desativarpanico`) ou desative no Painel Web.',
+            undefined,
+            { bypassKillSwitch: true }
           );
           return;
         }
@@ -1304,10 +1322,45 @@ class CommandRouter {
 
       case 'ia': {
         const raw = (args[0] || '').toLowerCase();
+        const isDirectTestCmd = ['testaria', 'testia', 'diagnosticoia'].includes(typedCmd);
+        const isSubTest = ['testar', 'teste', 'ping', 'diagnostico', 'status'].includes(raw);
+
+        if (isDirectTestCmd || isSubTest) {
+          const question = isDirectTestCmd
+            ? argsJoined || 'Olá! Faça uma apresentação rápida em 1 frase confirmando que você está online neste grupo.'
+            : args.slice(1).join(' ').trim() ||
+              'Olá! Faça uma apresentação rápida em 1 frase confirmando que você está online neste grupo.';
+          const t0 = Date.now();
+          const res = await fridayEngine.processConversation({
+            tenantId: ctx.tenantId,
+            instanceId: ctx.instanceId,
+            group: ctx.group,
+            groupJid: ctx.group.groupJid,
+            senderJid: ctx.senderJid,
+            senderName: ctx.senderName,
+            messageText: question,
+            senderRole: ctx.isOwner ? 'OWNER' : 'ADMIN',
+          });
+          const elapsed = res.latencyMs || Math.max(1, Date.now() - t0);
+          if (res.replyText) {
+            const metaTag = res.usedFallbackBrain
+              ? `Cérebro Interno NexusMind · ${elapsed}ms`
+              : `${res.providerUsed || 'ia'}/${res.modelUsed || 'auto'} · ${elapsed}ms`;
+            await reply(
+              `${res.replyText}\n\n_✅ Diagnóstico IA: ${metaTag} | IA no grupo: ${ctx.group.config.aiEnabled ? 'LIGADA' : 'DESLIGADA'}_`
+            );
+          } else {
+            await reply(
+              `⚠️ A IA não retornou resposta (${elapsed}ms). Abra *03 · IA → 03.5 · Chaves API* no painel e clique em *Executar Raio-X Completo* ou *Auto-Corrigir Fila*.`
+            );
+          }
+          return;
+        }
+
         const turnOn = ['ligar', 'ativar', 'sim', 'on'].includes(raw);
         const turnOff = ['desligar', 'desativar', 'nao', 'não', 'off'].includes(raw);
         if (!turnOn && !turnOff) {
-          await reply('Use `!ia ligar` ou `!ia desligar`.');
+          await reply('Use `!ia ligar`, `!ia desligar` ou `!testaria [pergunta]` para testar a IA ao vivo.');
           return;
         }
         ctx.group.config.aiEnabled = turnOn;
@@ -1450,15 +1503,25 @@ class CommandRouter {
           .map((r) => `${r.sender_name || 'Membro'}: ${String(r.message_text || '').slice(0, 220)}`)
           .join('\n');
         const cacheFingerprint = `${ctx.group.groupJid}:${rows.length}:${convo.slice(-180)}`;
-        const summary = await fridayEngine.runCustomPrompt({
-          tenantId: ctx.tenantId,
-          prompt: `Resuma em tópicos objetivos e curtos os principais assuntos discutidos recentemente no grupo "${ctx.group.name}":\n\n${convo}`,
-          systemInstruction:
-            'Você é um assistente de comunidade no WhatsApp. Escreva em Português do Brasil, claro, objetivo e sem emojis.',
-          cacheKey: `resumo:${cacheFingerprint}`,
-          cacheTtlSeconds: 600,
-        });
-        await reply(`[RESUMO] *Resumo recente — ${ctx.group.name}*\n\n${summary || 'Não foi possível resumir agora.'}`);
+        try {
+          const summary = await fridayEngine.runCustomPrompt({
+            tenantId: ctx.tenantId,
+            prompt: `Resuma em tópicos objetivos e curtos os principais assuntos discutidos recentemente no grupo "${ctx.group.name}":\n\n${convo}`,
+            systemInstruction:
+              'Você é um assistente de comunidade no WhatsApp. Escreva em Português do Brasil, claro, objetivo e sem emojis.',
+            cacheKey: `resumo:${cacheFingerprint}`,
+            cacheTtlSeconds: 600,
+          });
+          await reply(`[RESUMO] *Resumo recente — ${ctx.group.name}*\n\n${summary || 'Não foi possível resumir agora.'}`);
+        } catch (err: any) {
+          const fallbackPreview = rows
+            .slice(-5)
+            .map((r) => `• *${r.sender_name || 'Membro'}*: ${String(r.message_text || '').slice(0, 120)}`)
+            .join('\n');
+          await reply(
+            `[RESUMO RÁPIDO — ${ctx.group.name}]\nAs rotas externas de IA estão temporariamente indisponíveis (${String(err?.message || 'erro').slice(0, 90)}). Últimas interações:\n\n${fallbackPreview}`
+          );
+        }
         return;
       }
 
@@ -1477,12 +1540,26 @@ class CommandRouter {
           await reply('Escreva sua pergunta após o comando: `!perguntar Qual é o tema deste grupo?`');
           return;
         }
-        const aiReply = await fridayEngine.runCustomPrompt({
-          tenantId: ctx.tenantId,
-          prompt: `Grupo: ${ctx.group.name}\nPergunta de ${ctx.senderName}: ${argsJoined}`,
-          systemInstruction: `Você está respondendo no grupo de WhatsApp "${ctx.group.name}". Seja claro, natural, amigável, em Português do Brasil e sem emojis.`,
-        });
-        await reply(aiReply || 'Não consegui gerar uma resposta no momento.');
+        try {
+          const aiReply = await fridayEngine.runCustomPrompt({
+            tenantId: ctx.tenantId,
+            prompt: `Grupo: ${ctx.group.name}\nPergunta de ${ctx.senderName}: ${argsJoined}`,
+            systemInstruction: `Você está respondendo no grupo de WhatsApp "${ctx.group.name}". Seja claro, natural, amigável, em Português do Brasil e sem emojis.`,
+            fallbackGroupContext: {
+              groupJid: ctx.group.groupJid,
+              groupName: ctx.group.name,
+              senderJid: ctx.senderJid,
+              senderName: ctx.senderName,
+              isSenderAdmin: ctx.isAdmin || Boolean(ctx.isOwner),
+              messageText: argsJoined,
+            },
+          });
+          await reply(aiReply || 'Não consegui gerar uma resposta no momento.');
+        } catch (err: any) {
+          await reply(
+            `⚠️ Não consegui consultar a IA agora (${String(err?.message || 'rotas indisponíveis').slice(0, 140)}). Admins: rode *!testaria* ou use *Auto-Corrigir Fila* no painel.`
+          );
+        }
         return;
       }
 

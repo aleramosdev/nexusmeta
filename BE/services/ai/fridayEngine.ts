@@ -83,6 +83,10 @@ export interface FridayReplyResult {
   };
   toolsTriggered: string[];
   keySource: 'tenant_byok' | 'platform_global' | 'none';
+  providerUsed?: string;
+  modelUsed?: string;
+  latencyMs?: number;
+  usedFallbackBrain?: boolean;
 }
 
 const CONVERSATION_AI_TOOLS: AiToolDef[] = [
@@ -294,9 +298,10 @@ class FridayEngine {
       };
     }
 
-    // Busca historico recente configuravel (padrao 14 mensagens) para manter contexto real de grupo
+    // Busca historico recente configuravel (padrao 14 mensagens) para manter contexto real de grupo (ou Playground isolado)
+    const memoryGroupKey = params.isPlayground ? `playground:${groupJid}` : groupJid;
     const memoryLimit = Math.max(6, Math.min(25, Number(group?.config.aiBehavior?.memoryWindow || 14)));
-    const memRows = await aiRepository.listRecentChatMemory(tenantId, groupJid, memoryLimit);
+    const memRows = await aiRepository.listRecentChatMemory(tenantId, memoryGroupKey, memoryLimit);
     const historyChrono = [...memRows].reverse();
 
     const effectiveGroupName = group?.name || 'Grupo';
@@ -492,10 +497,20 @@ class FridayEngine {
         replyChars: replyText.length,
       });
 
-      if (!params.isPlayground && replyText) {
+      if (replyText) {
+        if (params.isPlayground) {
+          await recordMemoryMessage({
+            tenantId,
+            groupJid: memoryGroupKey,
+            senderJid,
+            senderName,
+            role: 'user',
+            text: messageText,
+          });
+        }
         await recordMemoryMessage({
           tenantId,
-          groupJid,
+          groupJid: memoryGroupKey,
           senderJid: 'bot',
           senderName: aiName,
           role: 'model',
@@ -632,6 +647,10 @@ class FridayEngine {
         approvedPresentation,
         toolsTriggered,
         keySource: result.keySource,
+        providerUsed: result.provider,
+        modelUsed: result.modelUsed,
+        latencyMs: result.latencyMs,
+        usedFallbackBrain: false,
       };
     } catch (err: any) {
       const friendlyErr = formatFriendlyAiError(err, 'gemini', 'fila-ia');
@@ -680,17 +699,23 @@ class FridayEngine {
             shouldMentionAdmins: false,
             toolsTriggered: ['nexusmind_failover_brain'],
             keySource: 'none',
+            providerUsed: 'nexusmind',
+            modelUsed: 'nexusmind-local-brain',
+            usedFallbackBrain: true,
           };
         }
       }
 
       return {
         replyText: params.isPlayground
-          ? `[ERRO NAS ROTAS DE IA] ${friendlyErr}\n\n💡 Dica: abra a aba "03.5 · Chaves API & Fallback" e clique em "Auto-Corrigir Fila (Modelos Ativos)" para substituir modelos descontinuados/TTS por modelos ativos.`
+          ? `[ERRO NAS ROTAS DE IA] ${friendlyErr}\n\n💡 Dica: clique em "Executar Raio-X Completo" ou "Auto-Corrigir Fila (Modelos Ativos)" na aba "03.5 · Chaves API & Consumo" para validar suas chaves e priorizar modelos ativos.`
           : '',
         shouldMentionAdmins: false,
         toolsTriggered: [],
         keySource: keyInfo.source,
+        providerUsed: 'none',
+        modelUsed: 'error',
+        usedFallbackBrain: false,
       };
     }
   }
@@ -1094,6 +1119,14 @@ Responda APENAS JSON válido:
     systemInstruction?: string;
     cacheKey?: string;
     cacheTtlSeconds?: number;
+    fallbackGroupContext?: {
+      groupJid: string;
+      groupName: string;
+      senderJid: string;
+      senderName: string;
+      isSenderAdmin: boolean;
+      messageText: string;
+    };
   }): Promise<string> {
     const ttlMs = Math.max(30, Number(params.cacheTtlSeconds || 300)) * 1000;
     const effectiveCacheKey =
@@ -1114,39 +1147,57 @@ Responda APENAS JSON válido:
       return cached.reply;
     }
 
-    const out = await aiRouterService.executeGeneration({
-      tenantId: params.tenantId,
-      prompt: params.prompt,
-      systemInstruction:
-        params.systemInstruction || 'Responda de forma clara em Português do Brasil, sem emojis.',
-      temperature: 0.55,
-      requireModality: 'text',
-    });
-
-    if (out.text) {
-      if (CUSTOM_PROMPT_CACHE.size >= 400) {
-        const oldest = CUSTOM_PROMPT_CACHE.keys().next().value;
-        if (oldest) CUSTOM_PROMPT_CACHE.delete(oldest);
-      }
-      CUSTOM_PROMPT_CACHE.set(effectiveCacheKey, {
-        reply: out.text,
-        expiresAt: Date.now() + ttlMs,
+    try {
+      const out = await aiRouterService.executeGeneration({
+        tenantId: params.tenantId,
+        prompt: params.prompt,
+        systemInstruction:
+          params.systemInstruction || 'Responda de forma clara em Português do Brasil, sem emojis.',
+        temperature: 0.55,
+        requireModality: 'text',
       });
+
+      if (out.text) {
+        if (CUSTOM_PROMPT_CACHE.size >= 400) {
+          const oldest = CUSTOM_PROMPT_CACHE.keys().next().value;
+          if (oldest) CUSTOM_PROMPT_CACHE.delete(oldest);
+        }
+        CUSTOM_PROMPT_CACHE.set(effectiveCacheKey, {
+          reply: out.text,
+          expiresAt: Date.now() + ttlMs,
+        });
+      }
+
+      void aiUsageService.recordEvent({
+        tenantId: params.tenantId,
+        feature: params.cacheKey?.startsWith('resumo:') ? 'resumo' : 'workflow',
+        provider: out.provider,
+        routeId: out.routeId,
+        modelUsed: out.modelUsed,
+        isFreeTier: out.isFreeTier,
+        keySource: out.keySource,
+        promptChars: params.prompt.length + (params.systemInstruction?.length || 0),
+        replyChars: out.text.length,
+      });
+
+      return out.text;
+    } catch (err: any) {
+      if (params.fallbackGroupContext) {
+        const fb = await nexusMindService
+          .generateInternalBrainReply({
+            tenantId: params.tenantId,
+            groupJid: params.fallbackGroupContext.groupJid,
+            groupName: params.fallbackGroupContext.groupName,
+            senderJid: params.fallbackGroupContext.senderJid,
+            senderName: params.fallbackGroupContext.senderName,
+            isSenderAdmin: params.fallbackGroupContext.isSenderAdmin,
+            messageText: params.fallbackGroupContext.messageText,
+          })
+          .catch(() => null);
+        if (fb?.replyText) return fb.replyText;
+      }
+      throw err;
     }
-
-    void aiUsageService.recordEvent({
-      tenantId: params.tenantId,
-      feature: params.cacheKey?.startsWith('resumo:') ? 'resumo' : 'workflow',
-      provider: out.provider,
-      routeId: out.routeId,
-      modelUsed: out.modelUsed,
-      isFreeTier: out.isFreeTier,
-      keySource: out.keySource,
-      promptChars: params.prompt.length + (params.systemInstruction?.length || 0),
-      replyChars: out.text.length,
-    });
-
-    return out.text;
   }
 
   /** Gera JSON estruturado via Roteador Multi-IA com failover ilimitado e contabilização. */

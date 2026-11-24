@@ -11,6 +11,7 @@ import type {
 import { logService } from '../audit/logService.js';
 import { realtimeHub } from '../audit/realtimeHub.js';
 import { webhookDispatcher } from '../audit/webhookDispatcher.js';
+import { botSafetyGuardService } from '../whatsapp/botSafetyGuardService.js';
 import { mergeGroupConfig } from '../whatsapp/groupHelper.js';
 import { sendQueue } from '../whatsapp/sendQueue.js';
 import { sessionManager } from '../whatsapp/sessionManager.js';
@@ -314,6 +315,27 @@ class PostPublisherService {
     if (plannedDelayMs > 0) {
       // Cap síncrono em chamadas HTTP imediatas para evitar timeout, mantendo ritmo realista
       await new Promise((r) => setTimeout(r, Math.min(plannedDelayMs, 35000)));
+    }
+
+    if (await botSafetyGuardService.isGloballyPaused(params.tenantId)) {
+      return {
+        itemId: params.item.id,
+        itemTitle: params.item.title,
+        groupJid: params.group.groupJid,
+        groupName: params.group.name,
+        instanceId: null,
+        instanceName: null,
+        status: 'skipped',
+        renderedText: rendered.text,
+        aiModeUsed: effectiveAiMode,
+        aiModelUsed: rendered.aiModelUsed,
+        mediaSource: params.mediaResolved?.source || null,
+        waMessageId: null,
+        deletedPreviousMsg: false,
+        pinnedMsg: false,
+        pacingDelayMs: plannedDelayMs,
+        errorMessage: 'Cancelado: Botão de Pânico Global (Kill Switch) ativo.',
+      };
     }
 
     const conn = sessionManager.resolveSocketForGroup(
@@ -643,6 +665,11 @@ class PostPublisherService {
     }
 
     const dryRun = Boolean(options?.dryRun);
+    if (!dryRun && (await botSafetyGuardService.isGloballyPaused(tenantId))) {
+      throw new ValidationError(
+        'Bot pausado globalmente (Botão de Pânico ativo). Clique em "Retomar Bot Agora" ou envie !botgeral on para voltar a publicar.'
+      );
+    }
     const allItems = await postsRepository.listItems(tenantId, listId);
     const enabledItems = allItems.filter((it) => it.isEnabled);
     if (!enabledItems.length) {

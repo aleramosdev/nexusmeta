@@ -6,6 +6,7 @@ import { logService } from '../audit/logService.js';
 import { realtimeHub } from '../audit/realtimeHub.js';
 import { isSafePublicHttpUrl, isSafeRegexPattern } from '../security/urlSafety.js';
 import { universalHashService } from '../security/universalHashService.js';
+import { botSafetyGuardService } from '../whatsapp/botSafetyGuardService.js';
 import { moderationEngine } from '../whatsapp/moderationEngine.js';
 import { omnichannelService } from '../omnichannel/omnichannelService.js';
 import { sendQueue } from '../whatsapp/sendQueue.js';
@@ -613,6 +614,7 @@ class WorkflowEngine {
     const now = Date.now();
     for (const wf of rows) {
       if (this.runningCronSet.has(wf.id)) continue;
+      if (await botSafetyGuardService.isGloballyPaused(wf.tenant_id)) continue;
       let nodes: WorkflowNode[] = [];
       try {
         nodes = JSON.parse(wf.nodes_json || '[]');
@@ -631,6 +633,7 @@ class WorkflowEngine {
 
   public async triggerEvent(tenantId: string, triggerType: string, payload: Record<string, any>): Promise<void> {
     try {
+      if (await botSafetyGuardService.isGloballyPaused(tenantId)) return;
       const workflows = await automationRepository.listActiveWorkflowsByTrigger(tenantId, triggerType);
       if (!workflows.length) return;
       for (const wf of workflows) {
@@ -648,6 +651,16 @@ class WorkflowEngine {
     const tenantId = workflowRow.tenant_id;
     const t0 = Date.now();
     const nodeLogs: WorkflowNodeLog[] = [];
+
+    if (!options?.isDryRun && (await botSafetyGuardService.isGloballyPaused(tenantId))) {
+      return {
+        executionId,
+        status: 'error',
+        durationMs: Math.max(1, Date.now() - t0),
+        logs: [],
+        error: 'Workflow bloqueado: Botão de Pânico Global (Kill Switch) ativo.',
+      };
+    }
 
     let nodes: WorkflowNode[] = [];
     let edges: WorkflowEdge[] = [];

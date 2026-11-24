@@ -176,5 +176,11 @@ router.post(
   validateRequest({ body: emptyBodyDto }),
   asyncHandler(aiController.autoRepairRoutes.bind(aiController))
 );
+router.post(
+  '/diagnostics',
+  requireActiveSubscription,
+  validateRequest({ body: emptyBodyDto }),
+  asyncHandler(aiController.runDiagnostics.bind(aiController))
+);
 
 export default router;

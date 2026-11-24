@@ -8,7 +8,13 @@ import { AnimatedIconsax } from '@/components/icons/AnimatedIconsax';
 import { SectionGuideBanner } from '@/components/SectionGuideBanner';
 import { AiRouterPanel } from '@/components/AiRouterPanel';
 import { NexusMindBrainPanel } from '@/components/ai/NexusMindBrainPanel';
-import type { AiUsageBreakdown, AppTab, DeepNavigationTarget, WhatsAppGroup } from '@/types';
+import type {
+  AiUsageBreakdown,
+  AppTab,
+  DeepNavigationTarget,
+  EmergencyKillSwitchState,
+  WhatsAppGroup,
+} from '@/types';
 
 type AiSectionTab = 'identidade' | 'personalidade' | 'conhecimento' | 'playground' | 'chaves' | 'nexusmind';
 
@@ -113,12 +119,28 @@ export function AiTab({
 
   const [playGroupJid, setPlayGroupJid] = useState('playground@g.us');
   const [playPending, setPlayPending] = useState(false);
+  const [playRole, setPlayRole] = useState<'ADMIN' | 'MEMBER' | 'OWNER' | 'NEWCOMER'>('ADMIN');
   const [playPersonaOverride, setPlayPersonaOverride] = useState('');
   const [playInput, setPlayInput] = useState('');
   const [playHistory, setPlayHistory] = useState<
-    Array<{ role: 'user' | 'bot'; text: string; alert?: string; approved?: string }>
+    Array<{
+      role: 'user' | 'bot';
+      text: string;
+      alert?: string;
+      approved?: string;
+      meta?: string;
+      isFallback?: boolean;
+    }>
   >([]);
   const [playLoading, setPlayLoading] = useState(false);
+  const [killSwitchState, setKillSwitchState] = useState<EmergencyKillSwitchState>({
+    active: false,
+    activatedAt: null,
+    activatedBy: null,
+    reason: null,
+    channel: null,
+  });
+  const [resumingKillSwitch, setResumingKillSwitch] = useState(false);
 
   const [usageBreakdown, setUsageBreakdown] = useState<AiUsageBreakdown | null>(null);
   const [usageDays, setUsageDays] = useState(30);
@@ -209,7 +231,37 @@ export function AiTab({
     apiFetch<{ models: any[] }>('/api/ai/sticker-models')
       .then((res) => setStickerModels(res.models || []))
       .catch(() => {});
+    apiFetch<{ emergencyKillSwitch?: EmergencyKillSwitchState }>('/api/groups/emergency-killswitch')
+      .then((res) => {
+        if (res?.emergencyKillSwitch) setKillSwitchState(res.emergencyKillSwitch);
+      })
+      .catch(() => {});
+    const onKillEvt = (ev: Event) => {
+      const detail = (ev as CustomEvent<EmergencyKillSwitchState>).detail;
+      if (detail && typeof detail.active === 'boolean') setKillSwitchState(detail);
+    };
+    window.addEventListener('nexuswa:killswitch-changed', onKillEvt);
+    return () => window.removeEventListener('nexuswa:killswitch-changed', onKillEvt);
   }, []);
+
+  const handleResumeKillSwitchFromAi = async () => {
+    setResumingKillSwitch(true);
+    try {
+      const res = await apiFetch<{ emergencyKillSwitch: EmergencyKillSwitchState }>('/api/groups/emergency-killswitch', {
+        method: 'POST',
+        body: JSON.stringify({ active: false, reason: 'Retomado pela aba Inteligência Artificial' }),
+      });
+      if (res?.emergencyKillSwitch) {
+        setKillSwitchState(res.emergencyKillSwitch);
+        window.dispatchEvent(new CustomEvent('nexuswa:killswitch-changed', { detail: res.emergencyKillSwitch }));
+      }
+      setFeedback({ type: 'ok', text: 'Botão de Pânico desativado! A IA e o bot voltaram a operar normalmente.' });
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err?.message || 'Erro ao desativar Botão de Pânico.' });
+    } finally {
+      setResumingKillSwitch(false);
+    }
+  };
 
   const handleRagFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -500,17 +552,25 @@ export function AiTab({
           message: msg,
           groupJid: playGroupJid,
           isPendingPresentation: playPending,
+          senderRole: playPending ? 'NEWCOMER' : playRole,
           overrideGroupPersona: playPersonaOverride.trim() || undefined,
         }),
       });
       const r = res.result;
+      const metaLabel = r.usedFallbackBrain
+        ? `Cérebro Interno NexusMind${r.latencyMs ? ` · ${r.latencyMs}ms` : ''}`
+        : r.providerUsed && r.modelUsed && r.modelUsed !== 'error'
+          ? `${r.providerUsed}/${r.modelUsed}${r.latencyMs ? ` · ${r.latencyMs}ms` : ''}`
+          : undefined;
       setPlayHistory((prev) => [
         ...prev,
         {
           role: 'bot',
-          text: r.replyText,
+          text: r.replyText || 'A IA retornou resposta vazia. Verifique suas chaves em 03.5 e execute o Raio-X Completo.',
           alert: r.shouldMentionAdmins ? `${r.adminAlertReason}: ${r.adminAlertSummary}` : undefined,
           approved: r.approvedPresentation ? r.approvedPresentation.summary : undefined,
+          meta: metaLabel,
+          isFallback: Boolean(r.usedFallbackBrain),
         },
       ]);
       void loadUsageBreakdown(usageDays);
@@ -577,6 +637,28 @@ export function AiTab({
           </LiquidButton>
         </div>
       </AnimatedCard>
+
+      {killSwitchState.active && (
+        <div className="p-4 rounded-xl bg-rose-600/15 border border-rose-500/50 text-xs text-rose-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="font-bold text-rose-100">
+              🚨 BOTÃO DE PÂNICO GLOBAL ATIVO — A IA está bloqueada no WhatsApp!
+            </div>
+            <div className="text-[11px] text-rose-200/90">
+              Enquanto o pânico estiver ligado, menções, comandos e respostas automáticas da IA nos grupos ficam congelados.
+              {killSwitchState.reason ? ` Motivo: ${killSwitchState.reason}.` : ''}
+            </div>
+          </div>
+          <RippleButton
+            type="button"
+            disabled={resumingKillSwitch}
+            onClick={handleResumeKillSwitchFromAi}
+            className="!bg-rose-600 !border-rose-400 !text-white"
+          >
+            <span>{resumingKillSwitch ? 'Retomando...' : '✅ Desligar Pânico e Retomar IA'}</span>
+          </RippleButton>
+        </div>
+      )}
 
       {keyError && (
         <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
@@ -1307,21 +1389,30 @@ export function AiTab({
       {/* ABA 4: TESTAR IA (PLAYGROUND) */}
       {activeSubTab === 'playground' && (
         <AnimatedCard className={`p-6 ${cardBg} flex flex-col h-[600px]`}>
-          <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--border)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--border)]">
             <div className="flex items-center gap-2 font-bold">
               <AnimatedIconsax name="cpu" size={20} color="#22d3ee" preset="pulse" active />
-              <span>Testar Respostas da {aiName || 'IA'}</span>
+              <span>Testar Respostas da {aiName || 'IA'} (Memória Contínua)</span>
             </div>
-            <button
-              type="button"
-              onClick={async () => {
-                await apiFetch(`/api/ai/memory/${encodeURIComponent(playGroupJid)}`, { method: 'DELETE' });
-                setPlayHistory([]);
-              }}
-              className="text-xs text-[var(--muted)] hover:text-rose-400 cursor-pointer"
-            >
-              Limpar Conversa
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('chaves')}
+                className="text-xs text-cyan-400 hover:underline font-semibold cursor-pointer"
+              >
+                Raio-X &amp; Chaves (03.5)
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await apiFetch(`/api/ai/memory/${encodeURIComponent(playGroupJid)}`, { method: 'DELETE' });
+                  setPlayHistory([]);
+                }}
+                className="text-xs text-[var(--muted)] hover:text-rose-400 cursor-pointer"
+              >
+                Limpar Conversa
+              </button>
+            </div>
           </div>
 
           <div className="space-y-2 py-2.5 text-xs border-b border-[var(--border)]">
@@ -1334,7 +1425,7 @@ export function AiTab({
                   const matched = groups.find((g) => g.groupJid === jid);
                   setPlayPersonaOverride(matched?.config?.aiCustomGroupPersona || '');
                 }}
-                className="flex-1 px-2.5 py-1.5 rounded-lg bg-[var(--field-background)] border border-[var(--border)] text-[var(--foreground)]"
+                className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded-lg bg-[var(--field-background)] border border-[var(--border)] text-[var(--foreground)]"
               >
                 <option value="playground@g.us">Simulação Geral</option>
                 {groups.map((g) => (
@@ -1342,6 +1433,16 @@ export function AiTab({
                     Grupo: {g.name}
                   </option>
                 ))}
+              </select>
+              <select
+                value={playRole}
+                onChange={(e) => setPlayRole(e.target.value as any)}
+                disabled={playPending}
+                className="px-2.5 py-1.5 rounded-lg bg-[var(--field-background)] border border-[var(--border)] text-[var(--foreground)]"
+              >
+                <option value="ADMIN">Simular como Admin</option>
+                <option value="MEMBER">Simular como Membro</option>
+                <option value="OWNER">Simular como Dono</option>
               </select>
               <AnimatedSwitch checked={playPending} onCheckedChange={setPlayPending} label="Simular Membro Novo" />
             </div>
@@ -1376,6 +1477,17 @@ export function AiTab({
                 >
                   {m.text}
                 </div>
+                {m.meta && (
+                  <div
+                    className={`mt-1 px-2 py-0.5 rounded-md text-[10px] font-mono ${
+                      m.isFallback
+                        ? 'bg-amber-500/12 text-amber-300 border border-amber-500/30'
+                        : 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/25'
+                    }`}
+                  >
+                    ⚡ {m.meta}
+                  </div>
+                )}
                 {m.alert && (
                   <div className="mt-1 px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/30 text-[11px] text-rose-300">
                     [CHAMADO STAFF] {m.alert}

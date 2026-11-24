@@ -1,7 +1,10 @@
 import { tenantRepository } from '../../repositories/tenantRepository.js';
 import type { EmergencyKillSwitchState, TenantGlobalSettings } from '../../types/index.js';
 import { logService } from '../audit/logService.js';
+import { realtimeHub } from '../audit/realtimeHub.js';
 import { cleanJidDigits } from './jidResolver.js';
+
+type KillSwitchAbortListener = (tenantId: string) => void;
 
 interface CachedKillSwitch {
   state: EmergencyKillSwitchState;
@@ -12,7 +15,13 @@ class BotSafetyGuardService {
   private readonly killSwitchCache = new Map<string, CachedKillSwitch>();
   private readonly groupReplyTimestamps = new Map<string, number[]>();
   private readonly groupKickTimestamps = new Map<string, number[]>();
+  private readonly abortListeners = new Set<KillSwitchAbortListener>();
   private readonly CACHE_TTL_MS = 5000;
+
+  public onKillSwitchActivated(listener: KillSwitchAbortListener): () => void {
+    this.abortListeners.add(listener);
+    return () => this.abortListeners.delete(listener);
+  }
 
   public invalidateCache(tenantId?: string): void {
     if (tenantId) {
@@ -98,6 +107,20 @@ class BotSafetyGuardService {
     parsed.emergencyKillSwitch = nextState;
     await tenantRepository.updateGlobalSettingsJson(params.tenantId, JSON.stringify(parsed));
     this.killSwitchCache.set(params.tenantId, { state: nextState, expiresAt: Date.now() + this.CACHE_TTL_MS });
+
+    // Se ativou o pânico, aborta IMEDIATAMENTE qualquer job/envio pendente nas filas deste tenant
+    if (params.active) {
+      for (const listener of this.abortListeners) {
+        try {
+          listener(params.tenantId);
+        } catch {}
+      }
+    }
+
+    // Sincroniza todas as abas abertas do painel via SSE em tempo real
+    try {
+      realtimeHub.emit(params.tenantId, 'kill_switch_changed', nextState);
+    } catch {}
 
     await logService
       .record({

@@ -101,6 +101,42 @@ export class AiRepository extends BaseRepository {
     return row?.encrypted_key ?? null;
   }
 
+  public async listActiveCredentials(tenantId: string): Promise<
+    Array<{
+      id: string;
+      provider: string;
+      label: string;
+      key_preview: string;
+      encrypted_key: string;
+      is_active: number | boolean;
+    }>
+  > {
+    return await this.findAll<any>(
+      `SELECT id, provider, label, key_preview, encrypted_key, is_active
+       FROM tenant_api_credentials
+       WHERE tenant_id = ? AND is_active = 1
+       ORDER BY updated_at DESC`,
+      [tenantId]
+    );
+  }
+
+  public async listGroupAiSummary(tenantId: string): Promise<
+    Array<{
+      group_jid: string;
+      name: string;
+      config_json: string | null;
+      bot_is_admin: number | boolean;
+    }>
+  > {
+    return await this.findAll<any>(
+      `SELECT group_jid, name, config_json, bot_is_admin
+       FROM whatsapp_groups
+       WHERE tenant_id = ?
+       ORDER BY name ASC`,
+      [tenantId]
+    );
+  }
+
   public async markRouteSuccess(routeId: string, latencyMs: number): Promise<void> {
     await this.run(
       `UPDATE tenant_ai_routes SET cooldown_until = NULL, last_error = NULL, last_latency_ms = ? WHERE id = ?`,

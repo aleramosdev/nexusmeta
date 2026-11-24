@@ -42,6 +42,45 @@ interface DraftAiRoute {
   lastLatencyMs?: number | null;
 }
 
+interface AiDiagnosticsReportUi {
+  checkedAt: string;
+  killSwitchActive: boolean;
+  killSwitchReason: string | null;
+  vaultKeys: Array<{
+    id: string;
+    provider: AiProviderId;
+    label: string;
+    keyPreview: string;
+    decryptedOk: boolean;
+    liveCheckOk: boolean;
+    modelsCount: number;
+    error?: string;
+  }>;
+  routes: Array<{
+    id: string;
+    priorityOrder: number;
+    provider: AiProviderId;
+    modelId: string;
+    isEnabled: boolean;
+    ok: boolean;
+    degradedWarning?: boolean;
+    latencyMs: number;
+    reply?: string;
+    error?: string;
+    finishReason?: string;
+    fallbackModelUsed?: string;
+  }>;
+  groups: {
+    totalGroups: number;
+    botEnabledCount: number;
+    aiEnabledCount: number;
+    byTriggerMode: Record<string, number>;
+  };
+  healthyRoutesCount: number;
+  blockers: string[];
+  summary: string;
+}
+
 const MODALITY_LABELS: Record<string, string> = {
   text: 'Texto',
   vision: 'Visão',
@@ -93,6 +132,8 @@ export function AiRouterPanel({ vaultCredentials, isImpersonating, onFeedback }:
   const [routes, setRoutes] = useState<DraftAiRoute[]>([]);
   const [savingRoutes, setSavingRoutes] = useState(false);
   const [repairingRoutes, setRepairingRoutes] = useState(false);
+  const [runningDiagnostics, setRunningDiagnostics] = useState(false);
+  const [diagnostics, setDiagnostics] = useState<AiDiagnosticsReportUi | null>(null);
   const [testingKey, setTestingKey] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<
     Record<string, { ok: boolean; latencyMs: number; msg: string; degradedWarning?: boolean }>
@@ -217,6 +258,43 @@ export function AiRouterPanel({ vaultCredentials, isImpersonating, onFeedback }:
       onFeedback({ type: 'err', text: err?.message || 'Erro ao auto-corrigir fila de rotas.' });
     } finally {
       setRepairingRoutes(false);
+    }
+  };
+
+  const handleRunDiagnostics = async () => {
+    setRunningDiagnostics(true);
+    onFeedback(null);
+    try {
+      const res = await apiFetch<{ diagnostics: AiDiagnosticsReportUi }>('/api/ai/diagnostics', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      setDiagnostics(res.diagnostics || null);
+      if (res.diagnostics) {
+        onFeedback({
+          type: res.diagnostics.blockers.length === 0 ? 'ok' : 'err',
+          text: res.diagnostics.summary,
+        });
+      }
+    } catch (err: any) {
+      onFeedback({ type: 'err', text: err?.message || 'Erro ao executar Raio-X da IA.' });
+    } finally {
+      setRunningDiagnostics(false);
+    }
+  };
+
+  const handleDisableKillSwitchInline = async () => {
+    try {
+      const res = await apiFetch<{ emergencyKillSwitch: any }>('/api/groups/emergency-killswitch', {
+        method: 'POST',
+        body: JSON.stringify({ active: false, reason: 'Retomado via Raio-X da IA' }),
+      });
+      if (res?.emergencyKillSwitch) {
+        window.dispatchEvent(new CustomEvent('nexuswa:killswitch-changed', { detail: res.emergencyKillSwitch }));
+      }
+      await handleRunDiagnostics();
+    } catch (err: any) {
+      onFeedback({ type: 'err', text: err?.message || 'Erro ao desativar Botão de Pânico.' });
     }
   };
 
@@ -358,11 +436,20 @@ export function AiRouterPanel({ vaultCredentials, isImpersonating, onFeedback }:
             <RippleButton
               type="button"
               variant="secondary"
+              disabled={runningDiagnostics || isImpersonating}
+              onClick={handleRunDiagnostics}
+            >
+              <AnimatedIconsax name="shieldSecurity" size={15} spinning={runningDiagnostics} />
+              <span>{runningDiagnostics ? 'Analisando IA...' : 'Raio-X Completo'}</span>
+            </RippleButton>
+            <RippleButton
+              type="button"
+              variant="secondary"
               disabled={repairingRoutes || isImpersonating}
               onClick={handleAutoRepairRoutes}
             >
               <AnimatedIconsax name="magic" size={15} spinning={repairingRoutes} />
-              <span>{repairingRoutes ? 'Diagnosticando...' : 'Auto-Corrigir Fila (Modelos Ativos)'}</span>
+              <span>{repairingRoutes ? 'Corrigindo (<4s)...' : 'Auto-Corrigir Fila (Modelos Ativos)'}</span>
             </RippleButton>
             <RippleButton type="button" variant="secondary" onClick={handleAddBlankRoute}>
               <AnimatedIconsax name="add" size={15} />
@@ -374,6 +461,116 @@ export function AiRouterPanel({ vaultCredentials, isImpersonating, onFeedback }:
             </LiquidButton>
           </div>
         </div>
+
+        {/* RAIO-X COMPLETO DA IA */}
+        {diagnostics && (
+          <div
+            className={`p-4 rounded-xl border text-xs space-y-3 ${
+              diagnostics.blockers.length === 0
+                ? 'bg-emerald-500/8 border-emerald-500/35'
+                : 'bg-rose-500/10 border-rose-500/40'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold text-[var(--foreground)]">
+                🩺 Raio-X da IA — {diagnostics.summary}
+              </div>
+              <span className="text-[10px] font-mono text-[var(--muted)]">
+                {new Date(diagnostics.checkedAt).toLocaleTimeString('pt-BR')}
+              </span>
+            </div>
+
+            {diagnostics.blockers.length > 0 && (
+              <div className="space-y-1.5">
+                {diagnostics.blockers.map((b, i) => (
+                  <div
+                    key={i}
+                    className="px-3 py-2 rounded-lg bg-rose-950/50 border border-rose-500/40 text-rose-200 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <span>⚠️ {b}</span>
+                    {diagnostics.killSwitchActive && i === 0 && (
+                      <button
+                        type="button"
+                        onClick={handleDisableKillSwitchInline}
+                        className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-bold text-[11px] hover:bg-rose-500 cursor-pointer"
+                      >
+                        Desligar Pânico Agora
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              <div className="p-3 rounded-lg bg-[var(--surface)] border border-[var(--border)] space-y-1.5">
+                <div className="font-bold text-[11px] text-[var(--muted)] uppercase">Chaves no Cofre ({diagnostics.vaultKeys.length})</div>
+                {diagnostics.vaultKeys.length === 0 ? (
+                  <div className="text-rose-300">Nenhuma chave cadastrada.</div>
+                ) : (
+                  diagnostics.vaultKeys.map((k) => (
+                    <div key={k.id} className="flex items-center justify-between gap-1 text-[11px]">
+                      <span className="truncate font-mono">
+                        {k.provider.toUpperCase()} ({k.keyPreview})
+                      </span>
+                      <span className={k.liveCheckOk ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                        {k.liveCheckOk ? `OK (${k.modelsCount})` : k.error || 'ERRO'}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="p-3 rounded-lg bg-[var(--surface)] border border-[var(--border)] space-y-1.5">
+                <div className="font-bold text-[11px] text-[var(--muted)] uppercase">
+                  Rotas Testadas ({diagnostics.healthyRoutesCount}/{diagnostics.routes.length} OK)
+                </div>
+                {diagnostics.routes.length === 0 ? (
+                  <div className="text-[var(--muted)]">Usando fallback automático Gemini.</div>
+                ) : (
+                  diagnostics.routes.map((rt) => (
+                    <div key={rt.id} className="flex items-center justify-between gap-1 text-[11px]">
+                      <span className="truncate font-mono">
+                        P{rt.priorityOrder} {rt.provider}/{rt.modelId}
+                      </span>
+                      <span
+                        className={
+                          !rt.isEnabled
+                            ? 'text-[var(--muted)]'
+                            : rt.ok
+                            ? rt.degradedWarning
+                              ? 'text-amber-300 font-bold'
+                              : 'text-emerald-400 font-bold'
+                            : 'text-rose-400 font-bold'
+                        }
+                        title={rt.error || rt.reply || ''}
+                      >
+                        {!rt.isEnabled ? 'PAUSADA' : rt.ok ? `OK ${rt.latencyMs}ms` : 'FALHA'}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="p-3 rounded-lg bg-[var(--surface)] border border-[var(--border)] space-y-1.5">
+                <div className="font-bold text-[11px] text-[var(--muted)] uppercase">Prontidão nos Grupos</div>
+                <div className="text-[11px] space-y-0.5">
+                  <div>Grupos sincronizados: <strong>{diagnostics.groups.totalGroups}</strong></div>
+                  <div>Com bot ligado: <strong>{diagnostics.groups.botEnabledCount}</strong></div>
+                  <div>
+                    Com IA ativada:{' '}
+                    <strong className={diagnostics.groups.aiEnabledCount > 0 ? 'text-emerald-400' : 'text-amber-300'}>
+                      {diagnostics.groups.aiEnabledCount}
+                    </strong>
+                  </div>
+                  <div className="text-[10px] text-[var(--muted)] pt-0.5">
+                    Dica: no WhatsApp envie <code>!testaria</code> em qualquer grupo para testar ao vivo.
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {routes.length === 0 ? (
           <div className="p-4 rounded-xl bg-[var(--surface-secondary)]/60 border border-[var(--border)] text-xs text-[var(--muted)]">

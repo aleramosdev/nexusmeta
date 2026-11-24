@@ -15,6 +15,7 @@ import {
   rotateGroupInviteLink,
 } from './groupHelper.js';
 import { blacklistService } from './blacklistService.js';
+import { botSafetyGuardService } from './botSafetyGuardService.js';
 import { cleanJidDigits, jidResolver } from './jidResolver.js';
 import { sendQueue } from './sendQueue.js';
 import type { GroupConfig, ProtectionPenalty } from '../../types/index.js';
@@ -1199,16 +1200,22 @@ class ModerationEngine {
     });
   }
 
-  public async deleteMessageSafely(sock: any, groupJid: string, msg: any): Promise<void> {
+  public async deleteMessageSafely(sock: any, groupJid: string, msg: any, tenantId?: string): Promise<void> {
     try {
+      if (tenantId && (await botSafetyGuardService.isGloballyPaused(tenantId).catch(() => false))) {
+        return;
+      }
       if (msg?.key) {
         await sock.sendMessage(groupJid, { delete: msg.key });
       }
     } catch {}
   }
 
-  public async kickMemberSafely(sock: any, groupJid: string, memberJid: string): Promise<boolean> {
+  public async kickMemberSafely(sock: any, groupJid: string, memberJid: string, tenantId?: string): Promise<boolean> {
     try {
+      if (tenantId && (await botSafetyGuardService.isGloballyPaused(tenantId).catch(() => false))) {
+        return false;
+      }
       await sock.groupParticipantsUpdate(groupJid, [memberJid], 'remove');
       return true;
     } catch {

@@ -309,6 +309,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setWebhooksTick((n) => n + 1);
     });
 
+    es.addEventListener('kill_switch_changed', (ev) => {
+      try {
+        const detail = JSON.parse((ev as MessageEvent).data);
+        if (detail && typeof detail.active === 'boolean') {
+          window.dispatchEvent(new CustomEvent('nexuswa:killswitch-changed', { detail }));
+        }
+      } catch {}
+    });
+
     return () => {
       es.close();
       esRef.current = null;

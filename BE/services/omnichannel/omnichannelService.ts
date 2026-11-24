@@ -10,6 +10,7 @@ import { resilientFetch } from '../../shared/resilience/httpResilience.js';
 import { logService } from '../audit/logService.js';
 import { cryptoService } from '../security/cryptoService.js';
 import { isSafePublicHttpUrl } from '../security/urlSafety.js';
+import { botSafetyGuardService } from '../whatsapp/botSafetyGuardService.js';
 import { sendQueue } from '../whatsapp/sendQueue.js';
 import { sessionManager } from '../whatsapp/sessionManager.js';
 
@@ -173,6 +174,7 @@ class OmnichannelService {
     senderName: string;
     text: string;
   }): Promise<number> {
+    if (await botSafetyGuardService.isGloballyPaused(params.tenantId)) return 0;
     const clean = String(params.text || '').trim();
     if (!clean) return 0;
     const bridges = await omnichannelRepository
@@ -261,10 +263,14 @@ class OmnichannelService {
       'Telegram';
 
     if (!chatId || !text) return { forwarded: 0 };
+    if (await botSafetyGuardService.isGloballyPaused(channel.tenant_id)) {
+      return { forwarded: 0 };
+    }
 
     const bridges = await omnichannelRepository.findActiveBridgesForRemoteChat(channel.id, chatId);
     let forwarded = 0;
     for (const b of bridges) {
+      if (await botSafetyGuardService.isGloballyPaused(b.tenant_id)) continue;
       const conn = sessionManager.resolveSocketForGroup(b.tenant_id, b.wa_group_jid);
       if (!conn) continue;
       await sendQueue
