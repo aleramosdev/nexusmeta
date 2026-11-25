@@ -219,6 +219,34 @@ export function GroupStudiesPdfRedirectPanel({
     }
   };
 
+  const handleReindexPdfSource = async (id: string) => {
+    setPdfBusy(true);
+    try {
+      const res = await apiFetch<{ indexedCount?: number }>(`/api/engagement/pdf-sources/${id}/reindex`, {
+        method: 'POST',
+      });
+      await loadEngagementData();
+      onFeedback({ type: 'ok', text: `Acervo reindexado! ${res.indexedCount || 0} link(s) de PDF prontos para busca.` });
+    } catch (err: any) {
+      onFeedback({ type: 'err', text: err?.message || 'Erro ao reindexar acervo de PDF.' });
+    } finally {
+      setPdfBusy(false);
+    }
+  };
+
+  const handleClearMemberIncidents = async (memberJid: string, memberName: string) => {
+    try {
+      await apiFetch(
+        `/api/engagement/topic-redirects/${activeGroup.id}/${encodeURIComponent(memberJid)}`,
+        { method: 'DELETE' }
+      );
+      await loadEngagementData();
+      onFeedback({ type: 'ok', text: `Histórico de avisos de ${memberName} zerado.` });
+    } catch (err: any) {
+      onFeedback({ type: 'err', text: err?.message || 'Erro ao limpar histórico de redirecionamento.' });
+    }
+  };
+
   const handleTestPdfSearch = async () => {
     if (!pdfTestQuery.trim()) return;
     setPdfBusy(true);
@@ -411,6 +439,57 @@ export function GroupStudiesPdfRedirectPanel({
           </div>
         </div>
 
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+          <div>
+            <label className="block text-[11px] text-[var(--muted)] mb-1">Encerrar &amp; Sintetizar após (h)</label>
+            <input
+              type="number"
+              min={1}
+              max={72}
+              value={studies.autoConcludeHours}
+              onChange={(e) =>
+                onChange((p) => ({
+                  ...p,
+                  studies: { ...studies, autoConcludeHours: Math.max(1, Math.min(72, Number(e.target.value) || 8)) },
+                }))
+              }
+              className="nwa-input text-xs"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] text-[var(--muted)] mb-1">Mín. Msgs Humanas (auto)</label>
+            <input
+              type="number"
+              min={0}
+              max={500}
+              value={studies.minHumanMessagesBetween}
+              onChange={(e) =>
+                onChange((p) => ({
+                  ...p,
+                  studies: { ...studies, minHumanMessagesBetween: Math.max(0, Number(e.target.value) || 0) },
+                }))
+              }
+              className="nwa-input text-xs"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] text-[var(--muted)] mb-1">Máx. Respostas Bot/Estudo</label>
+            <input
+              type="number"
+              min={1}
+              max={40}
+              value={studies.maxBotRepliesPerStudy}
+              onChange={(e) =>
+                onChange((p) => ({
+                  ...p,
+                  studies: { ...studies, maxBotRepliesPerStudy: Math.max(1, Math.min(40, Number(e.target.value) || 12)) },
+                }))
+              }
+              className="nwa-input text-xs"
+            />
+          </div>
+        </div>
+
         <div className="flex flex-wrap items-center gap-4 text-xs">
           <label className="inline-flex items-center gap-1.5 cursor-pointer">
             <input
@@ -596,13 +675,26 @@ export function GroupStudiesPdfRedirectPanel({
                   </div>
                   <div className="text-[11px] font-mono text-[var(--muted)] truncate">{src.url}</div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleDeletePdfSource(src.id)}
-                  className="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-400 text-[11px] font-bold shrink-0 cursor-pointer"
-                >
-                  Remover
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {src.sourceKind === 'directory_page' && (
+                    <button
+                      type="button"
+                      disabled={pdfBusy}
+                      onClick={() => handleReindexPdfSource(src.id)}
+                      className="px-2 py-1 rounded-lg bg-sky-500/15 text-sky-300 text-[11px] font-bold cursor-pointer"
+                    >
+                      Reindexar
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={pdfBusy}
+                    onClick={() => handleDeletePdfSource(src.id)}
+                    className="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-400 text-[11px] font-bold cursor-pointer"
+                  >
+                    Remover
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -800,9 +892,41 @@ export function GroupStudiesPdfRedirectPanel({
         </div>
 
         {incidents.length > 0 && (
-          <div className="text-[11px] text-[var(--muted)]">
-            Últimas orientações registradas neste grupo: <strong>{incidents.length}</strong> (
-            {incidents.filter((i) => i.strikeApplied).length} escalaram para strike).
+          <div className="space-y-2 pt-2 border-t border-[var(--border)]">
+            <div className="text-[11px] text-[var(--muted)]">
+              Últimas orientações registradas neste grupo: <strong>{incidents.length}</strong> (
+              {incidents.filter((i) => i.strikeApplied).length} escalaram para strike).
+            </div>
+            <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
+              {incidents.slice(0, 10).map((inc) => (
+                <div
+                  key={inc.id}
+                  className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-[11px]"
+                >
+                  <div className="min-w-0">
+                    <span className="font-bold text-[var(--foreground)]">{inc.memberName}</span>{' '}
+                    <span
+                      className={`px-1.5 py-0.5 rounded font-semibold text-[10px] ${
+                        inc.strikeApplied ? 'bg-rose-500/15 text-rose-300' : 'bg-amber-500/15 text-amber-300'
+                      }`}
+                    >
+                      {inc.strikeApplied ? `Strike (${inc.warningCount}ª)` : `Orientação ${inc.warningCount}`}
+                    </span>{' '}
+                    <span className="text-[var(--muted)]">→ {inc.targetGroupName}</span>
+                    {inc.messageExcerpt && (
+                      <div className="text-[10px] text-[var(--muted)] truncate">&ldquo;{inc.messageExcerpt}&rdquo;</div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleClearMemberIncidents(inc.memberJid, inc.memberName)}
+                    className="px-2 py-0.5 rounded bg-[var(--surface-secondary)] text-[var(--muted)] hover:text-[var(--foreground)] text-[10px] font-semibold shrink-0 cursor-pointer"
+                  >
+                    Zerar
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </div>

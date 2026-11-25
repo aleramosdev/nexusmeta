@@ -240,6 +240,33 @@ describe('Plano v5 — Estudos Interativos, Cadência Anti-Repetição, !play MP
     expect(concluded.concluded).toBe(true);
     expect(sentTexts[2].text).toContain('SÍNTESE DO ESTUDO');
     expect(await communityEngagementRepository.findActiveStudy(tenantId, studyGroupJid)).toBeNull();
+
+    // Estudo publicado manualmente deve responder participantes mesmo com agendamento (studies.enabled) desligado
+    const manualGroup = makeGroup({
+      studies: { ...base.studies!, enabled: false, analyzeMemberReplies: true },
+    });
+    await studyDebateService.publishStudyForGroup({
+      tenantId,
+      instanceId: 'chip-v5',
+      sock,
+      group: manualGroup,
+      overrideTheme: 'Filosofia Antiga',
+      actorName: 'Admin',
+    });
+    const manualActive = await communityEngagementRepository.findActiveStudy(tenantId, studyGroupJid);
+    const manualReply = await studyDebateService.tryHandleStudyReply({
+      tenantId,
+      instanceId: 'chip-v5',
+      sock,
+      group: manualGroup,
+      msg: { key: { id: 'm-user-manual', remoteJid: studyGroupJid } },
+      senderJid: '5511977776667@s.whatsapp.net',
+      senderName: 'Joao',
+      text: 'Concordo muito com essa visao sobre filosofia antiga e simbolismo!',
+      quotedStanzaId: manualActive?.anchor_message_id,
+    });
+    expect(manualReply).toBe(true);
+    await studyDebateService.concludeActiveStudy({ tenantId, instanceId: 'chip-v5', sock, group: manualGroup });
   });
 
   it('2. Cadência Anti-Repetição: Emoji Gold bloqueia spam em grupo parado/reinício e !chuva respeita adminOnly e cooldown', async () => {
@@ -391,9 +418,13 @@ describe('Plano v5 — Estudos Interativos, Cadência Anti-Repetição, !play MP
 
   it('4. Buscador de PDFs: detecta pedido natural, prioriza link pré-gravado (Google Drive), faz fallback web e valida %PDF-', async () => {
     expect(pdfFinderService.detectNaturalPdfRequest('alguem tem o pdf do manual de ervas?')).toBe('manual de ervas');
+    expect(pdfFinderService.detectNaturalPdfRequest('pode mandar o pdf de historia?')).toBe('historia');
     expect(pdfFinderService.detectNaturalPdfRequest('oi tudo bem pessoal')).toBeNull();
     expect(normalizeDownloadablePdfUrl('https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrSt/view?usp=sharing')).toBe(
-      'https://drive.google.com/uc?export=download&id=1AbCdEfGhIjKlMnOpQrSt'
+      'https://drive.usercontent.google.com/download?id=1AbCdEfGhIjKlMnOpQrSt&export=download&confirm=t'
+    );
+    expect(normalizeDownloadablePdfUrl('https://www.dropbox.com/s/abc123/apostila.pdf?dl=0')).toBe(
+      'https://www.dropbox.com/s/abc123/apostila.pdf?dl=1'
     );
 
     const validPdfBytes = Buffer.from(`%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n${'x'.repeat(200)}\n%%EOF`);

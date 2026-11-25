@@ -16,6 +16,7 @@ auth_info_baileys/
 .env*.local
 *.pem
 *.key
+*cookies*.txt
 
 # Logs e Processos
 logs/

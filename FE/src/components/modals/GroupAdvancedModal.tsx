@@ -3044,10 +3044,12 @@ export function GroupAdvancedModal({
                   }
                 />
                 <GroupEconomyExtendedPanel
+                  groupId={activeGroup.id}
                   draftConfig={draftConfig}
                   onChange={(updater) =>
                     setDraftConfig((prev) => (prev ? updater(prev) : prev))
                   }
+                  onFeedback={(fb) => setFeedback(fb)}
                 />
                 <GroupModulesPanel
                   groupJid={activeGroup.groupJid}

@@ -529,10 +529,12 @@ export function renderMiniAppPageHtml(token: string, claims: MiniAppSessionClaim
           renderSwitchRow('toggle_nexusmind', 'Memória Viva (NexusMind)', 'Aprende contexto, pessoas e momentos exclusivos deste grupo.', Boolean(c.nexusMind && c.nexusMind.enabled !== false)) +
           renderSwitchRow('toggle_studies', 'Estudos & Debates Guiados', 'Gera estudos do tema do grupo e analisa respostas dos membros.', Boolean(c.studies && c.studies.enabled)) +
           renderSwitchRow('toggle_pdf_assistant', 'Buscador Automático de PDFs', 'Busca PDFs no acervo pré-gravado ou na internet e envia no chat.', Boolean(!c.pdfAssistant || c.pdfAssistant.enabled !== false)) +
-          renderSwitchRow('toggle_emojigold', 'Emoji Gold Automático', 'Liga ou pausa o disparo automático de Chuva de Emoji Gold.', Boolean(!c.emojiGold || c.emojiGold.enabled !== false)) +
+          renderSwitchRow('toggle_emojigold', 'Emoji Gold Automático', 'Liga ou pausa o disparo automático de Chuva de Emoji Gold.', Boolean(c.emojiGoldActive)) +
           renderSwitchRow('toggle_presentation', 'Apresentação Obrigatória', 'Exige apresentação de novos membros com controle de prazo.', Boolean(c.presentationEnabled)) +
         '</div>' +
-        '<div style="margin-top:10px"><button type="button" class="btn amber full" data-action="publish_study" ' + (state.busy ? 'disabled' : '') + '>Publicar Novo Estudo & Debate Agora</button></div>' +
+        (data.activeStudy
+          ? '<div class="item" style="margin-top:10px;border-color:var(--accent-border)"><div class="item-top"><div><div class="item-title">🟢 Estudo Ativo: ' + esc(data.activeStudy.title) + '</div><div class="item-meta">Tema: ' + esc(data.activeStudy.theme || '') + '</div></div></div><div class="grid-2" style="margin-top:8px"><button type="button" class="btn sm amber" data-action="publish_study" ' + (state.busy ? 'disabled' : '') + '>Novo Estudo</button><button type="button" class="btn sm primary" data-action="conclude_study" ' + (state.busy ? 'disabled' : '') + '>Encerrar &amp; Sintetizar</button></div></div>'
+          : '<div style="margin-top:10px"><button type="button" class="btn amber full" data-action="publish_study" ' + (state.busy ? 'disabled' : '') + '>Publicar Novo Estudo &amp; Debate Agora</button></div>') +
       '</div>' +
 
       '<div class="card">' +

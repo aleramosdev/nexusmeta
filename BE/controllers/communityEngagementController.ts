@@ -4,6 +4,7 @@ import { communityEngagementRepository } from '../repositories/communityEngageme
 import { groupsRepository } from '../repositories/groupsRepository.js';
 import { isSafePublicHttpUrl } from '../services/security/urlSafety.js';
 import { getGroupRecord } from '../services/whatsapp/groupHelper.js';
+import { emojiGoldService } from '../services/whatsapp/emojiGoldService.js';
 import { pdfFinderService } from '../services/whatsapp/pdfFinderService.js';
 import { sessionManager } from '../services/whatsapp/sessionManager.js';
 import { studyDebateService } from '../services/whatsapp/studyDebateService.js';
@@ -130,6 +131,28 @@ class CommunityEngagementController {
 
     await communityEngagementRepository.resetAutoEventCounters(tenantId, row.group_jid, req.body?.eventKey);
     res.json({ success: true });
+  }
+
+  public async triggerEmojiGoldNow(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const row = await groupsRepository.findGroupById(tenantId, String(req.params.groupId));
+    if (!row) throw new NotFoundError('Grupo não encontrado.');
+
+    const group = await getGroupRecord(tenantId, row.group_jid);
+    if (!group) throw new NotFoundError('Grupo não encontrado.');
+
+    const conn = sessionManager.resolveSocketForGroup(tenantId, row.group_jid, row.assigned_instance_id);
+    if (!conn?.sock) {
+      throw new ValidationError('Nenhum chip conectado para disparar o desafio Emoji Gold agora.');
+    }
+
+    const spawned = await emojiGoldService.spawnChallengeForGroup({
+      tenantId,
+      instanceId: conn.instanceId,
+      sock: conn.sock,
+      group,
+    });
+    res.json({ success: true, ...spawned });
   }
 
   // === 3. ACERVO DE LINKS PRÉ-GRAVADOS DE PDF ===

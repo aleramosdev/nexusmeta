@@ -36,6 +36,7 @@ export const miniAppAdminActionBodyDto = z.object({
     'toggle_nexusmind',
     'toggle_studies',
     'publish_study',
+    'conclude_study',
     'toggle_emojigold',
     'toggle_pdf_assistant',
     'toggle_topic_redirect',

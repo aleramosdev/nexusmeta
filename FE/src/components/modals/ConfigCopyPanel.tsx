@@ -24,7 +24,7 @@ const COPY_SECTIONS: Array<{ id: CopySectionId; label: string }> = [
   { id: 'shield', label: 'Blindagem Total' },
   { id: 'ai', label: 'IA & Persona Dual' },
   { id: 'templates', label: 'Templates' },
-  { id: 'modules', label: 'X9, Gold & Jogos' },
+  { id: 'modules', label: 'X9, Gold, Estudos, PDFs & Tópico' },
   { id: 'miniapp', label: 'Mini-App !menu' },
   { id: 'stickers', label: 'Modelos Figurinha' },
   { id: 'captcha_scam', label: 'Captcha & Anti-Scam' },

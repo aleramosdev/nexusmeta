@@ -3246,7 +3246,7 @@ class WhatsAppSessionManager {
         // e respostas numéricas quando o próprio aparelho possui sessão ativa no menu interativo.
         const trimmedRaw = (text || '').trim();
         const isAllowedSelfCommand =
-          /^[!/\.#](testaria|testia|diagnosticoia|panico|botgeral|desativargeral|retomargeral|desativarpanico|killswitch|bot|menu|menuadmin|adminmenu|miniapp|gestao|painel|play|ytmp3|ytmp4|pdf|estudo|estudos|debate)\b/i.test(
+          /^[!/\.#](testaria|testia|diagnosticoia|panico|botgeral|desativargeral|retomargeral|desativarpanico|killswitch|bot|menu|menuadmin|adminmenu|miniapp|gestao|painel|play|ytmp3|ytmp4|baixar|musica|download|yt|tiktok|pdf|estudo|estudos|debate|emojigold|chuva)\b/i.test(
             trimmedRaw
           );
         const isAllowedSelfMenuReply =
@@ -3406,7 +3406,7 @@ class WhatsAppSessionManager {
                 rt.sock,
                 remoteJid,
                 `🛡️ *Proteção Anti-Scam:* Mensagem de ${formatMentionTag(senderJid)} bloqueada (${scamRes.reason}).`,
-                { mentions: [senderJid], simulateTyping: false }
+                { mentions: [senderJid], simulateTyping: false, tenantId: rt.tenantId }
               )
               .catch(() => {});
           }
@@ -3934,8 +3934,8 @@ class WhatsAppSessionManager {
           }
         }
 
-        // 4c. Análise interativa de respostas em Estudo & Debate ativo do grupo
-        if (group.config.studies?.enabled && group.config.studies.analyzeMemberReplies !== false) {
+        // 4c. Análise interativa de respostas em Estudo & Debate ativo do grupo (funciona tanto agendado quanto publicado manualmente)
+        if (group.config.studies?.analyzeMemberReplies !== false) {
           const quotedParsedText = contextInfo?.quotedMessage
             ? extractBaileysMessageContent(contextInfo.quotedMessage).text
             : null;

@@ -94,6 +94,7 @@ function sanitizeFileName(title: string, ext: string): string {
 class MediaDownloadService {
   private readonly playSessions = new Map<string, PendingPlayChoiceSession>();
   private cachedCookiesFilePath: string | null = null;
+  private cachedCookiesFingerprint = '';
 
   private getYtDlpBin(): string {
     return env.ytDlpPath || 'yt-dlp';
@@ -103,15 +104,27 @@ class MediaDownloadService {
     const b64 = String(process.env.YOUTUBE_COOKIES_B64 || '').trim();
     const rawTxt = String(process.env.YOUTUBE_COOKIES_TXT || '').trim();
     if (!b64 && !rawTxt) return null;
-    if (this.cachedCookiesFilePath && fs.existsSync(this.cachedCookiesFilePath)) {
+    const fingerprint = `${b64.length}:${b64.slice(0, 16)}:${rawTxt.length}`;
+    if (
+      this.cachedCookiesFilePath &&
+      this.cachedCookiesFingerprint === fingerprint &&
+      fs.existsSync(this.cachedCookiesFilePath)
+    ) {
       return this.cachedCookiesFilePath;
     }
     try {
-      const content = b64 ? Buffer.from(b64, 'base64').toString('utf-8') : rawTxt;
-      if (!content.trim()) return null;
+      let content = b64 ? Buffer.from(b64, 'base64').toString('utf-8') : rawTxt;
+      content = content.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').trim();
+      if (!content) return null;
+      if (!content.startsWith('# Netscape HTTP Cookie File')) {
+        content = `# Netscape HTTP Cookie File\n${content}`;
+      }
       const p = path.join(os.tmpdir(), 'nexuswa-yt-cookies.txt');
-      fs.writeFileSync(p, content, { mode: 0o600 });
+      fs.writeFileSync(p, `${content}\n`, { mode: 0o600 });
       this.cachedCookiesFilePath = p;
+      this.cachedCookiesFingerprint = fingerprint;
+      const validLines = content.split('\n').filter((l) => l && !l.startsWith('#') && l.includes('\t')).length;
+      console.log(`[MediaDownloadService] Cookies YouTube carregados (${validLines} entradas válidas).`);
       return p;
     } catch {
       return null;
@@ -252,7 +265,7 @@ class MediaDownloadService {
       return;
     }
 
-    if (dl.buffer && dl.kind === 'audio') {
+      if (dl.buffer && dl.kind === 'audio') {
       await sendQueue.enqueue(
         instanceId,
         async () => {
@@ -267,6 +280,7 @@ class MediaDownloadService {
             },
             { quoted: msg }
           );
+          await sock.sendMessage(groupJid, { react: { text: '✅', key: msg?.key } }).catch(() => {});
         },
         { tenantId }
       );
@@ -288,12 +302,14 @@ class MediaDownloadService {
             },
             { quoted: msg }
           );
+          await sock.sendMessage(groupJid, { react: { text: '✅', key: msg?.key } }).catch(() => {});
         },
         { tenantId }
       );
       return;
     }
 
+    await sock.sendMessage(groupJid, { react: { text: '⚠️', key: msg?.key } }).catch(() => {});
     await sendQueue.sendHumanizedText(
       instanceId,
       sock,
@@ -364,7 +380,7 @@ class MediaDownloadService {
         '--js-runtimes',
         'node',
         '--extractor-args',
-        'youtube:player_client=android_vr,ios,tv_embedded,web',
+        cookiesFile ? 'youtube:player_client=web,tv,mweb' : 'youtube:player_client=android_vr,ios,tv_embedded,web',
         ...(cookiesFile ? ['--cookies', cookiesFile] : []),
         ...(process.env.YT_DLP_PROXY ? ['--proxy', process.env.YT_DLP_PROXY] : []),
         target,
@@ -474,11 +490,10 @@ class MediaDownloadService {
     const cookiesFile = this.getCookiesFileIfConfigured();
     const proxy = String(process.env.YT_DLP_PROXY || '').trim();
 
-    // Tenta duas estratégias de player client para contornar bloqueios de IP datacenter no YouTube
-    const clientStrategies = [
-      'youtube:player_client=android_vr,ios,tv_embedded',
-      'youtube:player_client=mweb,web_safari,web',
-    ];
+    // Quando cookies estão configurados, prioriza clients que aceitam cookies (android_vr/ios ignoram cookies no yt-dlp!)
+    const clientStrategies = cookiesFile
+      ? ['youtube:player_client=web,tv,mweb', 'youtube:player_client=web_safari,default,-android_vr']
+      : ['youtube:player_client=android_vr,ios,tv_embedded', 'youtube:player_client=mweb,web_safari,web'];
 
     let lastErr = 'yt-dlp indisponível ou bloqueado.';
 

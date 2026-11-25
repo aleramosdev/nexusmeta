@@ -1,13 +1,82 @@
+import { useEffect, useState } from 'react';
+import { apiFetch } from '@/services/api';
+import { RippleButton } from '@/components/animate-ui/buttons/AnimatedButtons';
+import { AnimatedIconsax } from '@/components/icons/AnimatedIconsax';
 import type { GroupConfig } from '@/types';
 
+interface AutoEventStateItem {
+  eventKey: string;
+  lastTriggeredAt: string | null;
+  dailyDate: string | null;
+  dailyCount: number;
+  humanMsgsSinceLast: number;
+  recentItems: string[];
+}
+
 export function GroupEconomyExtendedPanel({
+  groupId,
   draftConfig,
   onChange,
+  onFeedback,
 }: {
+  groupId?: string;
   draftConfig: GroupConfig;
   onChange: (updater: (prev: GroupConfig) => GroupConfig) => void;
+  onFeedback?: (fb: { type: 'ok' | 'err'; text: string }) => void;
 }) {
   const eco = draftConfig.economy!;
+  const [egState, setEgState] = useState<AutoEventStateItem | null>(null);
+  const [egBusy, setEgBusy] = useState(false);
+
+  const loadCadenceState = async () => {
+    if (!groupId) return;
+    try {
+      const res = await apiFetch<{ states?: AutoEventStateItem[] }>(`/api/engagement/auto-events/${groupId}`);
+      const hit = (res.states || []).find((s) => s.eventKey === 'emoji_gold') || null;
+      setEgState(hit);
+    } catch {}
+  };
+
+  useEffect(() => {
+    loadCadenceState();
+  }, [groupId]);
+
+  const handleTriggerEmojiGoldNow = async () => {
+    if (!groupId) return;
+    setEgBusy(true);
+    try {
+      const res = await apiFetch<{ emoji: string; baseReward: number }>(`/api/engagement/emoji-gold/${groupId}/trigger`, {
+        method: 'POST',
+      });
+      onFeedback?.({
+        type: 'ok',
+        text: `Desafio Emoji Gold (${res.emoji}) disparado no grupo com prêmio base de ${res.baseReward}!`,
+      });
+      await loadCadenceState();
+    } catch (err: any) {
+      onFeedback?.({ type: 'err', text: err?.message || 'Erro ao disparar Emoji Gold agora.' });
+    } finally {
+      setEgBusy(false);
+    }
+  };
+
+  const handleResetCadence = async () => {
+    if (!groupId) return;
+    setEgBusy(true);
+    try {
+      await apiFetch(`/api/engagement/auto-events/${groupId}/reset-counters`, {
+        method: 'POST',
+        body: JSON.stringify({ eventKey: 'emoji_gold' }),
+      });
+      onFeedback?.({ type: 'ok', text: 'Contadores diários e janela do Emoji Gold zerados com sucesso.' });
+      await loadCadenceState();
+    } catch (err: any) {
+      onFeedback?.({ type: 'err', text: err?.message || 'Erro ao zerar contadores.' });
+    } finally {
+      setEgBusy(false);
+    }
+  };
+
   const box = eco?.mysteryBoxes || {
     enabled: true,
     minBet: eco?.minBet || 10,
@@ -17,7 +86,7 @@ export function GroupEconomyExtendedPanel({
     diamondMultiplier: 3,
   };
   const eg = {
-    enabled: eco?.emojiGold?.enabled !== false,
+    enabled: eco?.modules?.emojiGold !== false && eco?.emojiGold?.enabled !== false,
     goldPerHit: eco?.emojiGold?.goldPerHit ?? 100,
     intervalMinutes: eco?.emojiGold?.intervalMinutes ?? 180,
     maxPerDay: eco?.emojiGold?.maxPerDay ?? 3,
@@ -31,7 +100,7 @@ export function GroupEconomyExtendedPanel({
     achievementsEnabled: eco?.emojiGold?.achievementsEnabled !== false,
   };
   const rain = {
-    enabled: eco?.rainControl?.enabled !== false,
+    enabled: eco?.modules?.rain !== false && eco?.rainControl?.enabled !== false,
     adminOnly: Boolean(eco?.rainControl?.adminOnly),
     cooldownMinutes: eco?.rainControl?.cooldownMinutes ?? 30,
     minAmount: eco?.rainControl?.minAmount ?? 20,
@@ -51,6 +120,26 @@ export function GroupEconomyExtendedPanel({
         </p>
       </div>
 
+      {!eco?.enabled && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="text-amber-200">
+            <strong>Economia Gold está desativada neste grupo.</strong> Para Emoji Gold e <code>!chuva</code> funcionarem, ative a Economia Gold (e clique em Salvar).
+          </div>
+          <RippleButton
+            type="button"
+            className="text-xs"
+            onClick={() =>
+              onChange((p) => ({
+                ...p,
+                economy: { ...p.economy!, enabled: true },
+              }))
+            }
+          >
+            <span>Ativar Economia Gold</span>
+          </RippleButton>
+        </div>
+      )}
+
       {/* Desafio Emoji Gold (Controle Completo Anti-Repetição) */}
       <div className="rounded-xl border border-[var(--accent)]/35 bg-[var(--surface)] p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -59,23 +148,78 @@ export function GroupEconomyExtendedPanel({
               Desafio Emoji Gold Automático (!emojigold)
             </span>
             <p className="text-[11px] text-[var(--muted)]">
-              Estado persistido no banco (não dispara rajada após reinícios e exige movimento real no chat).
+              Estado persistido no banco (não dispara rajada após reinícios e exige movimento real no chat). Atalhos WhatsApp:{' '}
+              <code>!emojigold status</code> · <code>!emojigold off/on</code> · <code>!emojigold config 180 3 15</code>.
             </p>
           </div>
           <label className="inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer">
             <input
               type="checkbox"
               checked={eg.enabled}
-              onChange={(e) =>
+              onChange={(e) => {
+                const nextOn = e.target.checked;
                 onChange((p) => ({
                   ...p,
-                  economy: { ...p.economy!, emojiGold: { ...eg, enabled: e.target.checked } },
-                }))
-              }
+                  economy: {
+                    ...p.economy!,
+                    enabled: nextOn ? true : p.economy!.enabled,
+                    modules: { ...p.economy!.modules, emojiGold: nextOn },
+                    emojiGold: { ...eg, enabled: nextOn },
+                  },
+                }));
+              }}
             />
             <span>Automático Ativo</span>
           </label>
         </div>
+
+        {groupId && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[var(--surface-secondary)] border border-[var(--border)] text-[11px]">
+            <div className="text-[var(--muted)] flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span>
+                Disparos hoje:{' '}
+                <strong className="text-[var(--foreground)]">
+                  {egState?.dailyCount ?? 0}
+                  {eg.maxPerDay > 0 ? `/${eg.maxPerDay}` : ' (livre)'}
+                </strong>
+              </span>
+              <span>
+                Msgs humanas acumuladas:{' '}
+                <strong className="text-[var(--foreground)]">
+                  {egState?.humanMsgsSinceLast ?? 0}/{eg.minHumanMessagesBetween}
+                </strong>
+              </span>
+              {egState?.lastTriggeredAt && (
+                <span>
+                  Último disparo:{' '}
+                  <strong className="text-[var(--foreground)]">
+                    {new Date(egState.lastTriggeredAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                  </strong>
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <RippleButton
+                type="button"
+                variant="secondary"
+                disabled={egBusy}
+                onClick={handleResetCadence}
+                className="text-[11px] px-2.5 py-1"
+              >
+                <span>Zerar Contadores</span>
+              </RippleButton>
+              <RippleButton
+                type="button"
+                disabled={egBusy}
+                onClick={handleTriggerEmojiGoldNow}
+                className="text-[11px] px-2.5 py-1"
+              >
+                <AnimatedIconsax name="flash" size={13} />
+                <span>{egBusy ? '...' : 'Disparar Agora'}</span>
+              </RippleButton>
+            </div>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
           <div>
@@ -259,12 +403,17 @@ export function GroupEconomyExtendedPanel({
               <input
                 type="checkbox"
                 checked={rain.enabled}
-                onChange={(e) =>
+                onChange={(e) => {
+                  const nextOn = e.target.checked;
                   onChange((p) => ({
                     ...p,
-                    economy: { ...p.economy!, rainControl: { ...rain, enabled: e.target.checked } },
-                  }))
-                }
+                    economy: {
+                      ...p.economy!,
+                      modules: { ...p.economy!.modules, rain: nextOn },
+                      rainControl: { ...rain, enabled: nextOn },
+                    },
+                  }));
+                }}
               />
               <span>Ativa</span>
             </label>

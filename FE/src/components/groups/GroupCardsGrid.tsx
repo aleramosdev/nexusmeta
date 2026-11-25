@@ -26,6 +26,9 @@ function countActiveFeatures(cfg: GroupConfig): number {
   if (cfg.miniApp?.enabled !== false) count++;
   if (cfg.x9?.enabled) count++;
   if (cfg.economy?.enabled) count++;
+  if (cfg.studies?.enabled) count++;
+  if (cfg.pdfAssistant?.enabled !== false) count++;
+  if (cfg.topicRedirect?.enabled) count++;
   return count;
 }
 
@@ -158,6 +161,12 @@ export function GroupCardsGrid({
                 )}
                 {g.config.miniApp?.enabled !== false && (
                   <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 font-semibold">!menu</span>
+                )}
+                {g.config.studies?.enabled && (
+                  <span className="px-1.5 py-0.5 rounded bg-teal-500/15 text-teal-300 font-semibold">Estudos</span>
+                )}
+                {g.config.topicRedirect?.enabled && (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-semibold">Guardião</span>
                 )}
               </div>
 

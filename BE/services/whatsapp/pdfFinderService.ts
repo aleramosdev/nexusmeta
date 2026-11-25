@@ -39,19 +39,27 @@ const INDEX_TTL_MS = 6 * 3600_000; // 6 horas
 
 export function normalizeDownloadablePdfUrl(rawUrl: string): string {
   const trimmed = String(rawUrl || '').trim();
-  // Converte link compartilhável do Google Drive em link de download direto
+  // Converte link compartilhável do Google Drive em link de download direto (suporta arquivos grandes sem tela HTML de confirmação)
   const driveFileMatch = trimmed.match(/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]{10,})/i);
   if (driveFileMatch?.[1]) {
-    return `https://drive.google.com/uc?export=download&id=${driveFileMatch[1]}`;
+    return `https://drive.usercontent.google.com/download?id=${driveFileMatch[1]}&export=download&confirm=t`;
   }
-  const driveOpenMatch = trimmed.match(/drive\.google\.com\/open\?id=([A-Za-z0-9_-]{10,})/i);
+  const driveOpenMatch = trimmed.match(/drive\.google\.com\/(?:open|uc)\?[^#]*id=([A-Za-z0-9_-]{10,})/i);
   if (driveOpenMatch?.[1]) {
-    return `https://drive.google.com/uc?export=download&id=${driveOpenMatch[1]}`;
+    return `https://drive.usercontent.google.com/download?id=${driveOpenMatch[1]}&export=download&confirm=t`;
   }
   // Converte GitHub blob em raw download
   const ghBlobMatch = trimmed.match(/^https?:\/\/github\.com\/([^/]+\/[^/]+)\/blob\/(.+\.pdf)$/i);
   if (ghBlobMatch) {
     return `https://raw.githubusercontent.com/${ghBlobMatch[1]}/${ghBlobMatch[2]}`;
+  }
+  // Converte Dropbox ?dl=0 em download direto ?dl=1
+  if (/^https?:\/\/(?:www\.)?dropbox\.com\//i.test(trimmed)) {
+    try {
+      const u = new URL(trimmed);
+      u.searchParams.set('dl', '1');
+      return u.toString();
+    } catch {}
   }
   return trimmed;
 }
@@ -99,14 +107,14 @@ class PdfFinderService {
     if (!/\bpdf\b/i.test(raw)) return null;
 
     const intentRe =
-      /(?:algu[eé]m\s+(?:tem|possui|consegue|manda|envia|sabe)|voc[eê]s?\s+t[eê]m|quem\s+tem|cad[eê]|procuro|preciso|quero|manda|envia|baixa|baixar|achar|encontrar|tem\s+o|tem\s+a|tem\s+em)/i;
+      /(?:algu[eé]m\s+(?:tem|possui|consegue|manda|envia|sabe|pode)|voc[eê]s?\s+t[eê]m|quem\s+tem|cad[eê]|procuro|preciso|quero|pode\s+(?:mandar|enviar|passar)|manda|envia|baixa|baixar|achar|encontrar|consegue|tem\s+(?:o|a|um|uma|em|esse|essa|pdf))/i;
     if (!intentRe.test(raw)) return null;
 
     // Remove frases introdutórias para isolar o nome real do livro/material
     let query = raw
       .replace(/\b(?:por favor|pfv|pf|obrigad[oa]|galera|pessoal|gente|amigos|bot|oi|ol[aá])\b/gi, ' ')
       .replace(
-        /\b(?:algu[eé]m|quem|voc[eê]s?|tem|possui|consegue|sabe|onde|achar|encontrar|baixar|baixa|manda|mandar|envia|enviar|preciso|procuro|quero|cad[eê]|dispon[ií]vel|para\s+download|em\s+pdf|no\s+pdf|de\s+pdf|o\s+pdf|a\s+pdf|um\s+pdf|pdf)\b/gi,
+        /\b(?:algu[eé]m|quem|voc[eê]s?|tem|possui|consegue|sabe|onde|achar|encontrar|baixar|baixa|pode|poderia|passa|passar|manda|mandar|envia|enviar|preciso|procuro|quero|cad[eê]|dispon[ií]vel|para\s+download|em\s+pdf|no\s+pdf|de\s+pdf|o\s+pdf|a\s+pdf|um\s+pdf|pdf)\b/gi,
         ' '
       )
       .replace(/^(?:\s*(?:d[eoas]|sobre|do\s+livro|da\s+apostila|o\s+livro|a\s+apostila)\s+)+/i, '')
@@ -262,8 +270,8 @@ class PdfFinderService {
       candidates.push({ title: title.slice(0, 160) || clean, url: normalized, sourceLabel, origin: 'web', score });
     };
 
-    // Motor 1: DuckDuckGo HTML (filetype:pdf)
-    try {
+    // Executa os 3 motores abertos em paralelo para resposta rápida (~3x mais veloz)
+    const searchDdg = async () => {
       const ddgUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(`${clean} filetype:pdf`)}`;
       const res = await resilientFetch(
         'ddg-pdf-search',
@@ -277,31 +285,30 @@ class PdfFinderService {
         },
         { timeoutMs: 10_000, retries: 0 }
       );
-      if (res.ok) {
-        const html = await res.text();
-        const linkRe = /<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
-        let m: RegExpExecArray | null;
-        while ((m = linkRe.exec(html)) !== null) {
-          let href = decodeHtmlEntities(m[1]);
-          const title = decodeHtmlEntities(m[2]);
-          // Decodifica redirect DuckDuckGo (?uddg=...)
-          const uddg = href.match(/[?&]uddg=([^&]+)/i);
-          if (uddg?.[1]) {
-            try {
-              href = decodeURIComponent(uddg[1]);
-            } catch {}
-          }
-          if (/^\/\//.test(href)) href = `https:${href}`;
-          if (/\.pdf(?:\?|#|$)/i.test(href) || /drive\.google\.com\/file\/d\//i.test(href)) {
-            addCandidate(title, href, 'Busca Web (PDF direto)', 8);
-          }
-          if (candidates.length >= 6) break;
+      if (!res.ok) return;
+      const html = await res.text();
+      const linkRe = /<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+      let m: RegExpExecArray | null;
+      let added = 0;
+      while ((m = linkRe.exec(html)) !== null) {
+        let href = decodeHtmlEntities(m[1]);
+        const title = decodeHtmlEntities(m[2]);
+        const uddg = href.match(/[?&]uddg=([^&]+)/i);
+        if (uddg?.[1]) {
+          try {
+            href = decodeURIComponent(uddg[1]);
+          } catch {}
         }
+        if (/^\/\//.test(href)) href = `https:${href}`;
+        if (/\.pdf(?:\?|#|$)/i.test(href) || /drive\.google\.com\/file\/d\//i.test(href)) {
+          addCandidate(title, href, 'Busca Web (PDF direto)', 8);
+          added++;
+        }
+        if (added >= 6) break;
       }
-    } catch {}
+    };
 
-    // Motor 2: Archive.org API gratuita (excelente para livros, manuais e estudos públicos em PDF!)
-    try {
+    const searchArchiveOrg = async () => {
       const iaUrl =
         `https://archive.org/advancedsearch.php?q=${encodeURIComponent(`(${clean}) AND mediatype:texts`)}` +
         `&fl[]=identifier&fl[]=title&rows=4&output=json`;
@@ -311,19 +318,20 @@ class PdfFinderService {
         { headers: { Accept: 'application/json', 'User-Agent': 'NexusWA-Bot/2.0' } },
         { timeoutMs: 9000, retries: 0 }
       );
-      if (res.ok) {
-        const json: any = await res.json();
-        const docs = Array.isArray(json?.response?.docs) ? json.response.docs : [];
-        for (const doc of docs.slice(0, 3)) {
+      if (!res.ok) return;
+      const json: any = await res.json();
+      const docs = Array.isArray(json?.response?.docs) ? json.response.docs : [];
+      await Promise.allSettled(
+        docs.slice(0, 3).map(async (doc: any) => {
           const ident = String(doc?.identifier || '').trim();
-          if (!ident) continue;
+          if (!ident) return;
           const metaRes = await resilientFetch(
             'archive-org-meta',
             `https://archive.org/metadata/${encodeURIComponent(ident)}/files`,
             { headers: { Accept: 'application/json' } },
             { timeoutMs: 7000, retries: 0 }
           ).catch(() => null);
-          if (!metaRes || !metaRes.ok) continue;
+          if (!metaRes || !metaRes.ok) return;
           const metaJson: any = await metaRes.json().catch(() => null);
           const files = Array.isArray(metaJson?.result) ? metaJson.result : [];
           const pdfFile = files.find(
@@ -337,12 +345,11 @@ class PdfFinderService {
             const dlUrl = `https://archive.org/download/${encodeURIComponent(ident)}/${encodeURIComponent(pdfFile.name)}`;
             addCandidate(String(doc.title || pdfFile.name), dlUrl, 'Archive.org (Acervo Público)', 7);
           }
-        }
-      }
-    } catch {}
+        })
+      );
+    };
 
-    // Motor 3: OpenAlex (artigos e estudos acadêmicos com PDF Open Access)
-    try {
+    const searchOpenAlex = async () => {
       const oaUrl = `https://api.openalex.org/works?search=${encodeURIComponent(clean)}&filter=is_oa:true&per-page=4`;
       const res = await resilientFetch(
         'openalex-pdf',
@@ -350,21 +357,22 @@ class PdfFinderService {
         { headers: { Accept: 'application/json', 'User-Agent': 'NexusWA-Bot/2.0' } },
         { timeoutMs: 8000, retries: 0 }
       );
-      if (res.ok) {
-        const data: any = await res.json();
-        const works = Array.isArray(data?.results) ? data.results : [];
-        for (const w of works) {
-          const pdfUrl =
-            w?.best_oa_location?.pdf_url ||
-            w?.primary_location?.pdf_url ||
-            w?.open_access?.oa_url ||
-            '';
-          if (pdfUrl && /\.pdf(?:\?|#|$)/i.test(String(pdfUrl))) {
-            addCandidate(String(w?.title || clean), String(pdfUrl), 'OpenAlex (Artigo Público)', 6);
-          }
+      if (!res.ok) return;
+      const data: any = await res.json();
+      const works = Array.isArray(data?.results) ? data.results : [];
+      for (const w of works) {
+        const pdfUrl =
+          w?.best_oa_location?.pdf_url ||
+          w?.primary_location?.pdf_url ||
+          w?.open_access?.oa_url ||
+          '';
+        if (pdfUrl && /\.pdf(?:\?|#|$)/i.test(String(pdfUrl))) {
+          addCandidate(String(w?.title || clean), String(pdfUrl), 'OpenAlex (Artigo Público)', 6);
         }
       }
-    } catch {}
+    };
+
+    await Promise.allSettled([searchDdg(), searchArchiveOrg(), searchOpenAlex()]);
 
     candidates.sort((a, b) => b.score - a.score);
     return candidates.slice(0, 8);
@@ -560,6 +568,7 @@ class PdfFinderService {
             },
             { quoted: msg }
           );
+          await sock.sendMessage(group.groupJid, { react: { text: '✅', key: msg?.key } }).catch(() => {});
         },
         { tenantId }
       );
@@ -582,6 +591,7 @@ class PdfFinderService {
       return true;
     }
 
+    await sock.sendMessage(group.groupJid, { react: { text: '❌', key: msg?.key } }).catch(() => {});
     if (isCommand) {
       await sendQueue.sendHumanizedText(
         instanceId,

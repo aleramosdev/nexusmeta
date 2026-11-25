@@ -358,6 +358,12 @@ export function GroupModulesPanel({ groupJid, draftConfig, setDraftConfig }: Pro
                         patch('economy', {
                           ...economy,
                           modules: { ...economy.modules, [m.key]: v },
+                          ...(m.key === 'emojiGold'
+                            ? { emojiGold: { ...(economy.emojiGold || {}), enabled: v } }
+                            : {}),
+                          ...(m.key === 'rain'
+                            ? { rainControl: { ...(economy.rainControl || {}), enabled: v } }
+                            : {}),
                         })
                       }
                       label={m.label}

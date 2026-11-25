@@ -11,7 +11,7 @@ import { nexusMindService } from '../ai/nexusMindService.js';
 import { logService } from '../audit/logService.js';
 import { botSafetyGuardService } from './botSafetyGuardService.js';
 import { economyService } from './economyService.js';
-import { formatMentionTag, type GroupRecord, mergeGroupConfig } from './groupHelper.js';
+import { formatMentionTag, getGroupRecord, type GroupRecord, mergeGroupConfig } from './groupHelper.js';
 import { xpForNextLevel } from './levelingService.js';
 import { sendQueue } from './sendQueue.js';
 import type { ResolveGroupSocketFn } from './groupScheduler.js';
@@ -304,13 +304,14 @@ class StudyDebateService {
     quotedText?: string | null;
   }): Promise<boolean> {
     const { tenantId, instanceId, sock, group, msg, senderJid, senderName, text, quotedStanzaId, quotedText } = params;
-    const stCfg = group.config.studies;
-    if (!stCfg?.enabled || stCfg.analyzeMemberReplies === false) return false;
+    const stCfg = group.config.studies || ({} as Partial<NonNullable<GroupRecord['config']['studies']>>);
+    if (stCfg.analyzeMemberReplies === false) return false;
     if (await botSafetyGuardService.isGloballyPaused(tenantId)) return false;
 
     const clean = String(text || '').trim();
     if (clean.length < 12 || /^[!/\.#]/.test(clean)) return false;
 
+    // Permite mediar respostas sempre que houver um estudo ATIVO no grupo (seja agendado ou publicado manualmente via !estudo novo / Painel)
     const active = await communityEngagementRepository.findActiveStudy(tenantId, group.groupJid).catch(() => null);
     if (!active) return false;
 
@@ -552,30 +553,10 @@ class StudyDebateService {
     const expired = await communityEngagementRepository.listActiveExpiredStudies().catch(() => []);
     for (const study of expired) {
       if (await botSafetyGuardService.isGloballyPaused(study.tenant_id)) continue;
-      const conn = resolveSocket(study.tenant_id, study.group_jid, null);
+      const grp = await getGroupRecord(study.tenant_id, study.group_jid).catch(() => null);
+      if (!grp || !grp.config.botEnabled) continue;
+      const conn = resolveSocket(study.tenant_id, study.group_jid, grp.assignedInstanceId);
       if (!conn?.sock) continue;
-      const row = await automationRepository
-        .listAllActiveGroupsForScheduler()
-        .then((all) => all.find((g) => g.tenant_id === study.tenant_id && g.group_jid === study.group_jid))
-        .catch(() => null);
-      if (!row) continue;
-      const cfg = mergeGroupConfig(safeJsonParse(row.config_json, {}));
-      if (!cfg.botEnabled) continue;
-      const grp: GroupRecord = {
-        id: row.id,
-        tenantId: row.tenant_id,
-        groupJid: row.group_jid,
-        communityId: null,
-        communityName: null,
-        adminGroupJid: null,
-        name: row.name || row.group_jid,
-        description: '',
-        participantsCount: 1,
-        assignedInstanceId: row.assigned_instance_id || null,
-        botIsAdmin: Boolean(row.bot_is_admin),
-        config: cfg,
-        lastNightState: null,
-      };
       await this.concludeActiveStudy({
         tenantId: study.tenant_id,
         instanceId: conn.instanceId,
@@ -620,7 +601,13 @@ class StudyDebateService {
       if (st.scheduleMode === 'daily' || st.scheduleMode === 'weekdays') {
         if (st.scheduleMode === 'weekdays' && (clock.weekday === 0 || clock.weekday === 6)) continue;
         const alreadyToday = state.daily_date === clock.dateStr && Number(state.daily_count || 0) >= 1;
-        if (!alreadyToday && clock.hhmm === String(st.postTime || '19:00')) {
+        const toMins = (hhmm: string) => {
+          const [h, m] = String(hhmm || '19:00').split(':').map(Number);
+          return (Number.isFinite(h) ? h : 19) * 60 + (Number.isFinite(m) ? m : 0);
+        };
+        const curM = toMins(clock.hhmm);
+        const tgtM = toMins(String(st.postTime || '19:00'));
+        if (!alreadyToday && curM >= tgtM && curM <= tgtM + 3) {
           shouldFire = true;
         }
       } else if (st.scheduleMode === 'interval_hours') {
@@ -633,24 +620,11 @@ class StudyDebateService {
 
       if (!shouldFire) continue;
 
-      const conn = resolveSocket(row.tenant_id, row.group_jid, row.assigned_instance_id);
+      const grp = await getGroupRecord(row.tenant_id, row.group_jid).catch(() => null);
+      if (!grp) continue;
+      const conn = resolveSocket(row.tenant_id, row.group_jid, grp.assignedInstanceId);
       if (!conn?.sock) continue;
 
-      const grp: GroupRecord = {
-        id: row.id,
-        tenantId: row.tenant_id,
-        groupJid: row.group_jid,
-        communityId: null,
-        communityName: null,
-        adminGroupJid: null,
-        name: row.name || row.group_jid,
-        description: '',
-        participantsCount: 1,
-        assignedInstanceId: row.assigned_instance_id || null,
-        botIsAdmin: Boolean(row.bot_is_admin),
-        config: cfg,
-        lastNightState: null,
-      };
       await this.publishStudyForGroup({
         tenantId: row.tenant_id,
         instanceId: conn.instanceId,

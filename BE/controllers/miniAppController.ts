@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import { ForbiddenError, NotFoundError, UnauthorizedError, ValidationError } from '../middlewares/http.middleware.js';
 import { auditRepository } from '../repositories/auditRepository.js';
+import { communityEngagementRepository } from '../repositories/communityEngagementRepository.js';
 import { groupsRepository } from '../repositories/groupsRepository.js';
 import { reportsRepository } from '../repositories/reportsRepository.js';
 import { STICKER_MODEL_CATALOG } from '../services/ai/aiAvatarService.js';
@@ -160,7 +161,7 @@ class MiniAppController {
     const config = mergeGroupConfig(cfgRaw);
 
     if (claims.role === 'ADMIN') {
-      const [openReports, killState, pendingRows, activeMutes, logsResult] = await Promise.all([
+      const [openReports, killState, pendingRows, activeMutes, logsResult, activeStudyRow] = await Promise.all([
         reportsRepository
           .listReports({ tenantId: claims.tenantId, groupJid: row.group_jid, status: 'OPEN', limit: 25 })
           .catch(() => []),
@@ -172,6 +173,9 @@ class MiniAppController {
         auditRepository
           .queryAuditLogs({ tenantId: claims.tenantId, groupJid: row.group_jid, limit: 12 })
           .catch(() => ({ rows: [], total: 0 })),
+        communityEngagementRepository
+          .findActiveStudy(claims.tenantId, row.group_jid)
+          .catch(() => null),
       ]);
 
       const pendingPresentations = (Array.isArray(pendingRows) ? pendingRows : [])
@@ -234,8 +238,16 @@ class MiniAppController {
             pdfAssistant: config.pdfAssistant,
             topicRedirect: config.topicRedirect,
             emojiGold: config.economy?.emojiGold,
+            emojiGoldActive: Boolean(
+              config.economy?.enabled &&
+                config.economy?.modules?.emojiGold !== false &&
+                config.economy?.emojiGold?.enabled !== false
+            ),
           },
         },
+        activeStudy: activeStudyRow
+          ? { id: activeStudyRow.id, title: activeStudyRow.title, theme: activeStudyRow.theme }
+          : null,
         openReports,
         pendingPresentations,
         activeMutes,
@@ -420,11 +432,30 @@ class MiniAppController {
         actorName: claims.senderName,
       });
       message = `Estudo "${pub.title}" publicado no grupo!`;
+    } else if (action === 'conclude_study') {
+      const conn = sessionManager.resolveSocketForGroup(claims.tenantId, row.group_jid, row.assigned_instance_id);
+      if (!conn?.sock) throw new ValidationError('Nenhum chip conectado no momento.');
+      const group = await getGroupRecord(claims.tenantId, row.group_jid);
+      if (!group) throw new NotFoundError('Grupo não encontrado.');
+      const done = await studyDebateService.concludeActiveStudy({
+        tenantId: claims.tenantId,
+        instanceId: conn.instanceId,
+        sock: conn.sock,
+        group,
+      });
+      if (!done.concluded) throw new NotFoundError('Não há estudo ativo em andamento neste grupo.');
+      message = 'Estudo encerrado e síntese final publicada no grupo!';
     } else if (action === 'toggle_emojigold') {
-      const cur = cfg.economy?.emojiGold?.enabled !== false;
+      const cur = Boolean(
+        cfg.economy?.enabled &&
+          cfg.economy?.modules?.emojiGold !== false &&
+          cfg.economy?.emojiGold?.enabled !== false
+      );
       const nextEnabled = req.body?.value !== undefined ? Boolean(req.body.value) : !cur;
       cfg.economy = {
         ...cfg.economy,
+        enabled: nextEnabled ? true : cfg.economy.enabled,
+        modules: { ...cfg.economy.modules, emojiGold: nextEnabled },
         emojiGold: { ...(cfg.economy.emojiGold || {}), enabled: nextEnabled },
       };
       await saveConfig();

@@ -45,6 +45,11 @@ router.post(
   validateRequest({ params: engagementGroupIdParamDto, body: resetAutoEventsBodyDto }),
   asyncHandler(communityEngagementController.resetAutoEventsState.bind(communityEngagementController))
 );
+router.post(
+  '/emoji-gold/:groupId/trigger',
+  validateRequest({ params: engagementGroupIdParamDto }),
+  asyncHandler(communityEngagementController.triggerEmojiGoldNow.bind(communityEngagementController))
+);
 
 // Acervo de Links Pré-Gravados de PDF
 router.get(

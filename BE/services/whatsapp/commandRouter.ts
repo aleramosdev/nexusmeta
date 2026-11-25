@@ -295,7 +295,7 @@ class CommandRouter {
             `👑 Comando *${effectiveCmd.prefix}${typedCmd}* exclusivo para o Dono do Bot.`,
             { comando: `${effectiveCmd.prefix}${typedCmd}`, grupo: ctx.group.name }
           ),
-          { quoted: ctx.msg, simulateTyping: true, readKey: ctx.msg.key }
+          { quoted: ctx.msg, simulateTyping: true, readKey: ctx.msg.key, tenantId: ctx.tenantId }
         );
         return true;
       }
@@ -358,7 +358,7 @@ class CommandRouter {
             `[PRAZO] Aguarde mais ${waitSec}s para usar *${effectiveCmd.prefix}${typedCmd}* novamente.`,
             { comando: `${effectiveCmd.prefix}${typedCmd}`, segundos: waitSec, grupo: ctx.group.name }
           ),
-          { quoted: ctx.msg, simulateTyping: true, readKey: ctx.msg.key }
+          { quoted: ctx.msg, simulateTyping: true, readKey: ctx.msg.key, tenantId: ctx.tenantId }
         );
         return true;
       }

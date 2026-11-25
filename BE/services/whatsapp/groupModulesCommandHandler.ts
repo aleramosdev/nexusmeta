@@ -1,4 +1,5 @@
 import { env } from '../../config/env.js';
+import { communityEngagementRepository } from '../../repositories/communityEngagementRepository.js';
 import { groupsRepository } from '../../repositories/groupsRepository.js';
 import { inboxRepository } from '../../repositories/inboxRepository.js';
 import { BRAZIL_AND_GLOBAL_TIMEZONES, formatNowInTimezone, isValidTimezone } from '../../utils/timezone.js';
@@ -1200,14 +1201,18 @@ class GroupModulesCommandHandler {
         filter,
       });
       if (synth?.buffer) {
-        await sendQueue.enqueue(ctx.instanceId, async () => {
-          await ctx.sock.sendPresenceUpdate?.('recording', ctx.group.groupJid).catch(() => {});
-          await ctx.sock.sendMessage(
-            ctx.group.groupJid,
-            { audio: synth.buffer, mimetype: synth.mimetype, ptt: true },
-            { quoted: ctx.msg }
-          );
-        });
+        await sendQueue.enqueue(
+          ctx.instanceId,
+          async () => {
+            await ctx.sock.sendPresenceUpdate?.('recording', ctx.group.groupJid).catch(() => {});
+            await ctx.sock.sendMessage(
+              ctx.group.groupJid,
+              { audio: synth.buffer, mimetype: synth.mimetype, ptt: true },
+              { quoted: ctx.msg }
+            );
+          },
+          { tenantId: ctx.tenantId }
+        );
         return true;
       }
       await replyWithOverride(ctx, `🎙️ *[ÁUDIO/VOZ ${filter.toUpperCase()}]* _"${textToSay}"_`, customReplyIfSet);
@@ -1637,8 +1642,76 @@ class GroupModulesCommandHandler {
         return true;
       }
       if (cmd === 'emojigold') {
+        const sub = String(args[0] || '').toLowerCase();
+        const eg = ecoCfg.emojiGold || {};
+
+        if (sub === 'status' || sub === 'info') {
+          const state = await communityEngagementRepository
+            .getAutoEventState(ctx.tenantId, ctx.group.groupJid, 'emoji_gold')
+            .catch(() => null);
+          const isAutoOn = Boolean(ecoCfg.enabled && ecoCfg.modules.emojiGold && eg.enabled !== false);
+          await reply(
+            ctx,
+            `🏆 *CONFIGURAÇÃO DO EMOJI GOLD — ${ctx.group.name}*\n\n` +
+              `• Status automático: *${isAutoOn ? '🟢 ATIVO' : '🔴 PAUSADO'}*\n` +
+              `• Prêmio base: *${eg.goldPerHit ?? 100} ${ecoCfg.currencyEmoji}*\n` +
+              `• Intervalo mínimo: *${eg.intervalMinutes ?? 180} min*\n` +
+              `• Limite por dia: *${(eg.maxPerDay ?? 3) === 0 ? 'Ilimitado' : `${eg.maxPerDay ?? 3}x/dia`}*\n` +
+              `• Mín. msgs humanas entre chuvas: *${eg.minHumanMessagesBetween ?? 15}*\n` +
+              `• Janela horária: *${eg.allowedWindowStart || '09:00'} às ${eg.allowedWindowEnd || '22:00'}*\n` +
+              `• Pausar grupo fechado: *${eg.pauseWhenGroupLocked !== false ? 'Sim' : 'Não'}*\n` +
+              (state
+                ? `• Hoje: *${state.daily_count || 0}* disparo(s) · Msgs humanas acumuladas: *${state.human_msgs_since_last || 0}*\n`
+                : '') +
+              `\n🛠️ *Atalhos Admin:*\n` +
+              `• \`!emojigold on\` / \`!emojigold off\`\n` +
+              `• \`!emojigold config <intervaloMin> <maxDia> <minMsgs>\` _(ex: !emojigold config 180 3 15)_\n` +
+              `• \`!emojigold\` (dispara agora manualmente)`
+          );
+          return true;
+        }
+
+        if (['on', 'off', 'ativar', 'desativar', 'pausar', 'config'].includes(sub)) {
+          if (!ctx.isAdmin) {
+            await reply(ctx, '🔒 Apenas administradores podem alterar a configuração do `!emojigold`.');
+            return true;
+          }
+          const nextCfg = JSON.parse(JSON.stringify(ctx.group.config));
+          if (!nextCfg.economy) nextCfg.economy = ecoCfg;
+          if (!nextCfg.economy.modules) nextCfg.economy.modules = { ...ecoCfg.modules };
+          if (!nextCfg.economy.emojiGold) nextCfg.economy.emojiGold = { ...eg };
+
+          if (sub === 'config') {
+            const iv = Math.max(15, Math.min(1440, parseInt(args[1] || '', 10) || (eg.intervalMinutes ?? 180)));
+            const maxDay = Math.max(0, Math.min(48, Number.isFinite(parseInt(args[2] || '', 10)) ? parseInt(args[2], 10) : (eg.maxPerDay ?? 3)));
+            const minMsgs = Math.max(0, Math.min(500, Number.isFinite(parseInt(args[3] || '', 10)) ? parseInt(args[3], 10) : (eg.minHumanMessagesBetween ?? 15)));
+            nextCfg.economy.emojiGold.intervalMinutes = iv;
+            nextCfg.economy.emojiGold.maxPerDay = maxDay;
+            nextCfg.economy.emojiGold.minHumanMessagesBetween = minMsgs;
+            await groupsRepository.updateGroupConfigJson(ctx.tenantId, ctx.group.id, JSON.stringify(nextCfg));
+            await reply(
+              ctx,
+              `✅ *Cadência do Emoji Gold atualizada!*\n• Intervalo mínimo: *${iv} min*\n• Máximo/dia: *${maxDay === 0 ? 'Ilimitado' : maxDay}*\n• Mín. msgs humanas: *${minMsgs}*`
+            );
+            return true;
+          }
+
+          const enableFlag = sub === 'on' || sub === 'ativar';
+          if (enableFlag) nextCfg.economy.enabled = true;
+          nextCfg.economy.modules.emojiGold = enableFlag;
+          nextCfg.economy.emojiGold.enabled = enableFlag;
+          await groupsRepository.updateGroupConfigJson(ctx.tenantId, ctx.group.id, JSON.stringify(nextCfg));
+          await reply(
+            ctx,
+            enableFlag
+              ? '🟢 *Chuva Automática de Emoji Gold ATIVADA* neste grupo! Use `!emojigold status` para conferir a cadência.'
+              : '🔴 *Chuva Automática de Emoji Gold PAUSADA* neste grupo.'
+          );
+          return true;
+        }
+
         if (!ecoCfg.modules.emojiGold) {
-          await reply(ctx, '❌ O módulo Emoji Gold está desativado neste grupo.');
+          await reply(ctx, '❌ O módulo Emoji Gold está desativado neste grupo. Um admin pode ligar com `!emojigold on`.');
           return true;
         }
         if (!ctx.isAdmin) {
@@ -1659,6 +1732,37 @@ class GroupModulesCommandHandler {
         return true;
       }
       if (cmd === 'chuva') {
+        const sub = String(args[0] || '').toLowerCase();
+        const rc = ecoCfg.rainControl || {};
+        if (sub === 'status' || sub === 'info') {
+          const isRainOn = Boolean(ecoCfg.enabled && ecoCfg.modules.rain && rc.enabled !== false);
+          await reply(
+            ctx,
+            `🌧️ *CONFIGURAÇÃO DA CHUVA DE GOLD (!chuva)*\n\n` +
+              `• Status: *${isRainOn ? '🟢 ATIVA' : '🔴 DESATIVADA'}*\n` +
+              `• Apenas Admins: *${rc.adminOnly ? 'Sim' : 'Não (todos podem usar)'}*\n` +
+              `• Cooldown no grupo: *${rc.cooldownMinutes ?? 30} min*\n` +
+              `• Valor permitido: *${rc.minAmount ?? 20} a ${rc.maxAmount ?? 5000} ${ecoCfg.currencyEmoji}*\n\n` +
+              `_Admins podem usar \`!chuva on\`, \`!chuva off\` ou configurar tudo em Detalhes na aba "Cadência, Gold & Jogos" do Painel Web._`
+          );
+          return true;
+        }
+        if (['on', 'off', 'ativar', 'desativar'].includes(sub)) {
+          if (!ctx.isAdmin) {
+            await reply(ctx, '🔒 Apenas administradores podem ligar/desligar `!chuva`.');
+            return true;
+          }
+          const enableFlag = sub === 'on' || sub === 'ativar';
+          const nextCfg = JSON.parse(JSON.stringify(ctx.group.config));
+          if (!nextCfg.economy) nextCfg.economy = ecoCfg;
+          if (!nextCfg.economy.modules) nextCfg.economy.modules = { ...ecoCfg.modules };
+          if (!nextCfg.economy.rainControl) nextCfg.economy.rainControl = { ...rc };
+          nextCfg.economy.modules.rain = enableFlag;
+          nextCfg.economy.rainControl.enabled = enableFlag;
+          await groupsRepository.updateGroupConfigJson(ctx.tenantId, ctx.group.id, JSON.stringify(nextCfg));
+          await reply(ctx, enableFlag ? '🟢 *Chuva de Gold (!chuva) ATIVADA* neste grupo!' : '🔴 *Chuva de Gold (!chuva) DESATIVADA* neste grupo.');
+          return true;
+        }
         const rainRes = await economyService.rainGold(
           ctx.tenantId,
           ctx.group.groupJid,

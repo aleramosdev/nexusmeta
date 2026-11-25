@@ -157,7 +157,7 @@ class EmojiGoldService {
         `Quem enviar primeiro exatamente: *${emoji}*\n` +
         `Prêmio base: *${baseReward} ${ecoCfg.currencyEmoji}*${nightTag}\n\n` +
         `⚡ Responda rápido no grupo para faturar e subir seu combo!`,
-      { simulateTyping: false }
+      { simulateTyping: false, tenantId }
     );
 
     return { emoji, baseReward };
@@ -354,7 +354,7 @@ class EmojiGoldService {
         `Parabéns ${mentionTag} (*${senderName}*), você ganhou *+${totalGold} ${ecoCfg.currencyEmoji}*` +
         `${multiplier > 1 ? ` (Combo ${streak}x → Multiplicador *${multiplier}x*)` : ''}!` +
         `${achievementBonusLine}\n💰 Carteira atual: *${res.newWallet}*`,
-      { mentions: [senderJid], simulateTyping: false }
+      { mentions: [senderJid], simulateTyping: false, tenantId }
     );
     return true;
   }

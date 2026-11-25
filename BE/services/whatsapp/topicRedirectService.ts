@@ -27,29 +27,53 @@ class TopicRedirectService {
 
   private async resolveTargetInviteUrl(
     tenantId: string,
+    sock: any,
     targetGroupId?: string | null,
     targetGroupJid?: string | null,
     fallbackInviteUrl?: string | null
   ): Promise<string | null> {
     if (fallbackInviteUrl && /^https?:\/\//i.test(fallbackInviteUrl)) return fallbackInviteUrl;
+    let resolvedJid = targetGroupJid || null;
     if (targetGroupId) {
       const row = await groupsRepository.findGroupById(tenantId, targetGroupId).catch(() => null);
       if (row?.invite_url) return String(row.invite_url);
+      if (row?.group_jid && !resolvedJid) resolvedJid = String(row.group_jid);
     }
-    if (targetGroupJid) {
+    if (resolvedJid) {
       const all = await groupsRepository.listGroups(tenantId).catch(() => []);
-      const hit = all.find((g: any) => g.group_jid === targetGroupJid);
+      const hit = all.find((g: any) => g.group_jid === resolvedJid);
       if (hit?.invite_url) return String(hit.invite_url);
+      if (typeof sock?.groupInviteCode === 'function') {
+        try {
+          const code = await sock.groupInviteCode(resolvedJid);
+          if (code && typeof code === 'string') {
+            return `https://chat.whatsapp.com/${code}`;
+          }
+        } catch {
+          // Bot pode não ser admin do grupo destino — silencioso
+        }
+      }
     }
     return null;
   }
 
+  private matchesKeyword(normText: string, rawKeyword: string): boolean {
+    const nk = this.normalize(rawKeyword);
+    if (nk.length < 2) return false;
+    if (nk.length <= 4 && !nk.includes(' ')) {
+      const escaped = nk.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i').test(normText);
+    }
+    return normText.includes(nk);
+  }
+
   private async detectOffTopicMatch(params: {
     tenantId: string;
+    sock: any;
     group: GroupRecord;
     text: string;
   }): Promise<MatchedRedirectTarget | null> {
-    const { tenantId, group, text } = params;
+    const { tenantId, sock, group, text } = params;
     const cfg = group.config.topicRedirect;
     if (!cfg?.enabled) return null;
 
@@ -59,13 +83,11 @@ class TopicRedirectService {
     // Camada 0 (0 tokens): regras explícitas configuradas no grupo
     for (const rule of rules) {
       const keywords = Array.isArray(rule.keywords) ? rule.keywords : [];
-      const hit = keywords.some((kw) => {
-        const nk = this.normalize(kw);
-        return nk.length >= 2 && normText.includes(nk);
-      });
+      const hit = keywords.some((kw) => this.matchesKeyword(normText, kw));
       if (hit) {
         const inviteUrl = await this.resolveTargetInviteUrl(
           tenantId,
+          sock,
           rule.targetGroupId,
           rule.targetGroupJid,
           rule.targetInviteUrl
@@ -117,11 +139,18 @@ class TopicRedirectService {
           if (parsed?.wrongPlace === true && Number(parsed?.confidence || 0) >= 0.8 && parsed?.targetGroupName) {
             const targetName = String(parsed.targetGroupName).trim();
             const sibling = siblings.find((s) => this.normalize(s.name).includes(this.normalize(targetName)));
+            const resolvedUrl = await this.resolveTargetInviteUrl(
+              tenantId,
+              sock,
+              sibling?.id || null,
+              sibling?.group_jid || null,
+              sibling?.invite_url || null
+            );
             return {
               topicLabel: String(parsed.topicLabel || 'tema de outro grupo').trim(),
               targetGroupJid: sibling?.group_jid || null,
               targetGroupName: sibling?.name || targetName,
-              targetInviteUrl: sibling?.invite_url || null,
+              targetInviteUrl: resolvedUrl,
             };
           }
         }
@@ -154,7 +183,7 @@ class TopicRedirectService {
     const clean = String(text || '').trim();
     if (clean.length < 12 || /^[!/\.#]/.test(clean)) return { handled: false, strikeApplied: false };
 
-    const matched = await this.detectOffTopicMatch({ tenantId, group, text: clean });
+    const matched = await this.detectOffTopicMatch({ tenantId, sock, group, text: clean });
     if (!matched) return { handled: false, strikeApplied: false };
 
     const freeWarnings = Math.max(1, Math.min(10, Number(cfg.freeWarningsBeforeStrike ?? 2)));
