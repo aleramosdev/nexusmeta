@@ -65,7 +65,7 @@ class MiniAppController {
         renderMiniAppErrorHtml({
           title: 'Acesso via Link Seguro',
           message: 'O Mini-App Web precisa de um link temporário gerado especificamente para o seu grupo.',
-          hint: 'No WhatsApp do grupo, envie <code>!miniapp</code> (ou <code>!menuadmin</code> → opção 7), ou abra em 1 clique pelo card do grupo no Painel Web NexusWA.',
+          hint: 'No WhatsApp do grupo, envie !miniapp (ou !menuadmin → opção 7), ou abra em 1 clique pelo botão "Mini-App" no card do grupo no Painel Web NexusWA.',
         })
       );
   }
@@ -86,7 +86,7 @@ class MiniAppController {
             message:
               err?.message ||
               'Este acesso temporário não é mais válido ou expirou por segurança.',
-            hint: 'Envie <code>!miniapp</code> ou <code>!menuadmin</code> no grupo do WhatsApp (ou clique em "Mini-App" no card do grupo no Painel Web) para gerar um novo link na hora.',
+            hint: 'Envie !miniapp ou !menuadmin no grupo do WhatsApp (ou clique em "Mini-App" no card do grupo no Painel Web) para gerar um novo link na hora.',
           })
         );
       return;
