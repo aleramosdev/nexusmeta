@@ -425,7 +425,7 @@ class SendQueueManager {
     }
 
     const shouldSplit = options?.splitLongMessages !== false;
-    const chunks = shouldSplit ? splitTextNaturally(workingText, 750) : [workingText];
+    const chunks = shouldSplit ? splitTextNaturally(workingText, 1800) : [workingText];
     const effectiveTenantId = options?.tenantId || this.instanceTenantMap.get(instanceId) || null;
     const enqueuedEpoch = effectiveTenantId ? this.abortEpochByTenant.get(effectiveTenantId) || 0 : 0;
 
@@ -487,6 +487,65 @@ class SendQueueManager {
         return lastSent;
       },
       { tenantId: options?.tenantId, bypassKillSwitch: options?.bypassKillSwitch }
+    );
+  }
+
+  /**
+   * Edita uma mensagem anterior do próprio bot no WhatsApp (evita poluição de chat em !menu, !play, !pdf, !estudo).
+   * Preserva sempre a chave original `editKey` no retorno para permitir múltiplas edições consecutivas;
+   * se a edição falhar (ex: mensagem antiga > 15 min) ou não houver `editKey`, envia nova mensagem única sem quebrar em chunks.
+   */
+  public async editOrSendText(
+    instanceId: string,
+    sock: any,
+    jid: string,
+    text: string,
+    options?: {
+      editKey?: any;
+      mentions?: string[];
+      quoted?: any;
+      tenantId?: string;
+      bypassKillSwitch?: boolean;
+    }
+  ): Promise<{ key: any; edited: boolean } | null> {
+    if (!sock || !jid || !text?.trim()) return null;
+    if (await this.isBlockedByKillSwitch(instanceId, options)) return null;
+
+    const workingText = text.trim();
+    const normalizedMentions = Array.from(
+      new Set((options?.mentions || []).map((m) => normalizeJidForMentions(m)).filter(Boolean))
+    );
+    const effectiveTenantId = options?.tenantId || this.instanceTenantMap.get(instanceId) || null;
+    const enqueuedEpoch = effectiveTenantId ? this.abortEpochByTenant.get(effectiveTenantId) || 0 : 0;
+
+    return this.enqueue(
+      instanceId,
+      async () => {
+        if (await this.isBlockedByKillSwitch(instanceId, options, enqueuedEpoch)) return null;
+
+        const payload: any = { text: workingText };
+        if (normalizedMentions.length > 0) {
+          payload.mentions = normalizedMentions;
+        }
+
+        if (options?.editKey?.id) {
+          try {
+            await sock.sendMessage(jid, { ...payload, edit: options.editKey });
+            // Importante no protocolo WhatsApp/Baileys: edições seguintes devem sempre mirar a `editKey` ORIGINAL!
+            return { key: options.editKey, edited: true };
+          } catch {
+            // Fallback seguro para novo envio caso o protocolo recuse a edição
+          }
+        }
+
+        const sent = await sock.sendMessage(
+          jid,
+          payload,
+          options?.quoted ? { quoted: options.quoted } : undefined
+        );
+        return { key: sent?.key || null, edited: false };
+      },
+      { minDelayMs: 250, maxDelayMs: 550, tenantId: options?.tenantId, bypassKillSwitch: options?.bypassKillSwitch }
     );
   }
 }

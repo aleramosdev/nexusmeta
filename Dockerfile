@@ -27,10 +27,11 @@ FROM node:24-alpine AS runner
 
 WORKDIR /app
 
-# Mídia nativa (ffmpeg para figurinhas/áudio + yt-dlp oficial latest para YouTube/redes) e TZ
+# Mídia nativa (ffmpeg + ffprobe para figurinhas/áudio/MP4 + yt-dlp oficial latest para YouTube/redes) e TZ
 RUN apk add --no-cache tzdata ca-certificates ffmpeg python3 curl wget && \
     curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp && \
-    chmod a+rx /usr/local/bin/yt-dlp
+    chmod a+rx /usr/local/bin/yt-dlp && \
+    yt-dlp --version && which ffmpeg ffprobe
 
 ENV NODE_ENV=production
 ENV PORT=3000

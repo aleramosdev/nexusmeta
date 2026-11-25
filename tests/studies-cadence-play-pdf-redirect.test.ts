@@ -150,7 +150,12 @@ describe('Plano v5 — Estudos Interativos, Cadência Anti-Repetição, !play MP
     vi.restoreAllMocks();
     vi.spyOn(sendQueue, 'sendHumanizedText').mockImplementation(async (_inst, _sock, to, text) => {
       sentTexts.push({ to, text });
-      return { key: { id: `study-anchor-${sentTexts.length}`, remoteJid: to } };
+      return { key: { id: `study-anchor-${sentTexts.length}`, remoteJid: to, fromMe: true } };
+    });
+    vi.spyOn(sendQueue, 'editOrSendText').mockImplementation(async (_inst, _sock, to, text, opts) => {
+      sentTexts.push({ to, text });
+      const key = opts?.editKey?.id ? opts.editKey : { id: `edit-anchor-${sentTexts.length}`, remoteJid: to, fromMe: true };
+      return { key, edited: Boolean(opts?.editKey?.id) };
     });
     vi.spyOn(sendQueue, 'enqueue').mockImplementation(async (_inst, task) => await task());
   });
@@ -358,11 +363,17 @@ describe('Plano v5 — Estudos Interativos, Cadência Anti-Repetição, !play MP
       };
     });
 
-    // Sessão aberta com :12 (multi-device) e respondida sem :12 com keycap emoji 1️⃣
+    // Garante que --ffmpeg-location nunca passe 'ffmpeg' relativo (bug que causava "ffprobe and ffmpeg not found" no yt-dlp)
+    const ffmpegLoc = mediaDownloadService.resolveFfmpegLocationForYtDlp();
+    expect(ffmpegLoc).not.toBe('ffmpeg');
+
+    // Sessão aberta com :12 (multi-device) e anchorMessageKey para edição in-place, respondida com keycap emoji 1️⃣
+    const playAnchorKey = { id: 'play-anchor-1', remoteJid: studyGroupJid, fromMe: true };
     mediaDownloadService.createPlayChoiceSession({
       tenantId,
       groupJid: studyGroupJid,
       senderJid: '5511988887777:12@s.whatsapp.net',
+      anchorMessageKey: playAnchorKey,
       preview: {
         platform: 'youtube',
         query: 'musica teste',

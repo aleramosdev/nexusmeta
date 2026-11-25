@@ -1129,14 +1129,14 @@ class GroupModulesCommandHandler {
       }
 
       if (forcedMode) {
-        await ctx.sock
-          .sendMessage(ctx.group.groupJid, { react: { text: '⏳', key: ctx.msg?.key } })
-          .catch(() => {});
-        await reply(
-          ctx,
+        const statusSent = await sendQueue.sendHumanizedText(
+          ctx.instanceId,
+          ctx.sock,
+          ctx.group.groupJid,
           forcedMode === 'audio'
-            ? `🎵 Baixando *Áudio (MP3)* para *"${q}"*... aguarde!`
-            : `🎬 Baixando *Vídeo (MP4)* para *"${q}"*... aguarde!`
+            ? `⏳ Baixando *Áudio (MP3)* para *"${q}"*... aguarde!`
+            : `⏳ Baixando *Vídeo (MP4)* para *"${q}"*... aguarde!`,
+          { quoted: ctx.msg, simulateTyping: false, splitLongMessages: false, tenantId: ctx.tenantId }
         );
         const dl = await mediaDownloadService.downloadMedia(q, forcedMode);
         await mediaDownloadService.deliverDownloadToChat({
@@ -1147,11 +1147,12 @@ class GroupModulesCommandHandler {
           msg: ctx.msg,
           dl,
           requestedMode: forcedMode,
+          statusEditKey: statusSent?.key,
         });
         return true;
       }
 
-      // Fluxo interativo padrão: resolve prévia e oferece escolha 1 = MP3 / 2 = Vídeo
+      // Fluxo interativo padrão: resolve prévia rápida e envia 1 único card que será editado in-place após a escolha
       const preview = await mediaDownloadService.resolveTrackPreview(q);
       mediaDownloadService.createPlayChoiceSession({
         tenantId: ctx.tenantId,
@@ -1171,12 +1172,19 @@ class GroupModulesCommandHandler {
         '2️⃣ 🎬 *Vídeo (MP4)*',
         '0️⃣ ❌ Cancelar',
         '',
-        '_Você também pode responder `mp3` ou `video` nos próximos 3 min._',
+        '_Esta mensagem será atualizada automaticamente após sua escolha._',
       ]
         .filter((line, idx) => line !== '' || idx === 2 || idx === 6)
         .join('\n');
 
-      await replyWithOverride(ctx, choiceText, customReplyIfSet);
+      const choiceSent = await sendQueue.sendHumanizedText(
+        ctx.instanceId,
+        ctx.sock,
+        ctx.group.groupJid,
+        customReplyIfSet ? customReplyIfSet.replace(/\{padrao\}/gi, choiceText) : choiceText,
+        { quoted: ctx.msg, simulateTyping: false, splitLongMessages: false, tenantId: ctx.tenantId }
+      );
+      mediaDownloadService.setPlaySessionAnchorKey(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, choiceSent?.key);
       return true;
     }
 

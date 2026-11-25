@@ -67,6 +67,7 @@ interface PendingPlayChoiceSession {
   groupJid: string;
   senderKey: string;
   preview: TrackPreviewInfo;
+  anchorMessageKey?: any;
   expiresAt: number;
 }
 
@@ -98,6 +99,47 @@ class MediaDownloadService {
 
   private getYtDlpBin(): string {
     return env.ytDlpPath || 'yt-dlp';
+  }
+
+  /**
+   * Resolve um caminho REAL para --ffmpeg-location apenas quando existir no disco (evita erro fatal
+   * "ffprobe and ffmpeg not found" quando FFMPEG_PATH='ffmpeg' relativo faz o yt-dlp buscar /app/ffmpeg).
+   */
+  public resolveFfmpegLocationForYtDlp(): string | null {
+    const configured = String(env.ffmpegPath || '').trim();
+    if (configured && (path.isAbsolute(configured) || configured.includes('/') || configured.includes('\\'))) {
+      if (fs.existsSync(configured)) {
+        try {
+          const st = fs.statSync(configured);
+          if (st.isDirectory()) return configured;
+          const dir = path.dirname(configured);
+          const probeName = process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe';
+          if (fs.existsSync(path.join(dir, probeName))) return dir;
+          return configured;
+        } catch {}
+      }
+    }
+    if (process.platform !== 'win32') {
+      for (const dir of ['/usr/bin', '/usr/local/bin']) {
+        if (fs.existsSync(path.join(dir, 'ffmpeg')) && fs.existsSync(path.join(dir, 'ffprobe'))) {
+          return dir;
+        }
+      }
+    }
+    return null;
+  }
+
+  private resolveFfmpegBin(): string {
+    const loc = this.resolveFfmpegLocationForYtDlp();
+    if (loc) {
+      try {
+        if (fs.statSync(loc).isDirectory()) {
+          return path.join(loc, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+        }
+      } catch {}
+      return loc;
+    }
+    return env.ffmpegPath || 'ffmpeg';
   }
 
   private getCookiesFileIfConfigured(): string | null {
@@ -169,6 +211,7 @@ class MediaDownloadService {
     groupJid: string;
     senderJid: string;
     preview: TrackPreviewInfo;
+    anchorMessageKey?: any;
   }): void {
     const key = this.sessionKey(params.tenantId, params.groupJid, params.senderJid);
     this.playSessions.set(key, {
@@ -176,9 +219,23 @@ class MediaDownloadService {
       groupJid: params.groupJid,
       senderKey: key,
       preview: params.preview,
+      anchorMessageKey: params.anchorMessageKey,
       expiresAt: Date.now() + PLAY_SESSION_TTL_MS,
     });
     if (this.playSessions.size > 2000) this.playSessions.clear();
+  }
+
+  public setPlaySessionAnchorKey(
+    tenantId: string,
+    groupJid: string,
+    senderJid: string,
+    anchorMessageKey: any
+  ): void {
+    const key = this.sessionKey(tenantId, groupJid, senderJid);
+    const session = this.playSessions.get(key);
+    if (session && anchorMessageKey?.id) {
+      session.anchorMessageKey = anchorMessageKey;
+    }
   }
 
   public async tryHandlePendingPlayChoice(params: {
@@ -189,6 +246,7 @@ class MediaDownloadService {
     msg: any;
     senderJid: string;
     text: string;
+    botIsAdmin?: boolean;
   }): Promise<boolean> {
     const key = this.sessionKey(params.tenantId, params.groupJid, params.senderJid);
     const session = this.playSessions.get(key);
@@ -203,12 +261,23 @@ class MediaDownloadService {
 
     this.playSessions.delete(key);
 
+    // Limpa a resposta curta do usuário ("1", "2", "0") quando possível para evitar poluição no grupo
+    if (params.msg?.key?.id && (params.botIsAdmin || params.msg?.key?.fromMe)) {
+      await params.sock.sendMessage(params.groupJid, { delete: params.msg.key }).catch(() => {});
+    }
+
     if (clean === '0' || clean === 'cancelar' || clean === 'sair') {
-      await sendQueue.sendHumanizedText(params.instanceId, params.sock, params.groupJid, '❌ Download cancelado.', {
-        quoted: params.msg,
-        simulateTyping: false,
-        tenantId: params.tenantId,
-      });
+      await sendQueue.editOrSendText(
+        params.instanceId,
+        params.sock,
+        params.groupJid,
+        '❌ Download cancelado.',
+        {
+          editKey: session.anchorMessageKey,
+          quoted: session.anchorMessageKey ? undefined : params.msg,
+          tenantId: params.tenantId,
+        }
+      );
       return true;
     }
 
@@ -217,19 +286,21 @@ class MediaDownloadService {
         ? 'audio'
         : 'video';
 
-    await params.sock
-      .sendMessage(params.groupJid, { react: { text: '⏳', key: params.msg?.key } })
-      .catch(() => {});
-
-    await sendQueue.sendHumanizedText(
+    // Edita a própria mensagem de escolha para "Baixando..." (zero mensagem extra!)
+    const statusRes = await sendQueue.editOrSendText(
       params.instanceId,
       params.sock,
       params.groupJid,
       mode === 'audio'
-        ? `🎵 Baixando *Áudio (MP3)* de *${session.preview.title}*... aguarde alguns segundos!`
-        : `🎬 Baixando *Vídeo (MP4)* de *${session.preview.title}*... aguarde alguns segundos!`,
-      { quoted: params.msg, simulateTyping: false, tenantId: params.tenantId }
+        ? `⏳ Baixando *Áudio (MP3)* de *${session.preview.title}*...\n_Aguarde alguns segundos._`
+        : `⏳ Baixando *Vídeo (MP4)* de *${session.preview.title}*...\n_Aguarde alguns segundos._`,
+      {
+        editKey: session.anchorMessageKey,
+        quoted: session.anchorMessageKey ? undefined : params.msg,
+        tenantId: params.tenantId,
+      }
     );
+    const activeStatusKey = statusRes?.key || session.anchorMessageKey;
 
     const dl = await this.downloadMedia(session.preview.url || session.preview.query, mode);
     await this.deliverDownloadToChat({
@@ -240,6 +311,7 @@ class MediaDownloadService {
       msg: params.msg,
       dl,
       requestedMode: mode,
+      statusEditKey: activeStatusKey,
     });
     return true;
   }
@@ -252,20 +324,21 @@ class MediaDownloadService {
     msg: any;
     dl: DownloadedMediaResult;
     requestedMode: 'audio' | 'video' | 'auto';
+    statusEditKey?: any;
   }): Promise<void> {
-    const { tenantId, instanceId, sock, groupJid, msg, dl, requestedMode } = params;
+    const { tenantId, instanceId, sock, groupJid, msg, dl, requestedMode, statusEditKey } = params;
     if (!dl.ok) {
-      await sendQueue.sendHumanizedText(
+      await sendQueue.editOrSendText(
         instanceId,
         sock,
         groupJid,
         `❌ Não consegui baixar esta mídia: ${dl.reason || 'falha inesperada.'}`,
-        { quoted: msg, simulateTyping: false, tenantId }
+        { editKey: statusEditKey, quoted: statusEditKey ? undefined : msg, tenantId }
       );
       return;
     }
 
-      if (dl.buffer && dl.kind === 'audio') {
+    if (dl.buffer && dl.kind === 'audio') {
       await sendQueue.enqueue(
         instanceId,
         async () => {
@@ -278,12 +351,22 @@ class MediaDownloadService {
               fileName: dl.fileName || sanitizeFileName(dl.title, 'mp3'),
               ptt: false,
             },
-            { quoted: msg }
+            { quoted: statusEditKey ? undefined : msg }
           );
-          await sock.sendMessage(groupJid, { react: { text: '✅', key: msg?.key } }).catch(() => {});
         },
         { tenantId }
       );
+      if (statusEditKey?.id) {
+        await sendQueue
+          .editOrSendText(
+            instanceId,
+            sock,
+            groupJid,
+            `✅ *Áudio (MP3) enviado!* — ${dl.title}${dl.author ? ` (${dl.author})` : ''}`,
+            { editKey: statusEditKey, tenantId }
+          )
+          .catch(() => {});
+      }
       return;
     }
 
@@ -300,24 +383,33 @@ class MediaDownloadService {
               fileName: dl.fileName || sanitizeFileName(dl.title, 'mp4'),
               caption: `🎬 *${dl.title}*${dl.author ? `\n👤 ${dl.author}` : ''}`,
             },
-            { quoted: msg }
+            { quoted: statusEditKey ? undefined : msg }
           );
-          await sock.sendMessage(groupJid, { react: { text: '✅', key: msg?.key } }).catch(() => {});
         },
         { tenantId }
       );
+      if (statusEditKey?.id) {
+        await sendQueue
+          .editOrSendText(
+            instanceId,
+            sock,
+            groupJid,
+            `✅ *Vídeo (MP4) enviado!* — ${dl.title}${dl.author ? ` (${dl.author})` : ''}`,
+            { editKey: statusEditKey, tenantId }
+          )
+          .catch(() => {});
+      }
       return;
     }
 
-    await sock.sendMessage(groupJid, { react: { text: '⚠️', key: msg?.key } }).catch(() => {});
-    await sendQueue.sendHumanizedText(
+    await sendQueue.editOrSendText(
       instanceId,
       sock,
       groupJid,
       `⚠️ Não consegui concluir o download direto em ${requestedMode === 'audio' ? 'MP3' : 'MP4'} neste momento${
         dl.reason ? ` (${dl.reason})` : ''
       }.\n\n🎵 *${dl.title}*${dl.author ? `\n👤 ${dl.author}` : ''}\n🔗 Link direto: ${dl.url}`,
-      { quoted: msg, simulateTyping: false, tenantId }
+      { editKey: statusEditKey, quoted: statusEditKey ? undefined : msg, tenantId }
     );
   }
 
@@ -367,7 +459,13 @@ class MediaDownloadService {
     const platform = detected?.platform || (isUrl ? 'web' : 'youtube');
     const target = isUrl ? raw : `ytsearch1:${raw}`;
 
-    // Camada 1: yt-dlp --dump-single-json (rápido, sem baixar mídia)
+    // Camada 0 (ultrarrápida < 500ms): para busca por texto no YouTube, resolve prévia via HTML antes de acionar yt-dlp
+    if (!isUrl && platform === 'youtube') {
+      const ytHit = await this.searchYoutubeHtmlLight(raw);
+      if (ytHit) return ytHit;
+    }
+
+    // Camada 1: yt-dlp --dump-single-json (para URLs diretas ou se busca leve falhar)
     try {
       const cookiesFile = this.getCookiesFileIfConfigured();
       const args = [
@@ -512,13 +610,15 @@ class MediaDownloadService {
           ]
         : [
             '-f',
-            'best[ext=mp4][vcodec^=avc1][height<=480]/bestvideo[height<=480][vcodec^=avc1]+bestaudio[ext=m4a]/best[ext=mp4][height<=480]/best[height<=480]/best[filesize<46M]/best',
+            'best[ext=mp4][vcodec^=avc1][height<=480]/bestvideo[height<=480][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4][height<=480]/best[height<=480]/best[filesize<46M]/best',
             '--merge-output-format',
             'mp4',
           ];
 
+      const ffmpegLoc = this.resolveFfmpegLocationForYtDlp();
       const args = [
         '--no-playlist',
+        '--no-part',
         '--socket-timeout',
         '18',
         '--retries',
@@ -529,8 +629,7 @@ class MediaDownloadService {
         'node',
         '--extractor-args',
         extractorArgs,
-        '--ffmpeg-location',
-        env.ffmpegPath || 'ffmpeg',
+        ...(ffmpegLoc ? ['--ffmpeg-location', ffmpegLoc] : []),
         '--print',
         'after_move:title',
         ...(cookiesFile ? ['--cookies', cookiesFile] : []),
@@ -543,7 +642,7 @@ class MediaDownloadService {
 
       try {
         const { stdout } = await execFileAsync(this.getYtDlpBin(), args, {
-          timeout: 75_000,
+          timeout: 95_000,
           maxBuffer: 4 * 1024 * 1024,
         });
         const dir = path.dirname(tmpBase);
@@ -687,7 +786,7 @@ class MediaDownloadService {
     try {
       fs.writeFileSync(tmpIn, inputBuffer);
       await execFileAsync(
-        env.ffmpegPath || 'ffmpeg',
+        this.resolveFfmpegBin(),
         ['-y', '-i', tmpIn, '-vn', '-acodec', 'libmp3lame', '-b:a', '128k', tmpOut],
         { timeout: 30_000 }
       );

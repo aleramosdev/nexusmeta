@@ -30,6 +30,7 @@ interface InteractiveMenuSession {
   isOwner: boolean;
   view: MenuRoleView;
   screen: MenuScreenId;
+  anchorMessageKey?: any;
   expiresAt: number;
 }
 
@@ -112,11 +113,19 @@ class InteractiveMenuService {
     this.sessions.delete(this.sessionKey(tenantId, groupJid, senderJid));
   }
 
+  public setSessionAnchorKey(tenantId: string, groupJid: string, senderJid: string, anchorMessageKey: any): void {
+    const s = this.sessions.get(this.sessionKey(tenantId, groupJid, senderJid));
+    if (s && anchorMessageKey?.id) {
+      s.anchorMessageKey = anchorMessageKey;
+    }
+  }
+
   public async openMenu(ctx: MenuExecContext, forceView?: MenuRoleView): Promise<string> {
     const effectiveView: MenuRoleView =
       forceView === 'MEMBER' ? 'MEMBER' : ctx.isAdmin || ctx.isOwner ? 'ADMIN' : 'MEMBER';
 
     const key = this.sessionKey(ctx.tenantId, ctx.group.groupJid, ctx.senderJid);
+    const prev = this.sessions.get(key);
     const session: InteractiveMenuSession = {
       tenantId: ctx.tenantId,
       groupId: ctx.group.id,
@@ -127,12 +136,28 @@ class InteractiveMenuService {
       isOwner: ctx.isOwner,
       view: effectiveView,
       screen: 'ROOT',
+      anchorMessageKey: prev?.anchorMessageKey,
       expiresAt: Date.now() + SESSION_TTL_MS,
     };
     this.sessions.set(key, session);
     if (this.sessions.size > 3000) this.sessions.clear();
 
     return await this.renderScreen(ctx, session);
+  }
+
+  private async updateMenuMessage(
+    ctx: MenuExecContext,
+    session: InteractiveMenuSession,
+    text: string
+  ): Promise<void> {
+    const res = await sendQueue.editOrSendText(ctx.instanceId, ctx.sock, ctx.group.groupJid, text, {
+      editKey: session.anchorMessageKey,
+      quoted: session.anchorMessageKey ? undefined : ctx.msg,
+      tenantId: ctx.tenantId,
+    });
+    if (res?.key?.id && (!session.anchorMessageKey?.id || !res.edited)) {
+      session.anchorMessageKey = res.key;
+    }
   }
 
   public async tryHandleReply(ctx: MenuExecContext, rawText: string): Promise<boolean> {
@@ -151,12 +176,14 @@ class InteractiveMenuService {
       return false;
     }
 
+    // Remove a resposta curta de navegação ("1", "0", "voltar") quando possível para manter o grupo limpo
+    if (ctx.msg?.key?.id && (ctx.group.botIsAdmin || ctx.msg?.key?.fromMe)) {
+      await ctx.sock.sendMessage(ctx.group.groupJid, { delete: ctx.msg.key }).catch(() => {});
+    }
+
     if (clean === 'sair' || clean === 'fechar') {
       this.sessions.delete(key);
-      await sendQueue.sendHumanizedText(ctx.instanceId, ctx.sock, ctx.group.groupJid, '✅ Menu interativo encerrado.', {
-        quoted: ctx.msg,
-        simulateTyping: false,
-      });
+      await this.updateMenuMessage(ctx, session, '✅ Menu interativo encerrado.');
       return true;
     }
 
@@ -168,20 +195,14 @@ class InteractiveMenuService {
           ? this.buildAdminWebLinkMessage(ctx)
           : await this.handleMemberChoice(ctx, { ...session, screen: 'ROOT' }, 7);
       if (!linkReply) return false;
-      await sendQueue.sendHumanizedText(ctx.instanceId, ctx.sock, ctx.group.groupJid, linkReply, {
-        quoted: ctx.msg,
-        simulateTyping: false,
-      });
+      await this.updateMenuMessage(ctx, session, linkReply);
       return true;
     }
 
     if (clean === '0' || clean === 'voltar' || clean === 'menu') {
       session.screen = 'ROOT';
       const body = await this.renderScreen(ctx, session);
-      await sendQueue.sendHumanizedText(ctx.instanceId, ctx.sock, ctx.group.groupJid, body, {
-        quoted: ctx.msg,
-        simulateTyping: false,
-      });
+      await this.updateMenuMessage(ctx, session, body);
       return true;
     }
 
@@ -193,10 +214,7 @@ class InteractiveMenuService {
 
     if (!replyText) return false;
 
-    await sendQueue.sendHumanizedText(ctx.instanceId, ctx.sock, ctx.group.groupJid, replyText, {
-      quoted: ctx.msg,
-      simulateTyping: false,
-    });
+    await this.updateMenuMessage(ctx, session, replyText);
     return true;
   }
 

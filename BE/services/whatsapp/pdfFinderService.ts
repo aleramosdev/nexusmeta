@@ -532,14 +532,16 @@ class PdfFinderService {
     this.cooldownByUser.set(cdKey, Date.now());
 
     await sock.sendMessage(group.groupJid, { react: { text: '🔎', key: msg?.key } }).catch(() => {});
+    let statusKey: any = null;
     if (isCommand) {
-      await sendQueue.sendHumanizedText(
+      const statusSent = await sendQueue.sendHumanizedText(
         instanceId,
         sock,
         group.groupJid,
         `🔎 Buscando o PDF *"${query}"* primeiro no acervo pré-gravado e depois na internet... aguarde!`,
-        { quoted: msg, simulateTyping: false, tenantId }
+        { quoted: msg, simulateTyping: false, splitLongMessages: false, tenantId }
       );
+      statusKey = statusSent?.key || null;
     }
 
     const result = await this.findAndDownloadPdf({
@@ -566,12 +568,24 @@ class PdfFinderService {
                 `📦 Tamanho: *${result.sizeMb} MB*\n` +
                 `📚 Origem: *${result.sourceLabel}*`,
             },
-            { quoted: msg }
+            { quoted: statusKey ? undefined : msg }
           );
           await sock.sendMessage(group.groupJid, { react: { text: '✅', key: msg?.key } }).catch(() => {});
         },
         { tenantId }
       );
+
+      if (statusKey?.id) {
+        await sendQueue
+          .editOrSendText(
+            instanceId,
+            sock,
+            group.groupJid,
+            `✅ PDF enviado: *${result.title}* (${result.sizeMb} MB · ${result.sourceLabel})`,
+            { editKey: statusKey, tenantId }
+          )
+          .catch(() => {});
+      }
 
       await logService
         .record({
@@ -593,12 +607,12 @@ class PdfFinderService {
 
     await sock.sendMessage(group.groupJid, { react: { text: '❌', key: msg?.key } }).catch(() => {});
     if (isCommand) {
-      await sendQueue.sendHumanizedText(
+      await sendQueue.editOrSendText(
         instanceId,
         sock,
         group.groupJid,
         `❌ ${result.reason || 'PDF não encontrado.'}`,
-        { quoted: msg, simulateTyping: false, tenantId }
+        { editKey: statusKey, quoted: statusKey ? undefined : msg, tenantId }
       );
       return true;
     }

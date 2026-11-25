@@ -222,8 +222,9 @@ class StudyDebateService {
     group: GroupRecord;
     overrideTheme?: string;
     actorName?: string;
+    editMessageKey?: any;
   }): Promise<{ studyId: string; title: string; questions: string[]; text: string }> {
-    const { tenantId, instanceId, sock, group, overrideTheme, actorName } = params;
+    const { tenantId, instanceId, sock, group, overrideTheme, actorName, editMessageKey } = params;
     const draft = await this.generateStudyDraft({ tenantId, group, overrideTheme });
     const stCfg = group.config.studies;
     const rewardGold = group.config.economy?.enabled ? Math.max(0, Number(stCfg?.rewardGold ?? 50)) : 0;
@@ -252,10 +253,16 @@ class StudyDebateService {
       expiresAt,
     });
 
-    const sent = await sendQueue.sendHumanizedText(instanceId, sock, group.groupJid, fullText, {
-      simulateTyping: true,
-      tenantId,
-    });
+    const sent = editMessageKey?.id
+      ? await sendQueue.editOrSendText(instanceId, sock, group.groupJid, fullText, {
+          editKey: editMessageKey,
+          tenantId,
+        })
+      : await sendQueue.sendHumanizedText(instanceId, sock, group.groupJid, fullText, {
+          simulateTyping: true,
+          splitLongMessages: false,
+          tenantId,
+        });
 
     const anchorId = sent?.key?.id ? String(sent.key.id) : null;
     if (anchorId) {

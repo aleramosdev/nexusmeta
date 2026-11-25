@@ -3689,6 +3689,7 @@ class WhatsAppSessionManager {
             msg: normalizedMsg,
             senderJid,
             text,
+            botIsAdmin: group.botIsAdmin,
           })
           .catch(() => false);
         if (handledPlayChoice) continue;

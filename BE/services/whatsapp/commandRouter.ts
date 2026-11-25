@@ -474,12 +474,13 @@ class CommandRouter {
     const reply = async (
       text: string,
       mentions?: string[],
-      replyOpts?: { bypassKillSwitch?: boolean }
+      replyOpts?: { bypassKillSwitch?: boolean; splitLongMessages?: boolean; simulateTyping?: boolean }
     ) => {
       const sent = await sendQueue.sendHumanizedText(ctx.instanceId, ctx.sock, ctx.group.groupJid, text, {
         quoted: ctx.msg,
         mentions,
-        simulateTyping: !replyOpts?.bypassKillSwitch,
+        simulateTyping: replyOpts?.simulateTyping ?? !replyOpts?.bypassKillSwitch,
+        splitLongMessages: replyOpts?.splitLongMessages,
         readKey: ctx.msg.key,
         tenantId: ctx.tenantId,
         bypassKillSwitch: replyOpts?.bypassKillSwitch,
@@ -490,6 +491,7 @@ class CommandRouter {
           ctx.sock.sendMessage(ctx.group.groupJid, { delete: sent.key }).catch(() => {});
         }, matched.autoDeleteReplySec * 1000);
       }
+      return sent;
     };
 
     const argsJoined = args.join(' ').trim();
@@ -565,7 +567,11 @@ class CommandRouter {
             return;
           }
           const overrideTheme = ['novo', 'gerar', 'criar'].includes(sub) ? args.slice(1).join(' ').trim() : argsJoined;
-          await reply('📚 Preparando um novo estudo temático e perguntas para o debate... aguarde alguns segundos!');
+          const prepSent = await reply(
+            '📚 Preparando um novo estudo temático e perguntas para o debate... aguarde alguns segundos!',
+            undefined,
+            { simulateTyping: false, splitLongMessages: false }
+          );
           await studyDebateService.publishStudyForGroup({
             tenantId: ctx.tenantId,
             instanceId: ctx.instanceId,
@@ -573,6 +579,7 @@ class CommandRouter {
             group: ctx.group,
             overrideTheme: overrideTheme || undefined,
             actorName: ctx.senderName,
+            editMessageKey: prepSent?.key,
           });
           return;
         }
@@ -644,7 +651,8 @@ class CommandRouter {
           return;
         }
         const body = await interactiveMenuService.openMenu(menuCtx, 'ADMIN');
-        await reply(body);
+        const sent = await reply(body, undefined, { splitLongMessages: false, simulateTyping: false });
+        interactiveMenuService.setSessionAnchorKey(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, sent?.key);
         return;
       }
 
@@ -679,7 +687,8 @@ class CommandRouter {
             },
             forceRole
           );
-          await reply(body);
+          const sent = await reply(body, undefined, { splitLongMessages: false, simulateTyping: false });
+          interactiveMenuService.setSessionAnchorKey(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, sent?.key);
           return;
         }
         const enabled = allCommands.filter((c) => c.isEnabled);

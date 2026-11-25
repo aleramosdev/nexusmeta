@@ -4,7 +4,7 @@ import type { GroupRecord } from '../BE/services/whatsapp/groupHelper.js';
 
 const mockStore = vi.hoisted(() => ({
   globalSettingsJson: '{}',
-  sentMessages: [] as Array<{ to: string; text: string }>,
+  sentMessages: [] as Array<{ to: string; text: string; editKey?: any }>,
 }));
 
 vi.mock('../BE/repositories/tenantRepository.js', () => ({
@@ -46,7 +46,14 @@ vi.mock('../BE/services/audit/logService.js', () => ({
 vi.mock('../BE/services/whatsapp/sendQueue.js', () => ({
   sendQueue: {
     sendHumanizedText: vi.fn(async (_inst: string, _sock: any, to: string, text: string) => {
+      const key = { id: `msg-${mockStore.sentMessages.length + 1}`, remoteJid: to, fromMe: true };
       mockStore.sentMessages.push({ to, text });
+      return { key };
+    }),
+    editOrSendText: vi.fn(async (_inst: string, _sock: any, to: string, text: string, opts?: any) => {
+      const key = opts?.editKey?.id ? opts.editKey : { id: `msg-${mockStore.sentMessages.length + 1}`, remoteJid: to, fromMe: true };
+      mockStore.sentMessages.push({ to, text, editKey: opts?.editKey });
+      return { key, edited: Boolean(opts?.editKey?.id) };
     }),
   },
 }));
@@ -192,13 +199,16 @@ describe('Wave 1 & Wave 4: Kill Switch Global, Anti-Surto e Mini-App RBAC (!menu
     };
 
     const adminMenuText = await interactiveMenuService.openMenu(adminCtx);
+    const adminAnchor = { id: 'anchor-admin-menu', remoteJid: group.groupJid, fromMe: true };
+    interactiveMenuService.setSessionAnchorKey(group.tenantId, group.groupJid, adminCtx.senderJid, adminAnchor);
     expect(adminMenuText).toContain('MINI-APP DO ADMINISTRADOR');
     expect(adminMenuText).toContain('Abrir Mini-App Web Mobile');
 
     const webLinkHandled = await interactiveMenuService.tryHandleReply(adminCtx, '7');
     expect(webLinkHandled).toBe(true);
-    const webLinkMsg = mockStore.sentMessages[mockStore.sentMessages.length - 1]?.text || '';
-    expect(webLinkMsg).toContain('/miniapp/');
+    const webLinkEntry = mockStore.sentMessages[mockStore.sentMessages.length - 1];
+    expect(webLinkEntry?.text || '').toContain('/miniapp/');
+    expect(webLinkEntry?.editKey?.id).toBe('anchor-admin-menu');
   });
 
   it('normaliza sessão multi-device (:12) e aceita keycap emoji (7️⃣) e atalho "web" no Mini-App', async () => {
