@@ -3237,13 +3237,18 @@ class WhatsAppSessionManager {
         const normalizedMsg = unwrappedContent && unwrappedContent !== msg.message ? { ...msg, message: unwrappedContent } : msg;
 
         // Evita loop infinito com mensagens do próprio aparelho (fromMe: true),
-        // liberando EXCLUSIVAMENTE comandos explícitos de emergência/diagnóstico (!testaria, !panico, !botgeral, !bot)
+        // liberando comandos explícitos de emergência/diagnóstico/mini-app (!testaria, !panico, !botgeral, !bot, !menu, !menuadmin, !miniapp)
+        // e respostas numéricas quando o próprio aparelho possui sessão ativa no menu interativo.
         const trimmedRaw = (text || '').trim();
         const isAllowedSelfCommand =
-          /^[!/\.#](testaria|testia|diagnosticoia|panico|botgeral|desativargeral|retomargeral|desativarpanico|killswitch|bot)\b/i.test(
+          /^[!/\.#](testaria|testia|diagnosticoia|panico|botgeral|desativargeral|retomargeral|desativarpanico|killswitch|bot|menu|menuadmin|adminmenu|miniapp|gestao|painel)\b/i.test(
             trimmedRaw
           );
-        if (msg.key?.fromMe && !isAllowedSelfCommand) continue;
+        const isAllowedSelfMenuReply =
+          Boolean(msg.key?.fromMe) &&
+          interactiveMenuService.hasActiveSession(rt.tenantId, remoteJid, senderJid) &&
+          interactiveMenuService.looksLikeMenuReply(trimmedRaw);
+        if (msg.key?.fromMe && !isAllowedSelfCommand && !isAllowedSelfMenuReply) continue;
 
         const group = await getGroupRecord(rt.tenantId, remoteJid);
         if (!group) {

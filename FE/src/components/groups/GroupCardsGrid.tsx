@@ -38,6 +38,7 @@ interface GroupCardsGridProps {
   onOpenAdvisor: (group: WhatsAppGroup) => void;
   onOpenAdvanced: (groupId: string) => void;
   onOpenStudio: (group: WhatsAppGroup) => void;
+  onOpenMiniApp?: (group: WhatsAppGroup) => void;
   onNavigatePosts?: () => void;
   busyGroupId?: string | null;
 }
@@ -51,6 +52,7 @@ export function GroupCardsGrid({
   onOpenAdvisor,
   onOpenAdvanced,
   onOpenStudio,
+  onOpenMiniApp,
   onNavigatePosts,
   busyGroupId,
 }: GroupCardsGridProps) {
@@ -196,8 +198,21 @@ export function GroupCardsGrid({
                   onClick={() => onOpenAdvanced(g.id)}
                 >
                   <AnimatedIconsax name="setting" size={14} />
-                  <span>Configurações Avançadas</span>
+                  <span>Configurações</span>
                 </RippleButton>
+                {onOpenMiniApp && g.config.miniApp?.enabled !== false && (
+                  <RippleButton
+                    type="button"
+                    variant="secondary"
+                    disabled={isBusy}
+                    title="Abrir Mini-App Web Mobile do Administrador para este grupo"
+                    className="justify-center text-[11px]"
+                    onClick={() => onOpenMiniApp(g)}
+                  >
+                    <AnimatedIconsax name="mobile" size={14} />
+                    <span>Mini-App</span>
+                  </RippleButton>
+                )}
                 {cat === 'links_promo' && onNavigatePosts && (
                   <RippleButton
                     type="button"

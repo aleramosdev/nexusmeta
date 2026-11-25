@@ -111,6 +111,7 @@ class CommandRouter {
       desativarpanico: 'panico',
       menuadmin: 'menuadmin',
       miniapp: 'menuadmin',
+      painel: 'menuadmin',
       reportar: 'reportar',
       denunciar: 'reportar',
       resolver: 'resolver',
@@ -516,20 +517,26 @@ class CommandRouter {
 
     switch (cmd) {
       case 'menuadmin': {
-        const body = await interactiveMenuService.openMenu(
-          {
-            tenantId: ctx.tenantId,
-            instanceId: ctx.instanceId,
-            sock: ctx.sock,
-            group: ctx.group,
-            msg: ctx.msg,
-            senderJid: ctx.senderJid,
-            senderName: ctx.senderName,
-            isAdmin: ctx.isAdmin,
-            isOwner: Boolean(ctx.isOwner),
-          },
-          'ADMIN'
-        );
+        const menuCtx = {
+          tenantId: ctx.tenantId,
+          instanceId: ctx.instanceId,
+          sock: ctx.sock,
+          group: ctx.group,
+          msg: ctx.msg,
+          senderJid: ctx.senderJid,
+          senderName: ctx.senderName,
+          isAdmin: ctx.isAdmin,
+          isOwner: Boolean(ctx.isOwner),
+        };
+        const wantsDirectWeb =
+          typedCmd === 'miniapp' ||
+          typedCmd === 'painel' ||
+          args.some((a) => ['web', 'link', 'app', 'abrir', 'painel'].includes(a.toLowerCase()));
+        if (wantsDirectWeb) {
+          await reply(interactiveMenuService.buildAdminWebLinkMessage(menuCtx));
+          return;
+        }
+        const body = await interactiveMenuService.openMenu(menuCtx, 'ADMIN');
         await reply(body);
         return;
       }

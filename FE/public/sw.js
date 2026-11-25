@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nexuswa-pwa-v8';
+const CACHE_NAME = 'nexuswa-pwa-v9';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
@@ -36,6 +36,10 @@ function isBypassPath(pathname, request) {
   if (pathname.startsWith('/api/')) return true;
   if (pathname.startsWith('/oauth/')) return true;
   if (pathname.startsWith('/.well-known/')) return true;
+  if (pathname === '/miniapp' || pathname.startsWith('/miniapp/')) return true;
+  if (pathname === '/games' || pathname.startsWith('/games/')) return true;
+  if (pathname === '/vip' || pathname.startsWith('/vip/')) return true;
+  if (pathname === '/r' || pathname.startsWith('/r/')) return true;
   const accept = request.headers.get('accept') || '';
   if (accept.includes('text/event-stream')) return true;
   return false;

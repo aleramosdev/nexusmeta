@@ -44,9 +44,13 @@ function isLocalDevOrigin(origin: string): boolean {
 
 export function buildCorsOptions(): CorsOptions {
   const configured = env.corsAllowedOrigins;
-  let publicOrigin = '';
+  const trustedOrigins = new Set<string>();
   try {
-    publicOrigin = new URL(env.publicAppUrl).origin;
+    if (env.publicAppUrl) trustedOrigins.add(new URL(env.publicAppUrl).origin);
+  } catch {}
+  try {
+    const railwayDomain = String(process.env.RAILWAY_PUBLIC_DOMAIN || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    if (railwayDomain) trustedOrigins.add(`https://${railwayDomain}`);
   } catch {}
 
   const allowAllWildcard = configured.includes('*');
@@ -58,7 +62,7 @@ export function buildCorsOptions(): CorsOptions {
         return;
       }
 
-      if (publicOrigin && requestOrigin === publicOrigin) {
+      if (trustedOrigins.has(requestOrigin)) {
         callback(null, true);
         return;
       }

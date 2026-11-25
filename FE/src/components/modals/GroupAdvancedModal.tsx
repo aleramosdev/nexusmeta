@@ -890,8 +890,66 @@ export function GroupAdvancedModal({
 
                 {/* Controles Super-Upgrade v2: Mini-App, Captcha, Anti-Scam, Figurinhas & Resumo */}
                 <div className="p-4 rounded-xl bg-[var(--accent)]/6 border border-[var(--accent)]/30 space-y-3">
-                  <div className="text-xs font-bold text-[var(--foreground)]">
-                    Mini-App Interativo (!menu), Captcha Anti-Bot, Anti-Scam &amp; Figurinhas
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-[var(--foreground)]">
+                      Mini-App Interativo (!menu / !miniapp), Captcha Anti-Bot, Anti-Scam &amp; Figurinhas
+                    </div>
+                    {activeGroup && (
+                      <div className="flex items-center gap-1.5">
+                        <RippleButton
+                          type="button"
+                          variant="secondary"
+                          disabled={actionBusy}
+                          className="text-[11px]"
+                          onClick={async () => {
+                            setActionBusy(true);
+                            const popup = window.open('about:blank', '_blank');
+                            if (popup) popup.opener = null;
+                            try {
+                              const res = await apiFetch<{ url: string }>('/api/miniapp/issue-for-group', {
+                                method: 'POST',
+                                body: JSON.stringify({ groupId: activeGroup.id, role: 'ADMIN', expiresInSeconds: 3600 }),
+                              });
+                              if (popup && !popup.closed) popup.location.href = res.url;
+                              else window.open(res.url, '_blank', 'noopener,noreferrer');
+                              setFeedback({ type: 'ok', text: 'Mini-App Web do Administrador aberto em nova aba!' });
+                            } catch (err: any) {
+                              popup?.close();
+                              setFeedback({ type: 'err', text: err?.message || 'Erro ao abrir Mini-App.' });
+                            } finally {
+                              setActionBusy(false);
+                            }
+                          }}
+                        >
+                          <AnimatedIconsax name="mobile" size={13} />
+                          <span>Abrir Mini-App Admin</span>
+                        </RippleButton>
+                        <RippleButton
+                          type="button"
+                          variant="secondary"
+                          disabled={actionBusy}
+                          className="text-[11px]"
+                          onClick={async () => {
+                            setActionBusy(true);
+                            try {
+                              const res = await apiFetch<{ url: string }>('/api/miniapp/issue-for-group', {
+                                method: 'POST',
+                                body: JSON.stringify({ groupId: activeGroup.id, role: 'ADMIN', expiresInSeconds: 3600 }),
+                              });
+                              await navigator.clipboard?.writeText(res.url);
+                              setFeedback({ type: 'ok', text: 'Link do Mini-App Admin (válido por 60 min) copiado!' });
+                            } catch (err: any) {
+                              setFeedback({ type: 'err', text: err?.message || 'Erro ao copiar link do Mini-App.' });
+                            } finally {
+                              setActionBusy(false);
+                            }
+                          }}
+                        >
+                          <AnimatedIconsax name="copy" size={13} />
+                          <span>Copiar Link (1h)</span>
+                        </RippleButton>
+                      </div>
+                    )}
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                     <AnimatedSwitch

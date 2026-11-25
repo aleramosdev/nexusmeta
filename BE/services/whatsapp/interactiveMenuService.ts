@@ -51,7 +51,51 @@ class InteractiveMenuService {
   private readonly sessions = new Map<string, InteractiveMenuSession>();
 
   private sessionKey(tenantId: string, groupJid: string, senderJid: string): string {
-    return `${tenantId}:${groupJid}:${senderJid}`;
+    const normalizedSender = cleanJidDigits(senderJid) || String(senderJid || '').trim().toLowerCase();
+    return `${tenantId}:${groupJid}:${normalizedSender}`;
+  }
+
+  public normalizeReplyToken(rawText: string): string {
+    const cleaned = String(rawText || '')
+      .replace(/[\uFE0F\u20E3]/g, '') // converte keycap emojis (7️⃣ -> 7)
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/^(?:opcao|op|numero|num|#)\s*/i, '')
+      .replace(/[.)\-:]+$/g, '')
+      .trim();
+    return cleaned;
+  }
+
+  public looksLikeMenuReply(rawText: string): boolean {
+    const clean = this.normalizeReplyToken(rawText);
+    return /^(?:[0-9]|voltar|sair|fechar|menu|web|miniapp|link)$/.test(clean);
+  }
+
+  public buildAdminWebLinkMessage(ctx: MenuExecContext): string {
+    const g = ctx.group;
+    if (g.config.miniApp?.allowAdminWebLink === false) {
+      return '⚠️ O link Web do Mini-App para Administradores está desativado nas configurações deste grupo.';
+    }
+    const issued = miniAppTokenService.issueMiniAppToken({
+      tenantId: ctx.tenantId,
+      groupId: g.id,
+      groupJid: g.groupJid,
+      groupName: g.name,
+      senderJid: ctx.senderJid,
+      senderName: ctx.senderName,
+      role: 'ADMIN',
+      isOwner: Boolean(ctx.isOwner),
+    });
+    return [
+      `📱 *MINI-APP WEB DO ADMINISTRADOR*`,
+      `Controle completo de *${g.name}* em 1 toque (botões reais, blindagem, triagem, avisos e logs):`,
+      '',
+      issued.url,
+      '',
+      `⏳ _Link pessoal válido por ${Math.round(issued.expiresInSeconds / 60)} minutos. Evite compartilhar com membros comuns._`,
+    ].join('\n');
   }
 
   public hasActiveSession(tenantId: string, groupJid: string, senderJid: string): boolean {
@@ -101,13 +145,9 @@ class InteractiveMenuService {
       return false;
     }
 
-    const clean = String(rawText || '')
-      .trim()
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '');
+    const clean = this.normalizeReplyToken(rawText);
 
-    if (!/^(?:[0-9]|voltar|sair|fechar|menu)$/.test(clean)) {
+    if (!/^(?:[0-9]|voltar|sair|fechar|menu|web|miniapp|link)$/.test(clean)) {
       return false;
     }
 
@@ -121,6 +161,19 @@ class InteractiveMenuService {
     }
 
     session.expiresAt = Date.now() + SESSION_TTL_MS;
+
+    if (clean === 'web' || clean === 'miniapp' || clean === 'link') {
+      const linkReply =
+        session.view === 'ADMIN'
+          ? this.buildAdminWebLinkMessage(ctx)
+          : await this.handleMemberChoice(ctx, { ...session, screen: 'ROOT' }, 7);
+      if (!linkReply) return false;
+      await sendQueue.sendHumanizedText(ctx.instanceId, ctx.sock, ctx.group.groupJid, linkReply, {
+        quoted: ctx.msg,
+        simulateTyping: false,
+      });
+      return true;
+    }
 
     if (clean === '0' || clean === 'voltar' || clean === 'menu') {
       session.screen = 'ROOT';
@@ -358,24 +411,7 @@ class InteractiveMenuService {
         return await this.renderScreen(ctx, session);
       }
       if (num === 7 && g.config.miniApp?.allowAdminWebLink !== false) {
-        const issued = miniAppTokenService.issueMiniAppToken({
-          tenantId: ctx.tenantId,
-          groupId: g.id,
-          groupJid: g.groupJid,
-          groupName: g.name,
-          senderJid: ctx.senderJid,
-          senderName: ctx.senderName,
-          role: 'ADMIN',
-          isOwner: session.isOwner,
-        });
-        return [
-          `📱 *MINI-APP WEB DO ADMINISTRADOR*`,
-          `Abra no navegador do celular para controlar *${g.name}* com botões reais (sem digitar senha):`,
-          '',
-          issued.url,
-          '',
-          `⏳ _Link pessoal válido por ${Math.round(issued.expiresInSeconds / 60)} minutos. Não compartilhe com membros comuns._`,
-        ].join('\n');
+        return this.buildAdminWebLinkMessage({ ...ctx, isOwner: session.isOwner });
       }
       if (num === 8) {
         session.view = 'MEMBER';

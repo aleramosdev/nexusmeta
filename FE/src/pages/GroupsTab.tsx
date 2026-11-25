@@ -214,6 +214,34 @@ export function GroupsTab({
     }
   };
 
+  const handleOpenMiniApp = async (g: WhatsAppGroup) => {
+    setBusyGroupId(g.id);
+    setFeedback(null);
+    const popup = window.open('about:blank', '_blank');
+    if (popup) popup.opener = null;
+    try {
+      const res = await apiFetch<{ url: string; expiresInSeconds: number }>('/api/miniapp/issue-for-group', {
+        method: 'POST',
+        body: JSON.stringify({ groupId: g.id, role: 'ADMIN', expiresInSeconds: 3600 }),
+      });
+      if (popup && !popup.closed) {
+        popup.location.href = res.url;
+      } else {
+        window.open(res.url, '_blank', 'noopener,noreferrer');
+      }
+      navigator.clipboard?.writeText(res.url).catch(() => {});
+      setFeedback({
+        type: 'ok',
+        text: `Mini-App Admin aberto para "${g.name}" (link válido por ${Math.round((res.expiresInSeconds || 3600) / 60)} min também copiado).`,
+      });
+    } catch (err: any) {
+      popup?.close();
+      setFeedback({ type: 'err', text: err?.message || 'Erro ao gerar link do Mini-App Admin.' });
+    } finally {
+      setBusyGroupId(null);
+    }
+  };
+
   const handleToggleGroupBot = async (g: WhatsAppGroup) => {
     setBusyGroupId(g.id);
     try {
@@ -686,6 +714,7 @@ export function GroupsTab({
             onOpenAdvisor={(g) => setAdvisorTarget({ type: 'group', group: g })}
             onOpenAdvanced={(id) => openGroupAdvanced(id)}
             onOpenStudio={(g) => setStudioGroup(g)}
+            onOpenMiniApp={handleOpenMiniApp}
             onNavigatePosts={onNavigate ? () => onNavigate('posts') : undefined}
             busyGroupId={busyGroupId}
           />

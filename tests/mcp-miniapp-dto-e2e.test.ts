@@ -294,6 +294,67 @@ describe('E2E HTTP Real (SQLite): 00 Assistente MCP, Mini-App, Kill Switch e DTO
       .send({ action: 'submit_report', reason: 'Spam de link suspeito no grupo' });
     expect(memberReport.status).toBe(200);
     expect(String(memberReport.body.ticketCode)).toMatch(/^REP-/);
+
+    // Valida sintaxe JS real do HTML renderizado (compatível com WebView mobile, sem optional chaining)
+    const scriptMatch = pageRes.text.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch).toBeTruthy();
+    const scriptBody = scriptMatch![1];
+    expect(scriptBody).not.toContain('?.');
+    expect(() => new Function(scriptBody)).not.toThrow();
+
+    // Rota sem token ou com token inválido retorna HTML amigável (não JSON cru)
+    const missingTokRes = await request(app).get('/miniapp/');
+    expect(missingTokRes.status).toBe(400);
+    expect(missingTokRes.headers['content-type']).toContain('text/html');
+    const invalidTokRes = await request(app).get('/miniapp/token-totalmente-invalido');
+    expect(invalidTokRes.status).toBe(401);
+    expect(invalidTokRes.headers['content-type']).toContain('text/html');
+
+    // Emissão 1-clique via Painel Web (/api/miniapp/issue-for-group) + ações avançadas do Mini-App Admin
+    const panelIssue = await request(app)
+      .post('/api/miniapp/issue-for-group')
+      .set('Authorization', authHeader)
+      .send({ groupId: adminGroupId, role: 'ADMIN', expiresInSeconds: 3600 });
+    expect(panelIssue.status).toBe(200);
+    expect(panelIssue.body.success).toBe(true);
+    expect(String(panelIssue.body.url)).toContain('/miniapp/');
+
+    const panelSession = await request(app)
+      .get('/api/miniapp/session')
+      .set('x-miniapp-token', panelIssue.body.token);
+    expect(panelSession.status).toBe(200);
+    expect(panelSession.body.role).toBe('ADMIN');
+    expect(Array.isArray(panelSession.body.pendingPresentations)).toBe(true);
+    expect(Array.isArray(panelSession.body.activeMutes)).toBe(true);
+    expect(Array.isArray(panelSession.body.recentLogs)).toBe(true);
+
+    // Executa ações avançadas reais (Anti-Link, Modo IA, X9, Descrição e Descarte de Denúncia)
+    const setAntiLink = await request(app)
+      .post('/api/miniapp/admin-action')
+      .set('x-miniapp-token', panelIssue.body.token)
+      .send({ action: 'set_antilink', mode: 'whatsapp_groups_only' });
+    expect(setAntiLink.status).toBe(200);
+    expect(setAntiLink.body.message).toContain('Só Grupos WA');
+
+    const setAiMode = await request(app)
+      .post('/api/miniapp/admin-action')
+      .set('x-miniapp-token', panelIssue.body.token)
+      .send({ action: 'set_ai_mode', mode: 'active_debate' });
+    expect(setAiMode.status).toBe(200);
+    expect(setAiMode.body.message).toContain('Debate Ativo');
+
+    const updateDesc = await request(app)
+      .post('/api/miniapp/admin-action')
+      .set('x-miniapp-token', panelIssue.body.token)
+      .send({ action: 'update_description', description: 'Regras atualizadas pelo Mini-App Admin' });
+    expect(updateDesc.status).toBe(200);
+
+    const dismissRep = await request(app)
+      .post('/api/miniapp/admin-action')
+      .set('x-miniapp-token', panelIssue.body.token)
+      .send({ action: 'dismiss_report', reportCode: memberReport.body.ticketCode });
+    expect(dismissRep.status).toBe(200);
+    expect(dismissRep.body.message).toContain('descartada');
   });
 
   it('DTOs corrigidos: Blacklist PATCH (DDI_BLOCK / WHITELIST_EXCEPTION) e Universal List (DOMAIN + severity lowercase)', async () => {

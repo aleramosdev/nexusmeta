@@ -200,4 +200,53 @@ describe('Wave 1 & Wave 4: Kill Switch Global, Anti-Surto e Mini-App RBAC (!menu
     const webLinkMsg = mockStore.sentMessages[mockStore.sentMessages.length - 1]?.text || '';
     expect(webLinkMsg).toContain('/miniapp/');
   });
+
+  it('normaliza sessão multi-device (:12) e aceita keycap emoji (7️⃣) e atalho "web" no Mini-App', async () => {
+    const group = makeTestGroup();
+    const sock: any = { sendMessage: vi.fn(async () => {}), groupSettingUpdate: vi.fn(async () => {}) };
+
+    const openCtx: MenuExecContext = {
+      tenantId: group.tenantId,
+      instanceId: 'inst-1',
+      sock,
+      group,
+      msg: { key: { id: 'm-md-1', remoteJid: group.groupJid } },
+      senderJid: '5511999998888:12@s.whatsapp.net',
+      senderName: 'Dono MultiDevice',
+      isAdmin: true,
+      isOwner: true,
+    };
+
+    await interactiveMenuService.openMenu(openCtx);
+    expect(interactiveMenuService.hasActiveSession(group.tenantId, group.groupJid, '5511999998888@s.whatsapp.net')).toBe(true);
+    expect(interactiveMenuService.looksLikeMenuReply('7️⃣')).toBe(true);
+    expect(interactiveMenuService.looksLikeMenuReply('opção 7.')).toBe(true);
+    expect(interactiveMenuService.looksLikeMenuReply('oi tudo bem')).toBe(false);
+
+    const replyCtx: MenuExecContext = {
+      ...openCtx,
+      senderJid: '5511999998888@s.whatsapp.net',
+    };
+    const handledEmoji = await interactiveMenuService.tryHandleReply(replyCtx, '7️⃣');
+    expect(handledEmoji).toBe(true);
+    const sent = mockStore.sentMessages[mockStore.sentMessages.length - 1]?.text || '';
+    expect(sent).toContain('/miniapp/');
+
+    // Token compacto (sem % encoding) e tolerante a pontuação final copiada do WhatsApp
+    const compact = miniAppTokenService.issueMiniAppToken({
+      tenantId: group.tenantId,
+      groupId: group.id,
+      groupJid: group.groupJid,
+      groupName: 'Grupo com Nome Muito Longo para Testar Compactação do JWT no WhatsApp Mobile',
+      senderJid: '5511999998888@s.whatsapp.net',
+      senderName: 'Dono Principal',
+      role: 'ADMIN',
+      isOwner: true,
+    });
+    expect(compact.token.length).toBeLessThan(480);
+    expect(compact.url).not.toContain('%');
+    const verifiedWithDot = miniAppTokenService.verifyMiniAppToken(`${compact.token}.`);
+    expect(verifiedWithDot.role).toBe('ADMIN');
+    expect(verifiedWithDot.isOwner).toBe(true);
+  });
 });
