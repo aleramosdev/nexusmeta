@@ -1415,3 +1415,77 @@ CREATE TABLE IF NOT EXISTS group_activity_hourly (
   INDEX idx_gah_tenant_date (tenant_id, bucket_date),
   INDEX idx_gah_group_heat (tenant_id, group_jid, weekday, hour_of_day)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- =====================================================================
+-- SCHEMA v6 (ESTUDOS INTERATIVOS, CADÊNCIA ANTI-REPETIÇÃO, ACERVO PDF & DIRECIONAMENTO EDUCADO)
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS group_study_sessions (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  community_id VARCHAR(64) NULL,
+  theme VARCHAR(220) NOT NULL,
+  title VARCHAR(220) NOT NULL,
+  content_text LONGTEXT NOT NULL,
+  questions_json TEXT NOT NULL,
+  participants_json LONGTEXT NULL,
+  status ENUM('ACTIVE', 'CONCLUDED') NOT NULL DEFAULT 'ACTIVE',
+  anchor_message_id VARCHAR(160) NULL,
+  bot_replies_count INT NOT NULL DEFAULT 0,
+  summary_text LONGTEXT NULL,
+  started_at DATETIME NOT NULL,
+  expires_at DATETIME NULL,
+  concluded_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_study_group_status (tenant_id, group_jid, status, started_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS group_auto_event_state (
+  id VARCHAR(180) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  event_key VARCHAR(64) NOT NULL,
+  last_triggered_at DATETIME NULL,
+  daily_date VARCHAR(16) NULL,
+  daily_count INT NOT NULL DEFAULT 0,
+  human_msgs_since_last INT NOT NULL DEFAULT 0,
+  recent_items_json TEXT NULL,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_auto_event_scope (tenant_id, group_jid, event_key),
+  INDEX idx_auto_event_group (tenant_id, group_jid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS pdf_library_sources (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  scope_type ENUM('GLOBAL', 'COMMUNITY', 'GROUP') NOT NULL DEFAULT 'GLOBAL',
+  scope_id VARCHAR(120) NULL,
+  title VARCHAR(200) NOT NULL,
+  url VARCHAR(1024) NOT NULL,
+  source_kind ENUM('direct_pdf', 'directory_page') NOT NULL DEFAULT 'direct_pdf',
+  tags_json TEXT NULL,
+  indexed_items_json LONGTEXT NULL,
+  last_indexed_at DATETIME NULL,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_pdf_src_tenant_scope (tenant_id, is_active, scope_type, scope_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS topic_redirect_incidents (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL,
+  member_jid VARCHAR(120) NOT NULL,
+  member_name VARCHAR(180) NULL,
+  detected_topic VARCHAR(160) NULL,
+  target_group_jid VARCHAR(120) NULL,
+  target_group_name VARCHAR(255) NULL,
+  warning_count INT NOT NULL DEFAULT 1,
+  strike_applied BOOLEAN NOT NULL DEFAULT FALSE,
+  message_excerpt TEXT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_topic_inc_member (tenant_id, group_jid, member_jid, created_at),
+  INDEX idx_topic_inc_group (tenant_id, group_jid, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

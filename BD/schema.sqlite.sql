@@ -1393,3 +1393,77 @@ CREATE TABLE IF NOT EXISTS group_activity_hourly (
 );
 CREATE INDEX IF NOT EXISTS idx_gah_tenant_date ON group_activity_hourly (tenant_id, bucket_date);
 CREATE INDEX IF NOT EXISTS idx_gah_group_heat ON group_activity_hourly (tenant_id, group_jid, weekday, hour_of_day);
+
+-- =====================================================================
+-- SCHEMA v6 (ESTUDOS INTERATIVOS, CADÊNCIA ANTI-REPETIÇÃO, ACERVO PDF & DIRECIONAMENTO EDUCADO)
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS group_study_sessions (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  group_jid TEXT NOT NULL,
+  community_id TEXT NULL,
+  theme TEXT NOT NULL,
+  title TEXT NOT NULL,
+  content_text TEXT NOT NULL,
+  questions_json TEXT NOT NULL,
+  participants_json TEXT NULL,
+  status TEXT NOT NULL DEFAULT 'ACTIVE',
+  anchor_message_id TEXT NULL,
+  bot_replies_count INTEGER NOT NULL DEFAULT 0,
+  summary_text TEXT NULL,
+  started_at DATETIME NOT NULL,
+  expires_at DATETIME NULL,
+  concluded_at DATETIME NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_study_group_status ON group_study_sessions (tenant_id, group_jid, status, started_at);
+
+CREATE TABLE IF NOT EXISTS group_auto_event_state (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  group_jid TEXT NOT NULL,
+  event_key TEXT NOT NULL,
+  last_triggered_at DATETIME NULL,
+  daily_date TEXT NULL,
+  daily_count INTEGER NOT NULL DEFAULT 0,
+  human_msgs_since_last INTEGER NOT NULL DEFAULT 0,
+  recent_items_json TEXT NULL,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (tenant_id, group_jid, event_key)
+);
+CREATE INDEX IF NOT EXISTS idx_auto_event_group ON group_auto_event_state (tenant_id, group_jid);
+
+CREATE TABLE IF NOT EXISTS pdf_library_sources (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  scope_type TEXT NOT NULL DEFAULT 'GLOBAL',
+  scope_id TEXT NULL,
+  title TEXT NOT NULL,
+  url TEXT NOT NULL,
+  source_kind TEXT NOT NULL DEFAULT 'direct_pdf',
+  tags_json TEXT NULL,
+  indexed_items_json TEXT NULL,
+  last_indexed_at DATETIME NULL,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_pdf_src_tenant_scope ON pdf_library_sources (tenant_id, is_active, scope_type, scope_id);
+
+CREATE TABLE IF NOT EXISTS topic_redirect_incidents (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  group_jid TEXT NOT NULL,
+  member_jid TEXT NOT NULL,
+  member_name TEXT NULL,
+  detected_topic TEXT NULL,
+  target_group_jid TEXT NULL,
+  target_group_name TEXT NULL,
+  warning_count INTEGER NOT NULL DEFAULT 1,
+  strike_applied INTEGER NOT NULL DEFAULT 0,
+  message_excerpt TEXT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_topic_inc_member ON topic_redirect_incidents (tenant_id, group_jid, member_jid, created_at);
+CREATE INDEX IF NOT EXISTS idx_topic_inc_group ON topic_redirect_incidents (tenant_id, group_jid, created_at);

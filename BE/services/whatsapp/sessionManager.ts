@@ -55,8 +55,13 @@ import { botSafetyGuardService } from './botSafetyGuardService.js';
 import { emojiGoldService } from './emojiGoldService.js';
 import { entryCaptchaService } from './entryCaptchaService.js';
 import { interactiveMenuService } from './interactiveMenuService.js';
+import { mediaDownloadService } from './mediaDownloadService.js';
+import { pdfFinderService } from './pdfFinderService.js';
+import { studyDebateService } from './studyDebateService.js';
+import { topicRedirectService } from './topicRedirectService.js';
 import { trustScoreService } from './trustScoreService.js';
 import { x9Service } from './x9Service.js';
+import { communityEngagementRepository } from '../../repositories/communityEngagementRepository.js';
 
 export interface InstanceRuntime {
   id: string;
@@ -3241,14 +3246,18 @@ class WhatsAppSessionManager {
         // e respostas numéricas quando o próprio aparelho possui sessão ativa no menu interativo.
         const trimmedRaw = (text || '').trim();
         const isAllowedSelfCommand =
-          /^[!/\.#](testaria|testia|diagnosticoia|panico|botgeral|desativargeral|retomargeral|desativarpanico|killswitch|bot|menu|menuadmin|adminmenu|miniapp|gestao|painel)\b/i.test(
+          /^[!/\.#](testaria|testia|diagnosticoia|panico|botgeral|desativargeral|retomargeral|desativarpanico|killswitch|bot|menu|menuadmin|adminmenu|miniapp|gestao|painel|play|ytmp3|ytmp4|pdf|estudo|estudos|debate)\b/i.test(
             trimmedRaw
           );
         const isAllowedSelfMenuReply =
           Boolean(msg.key?.fromMe) &&
           interactiveMenuService.hasActiveSession(rt.tenantId, remoteJid, senderJid) &&
           interactiveMenuService.looksLikeMenuReply(trimmedRaw);
-        if (msg.key?.fromMe && !isAllowedSelfCommand && !isAllowedSelfMenuReply) continue;
+        const isAllowedSelfPlayChoice =
+          Boolean(msg.key?.fromMe) &&
+          mediaDownloadService.hasPendingPlaySession(rt.tenantId, remoteJid, senderJid) &&
+          mediaDownloadService.looksLikePlayChoice(trimmedRaw);
+        if (msg.key?.fromMe && !isAllowedSelfCommand && !isAllowedSelfMenuReply && !isAllowedSelfPlayChoice) continue;
 
         const group = await getGroupRecord(rt.tenantId, remoteJid);
         if (!group) {
@@ -3435,6 +3444,25 @@ class WhatsAppSessionManager {
           void trustScoreService.recordCleanInteraction(rt.tenantId, remoteJid, senderJid).catch(() => {});
         }
 
+        // 1a-bis. Guardião de Tópico & Direcionamento Educado (conversa sem strike inicial -> strike só se persistir)
+        if (text && !isAdmin && !isOwner && group.config.topicRedirect?.enabled) {
+          const redirRes = await topicRedirectService
+            .evaluateAndHandle({
+              tenantId: rt.tenantId,
+              instanceId: rt.id,
+              sock: rt.sock,
+              group,
+              globalAdminGroupJid,
+              msg: normalizedMsg,
+              senderJid,
+              senderName,
+              text,
+              isAdmin: isAdmin || isOwner,
+            })
+            .catch(() => ({ handled: false, strikeApplied: false }));
+          if (redirRes.handled) continue;
+        }
+
         // X9: Cache de mensagem e detecção de edição/exclusão
         const rawMsgId = normalizedMsg.key?.id || '';
         const protoMsg = normalizedMsg.message?.protocolMessage;
@@ -3490,8 +3518,13 @@ class WhatsAppSessionManager {
           });
         }
 
-        // Leveling XP + Analytics + Aprendizado Contínuo NexusMind + Cloner + Ponte Omnichannel (0 Tokens)
+        // Leveling XP + Analytics + Contador humano de cadência + NexusMind + Cloner + Ponte Omnichannel (0 Tokens)
         void analyticsService.trackEvent(rt.tenantId, remoteJid, 'messages', 1).catch(() => {});
+        if (text && !/^[!/\.#]/.test(text.trim())) {
+          void communityEngagementRepository
+            .incrementHumanMessageCounter(rt.tenantId, remoteJid, ['emoji_gold', 'study'])
+            .catch(() => {});
+        }
         if (text && group.config.nexusMind?.enabled !== false && group.config.nexusMind?.learnFromMessages !== false) {
           void nexusMindService
             .observeGroupMessage({
@@ -3645,6 +3678,20 @@ class WhatsAppSessionManager {
           )
           .catch(() => false);
         if (handledMiniAppReply) continue;
+
+        // 1d. Interceptacao de escolha interativa do !play (1 = MP3 / 2 = Vídeo MP4 / 0 = Cancelar)
+        const handledPlayChoice = await mediaDownloadService
+          .tryHandlePendingPlayChoice({
+            tenantId: rt.tenantId,
+            instanceId: rt.id,
+            sock: rt.sock,
+            groupJid: remoteJid,
+            msg: normalizedMsg,
+            senderJid,
+            text,
+          })
+          .catch(() => false);
+        if (handledPlayChoice) continue;
 
         // 2. Comandos (!fechar,!abrir,!ban, etc.)
         const handledCmd = await commandRouter.tryHandle({
@@ -3864,6 +3911,49 @@ class WhatsAppSessionManager {
             }
           }
           }
+        }
+
+        // 4b. Detector natural de pedido de PDF no chat (ex: "alguém tem o PDF do livro X?")
+        if (group.config.pdfAssistant?.enabled !== false && group.config.pdfAssistant?.autoDetectInChat !== false) {
+          const detectedPdfQuery = pdfFinderService.detectNaturalPdfRequest(text);
+          if (detectedPdfQuery) {
+            const pdfHandled = await pdfFinderService
+              .handleGroupPdfRequest({
+                tenantId: rt.tenantId,
+                instanceId: rt.id,
+                sock: rt.sock,
+                group,
+                msg: normalizedMsg,
+                senderJid,
+                senderName,
+                query: detectedPdfQuery,
+                isCommand: false,
+              })
+              .catch(() => false);
+            if (pdfHandled) continue;
+          }
+        }
+
+        // 4c. Análise interativa de respostas em Estudo & Debate ativo do grupo
+        if (group.config.studies?.enabled && group.config.studies.analyzeMemberReplies !== false) {
+          const quotedParsedText = contextInfo?.quotedMessage
+            ? extractBaileysMessageContent(contextInfo.quotedMessage).text
+            : null;
+          const studyHandled = await studyDebateService
+            .tryHandleStudyReply({
+              tenantId: rt.tenantId,
+              instanceId: rt.id,
+              sock: rt.sock,
+              group,
+              msg: normalizedMsg,
+              senderJid,
+              senderName,
+              text,
+              quotedStanzaId: contextInfo?.stanzaId || null,
+              quotedText: quotedParsedText || null,
+            })
+            .catch(() => false);
+          if (studyHandled) continue;
         }
 
         // 5. Acionamento da IA Conversacional Humanizada (Gege)

@@ -32,6 +32,7 @@ import authRoutes from './routes/auth.routes.js';
 import billingRoutes from './routes/billing.routes.js';
 import blacklistRoutes from './routes/blacklist.routes.js';
 import commandsRoutes from './routes/commands.routes.js';
+import communityEngagementRoutes from './routes/communityEngagement.routes.js';
 import credentialsRoutes from './routes/credentials.routes.js';
 import crmRoutes from './routes/crm.routes.js';
 import gatewayRoutes from './routes/gateway.routes.js';
@@ -181,6 +182,7 @@ export function createApp() {
   apiRouter.use('/crm', crmRoutes);
   apiRouter.use('/omnichannel', omnichannelRoutes);
   apiRouter.use('/nexus-mind', nexusMindRoutes);
+  apiRouter.use('/engagement', communityEngagementRoutes);
   apiRouter.use('/analytics', analyticsRoutes);
   apiRouter.use('/gateway', gatewayRateLimiter, gatewayRoutes);
 

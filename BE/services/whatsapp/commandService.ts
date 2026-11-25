@@ -223,7 +223,7 @@ export const DEFAULT_SYSTEM_COMMANDS: DefaultCommandSeed[] = [
   { commandKey: 'ttp', triggerName: 'ttp', aliases: ['attp', 'brat', 'figbrat'], prefix: '!', permission: 'ALL', description: 'Cria figurinha estilizada de texto (!ttp Olá, !attp Olá ou !brat texto verde neon)', category: 'midia', moduleKey: 'auto_sticker' },
   { commandKey: 'figpronta', triggerName: 'figmeme', aliases: ['figanime', 'figemoji', 'figdesenho', 'figraiva', 'figpronta'], prefix: '!', permission: 'ALL', description: 'Envia figurinhas prontas por categoria (anime, meme, emoji, desenho, raiva)', category: 'midia', moduleKey: 'auto_sticker' },
   { commandKey: 'efeito', triggerName: 'efeito', aliases: ['filtro', 'meme'], prefix: '!', permission: 'ALL', description: 'Aplica filtros (cinza, sepia, inverter, blur, espelhar, meme) na imagem', category: 'midia', moduleKey: 'auto_sticker' },
-  { commandKey: 'play', triggerName: 'play', aliases: ['baixar', 'musica', 'download', 'yt', 'tiktok'], prefix: '!', permission: 'ALL', description: 'Busca e envia link/mídia de música ou vídeo (!play nome ou link)', category: 'midia', moduleKey: 'auto_sticker' },
+  { commandKey: 'play', triggerName: 'play', aliases: ['baixar', 'musica', 'download', 'yt', 'tiktok', 'ytmp3', 'ytmp4'], prefix: '!', permission: 'ALL', description: 'Busca música/vídeo no YouTube e oferece download em MP3 ou Vídeo MP4 (!play nome ou link)', category: 'midia', moduleKey: 'auto_sticker' },
   { commandKey: 'voz', triggerName: 'voz', aliases: ['tts', 'efeitoaudio', 'falar'], prefix: '!', permission: 'ALL', description: 'Converte texto ou aplica efeito de áudio no grupo (!voz texto)', category: 'midia', moduleKey: 'auto_sticker' },
   { commandKey: 'letra', triggerName: 'letra', aliases: ['lyrics'], prefix: '!', permission: 'ALL', description: 'Pesquisa a letra ou informações de uma música (!letra artista - música)', category: 'midia', moduleKey: 'auto_sticker' },
   { commandKey: 'pesquisar', triggerName: 'pesquisar', aliases: ['busca', 'google', 'imagem'], prefix: '!', permission: 'ALL', description: 'Pesquisa rápida de conteúdo ou enciclopédia no chat (!pesquisar tema)', category: 'midia', moduleKey: 'auto_sticker' },
@@ -241,6 +241,9 @@ export const DEFAULT_SYSTEM_COMMANDS: DefaultCommandSeed[] = [
   { commandKey: 'momento', triggerName: 'momento', aliases: ['hall', 'perola', 'momentos'], prefix: '!', permission: 'ALL', description: 'Eterniza uma frase respondida no Hall da Fama ou lista momentos do grupo', category: 'diversao', moduleKey: 'ai_chat' },
   { commandKey: 'memegrupo', triggerName: 'memegrupo', aliases: ['memeia', 'fazermeme'], prefix: '!', permission: 'ALL', description: 'Cria um meme + figurinha WebP usando memórias e momentos reais deste grupo', category: 'diversao', moduleKey: 'auto_sticker' },
   { commandKey: 'perfilia', triggerName: 'perfilia', aliases: ['meuperfilia', 'oqueiasabe'], prefix: '!', permission: 'ALL', description: 'Mostra o que a IA NexusMind aprendeu sobre você neste grupo', category: 'automacao', moduleKey: 'ai_chat' },
+  // === SUPER-UPGRADE v5: ESTUDOS INTERATIVOS & BUSCADOR DE PDF ===
+  { commandKey: 'estudo', triggerName: 'estudo', aliases: ['estudos', 'debate', 'temaestudo'], prefix: '!', permission: 'ALL', description: 'Exibe o estudo ativo do grupo ou publica/encerra um novo debate (!estudo novo [tema] / !estudo encerrar)', category: 'automacao', moduleKey: 'ai_chat' },
+  { commandKey: 'pdf', triggerName: 'pdf', aliases: ['buscarpdf', 'apostila', 'livro'], prefix: '!', permission: 'ALL', description: 'Busca um arquivo PDF no acervo pré-gravado ou na internet, baixa e envia no grupo (!pdf nome)', category: 'midia', moduleKey: 'core' },
 ];
 
 export const DEPRECATED_MERGED_SYSTEM_KEYS = new Set([

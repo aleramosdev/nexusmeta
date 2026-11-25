@@ -23,6 +23,7 @@ import { moderationEngine } from '../services/whatsapp/moderationEngine.js';
 import { reportsService } from '../services/whatsapp/reportsService.js';
 import { sendQueue } from '../services/whatsapp/sendQueue.js';
 import { sessionManager } from '../services/whatsapp/sessionManager.js';
+import { studyDebateService } from '../services/whatsapp/studyDebateService.js';
 import { trustScoreService } from '../services/whatsapp/trustScoreService.js';
 
 const ANTILINK_LABELS: Record<string, string> = {
@@ -229,6 +230,10 @@ class MiniAppController {
             x9: config.x9,
             autoSticker: config.autoSticker,
             nexusMind: config.nexusMind,
+            studies: config.studies,
+            pdfAssistant: config.pdfAssistant,
+            topicRedirect: config.topicRedirect,
+            emojiGold: config.economy?.emojiGold,
           },
         },
         openReports,
@@ -397,6 +402,44 @@ class MiniAppController {
       };
       await saveConfig();
       message = `Memória Viva (NexusMind) ${nextEnabled ? 'ativada' : 'desativada'} neste grupo.`;
+    } else if (action === 'toggle_studies') {
+      const nextEnabled = req.body?.value !== undefined ? Boolean(req.body.value) : !cfg.studies?.enabled;
+      cfg.studies = { ...cfg.studies!, enabled: nextEnabled };
+      await saveConfig();
+      message = `Estudos & Debates Guiados ${nextEnabled ? 'ativados' : 'desativados'} neste grupo.`;
+    } else if (action === 'publish_study') {
+      const conn = sessionManager.resolveSocketForGroup(claims.tenantId, row.group_jid, row.assigned_instance_id);
+      if (!conn?.sock) throw new ValidationError('Nenhum chip conectado no momento.');
+      const group = await getGroupRecord(claims.tenantId, row.group_jid);
+      if (!group) throw new NotFoundError('Grupo não encontrado.');
+      const pub = await studyDebateService.publishStudyForGroup({
+        tenantId: claims.tenantId,
+        instanceId: conn.instanceId,
+        sock: conn.sock,
+        group,
+        actorName: claims.senderName,
+      });
+      message = `Estudo "${pub.title}" publicado no grupo!`;
+    } else if (action === 'toggle_emojigold') {
+      const cur = cfg.economy?.emojiGold?.enabled !== false;
+      const nextEnabled = req.body?.value !== undefined ? Boolean(req.body.value) : !cur;
+      cfg.economy = {
+        ...cfg.economy,
+        emojiGold: { ...(cfg.economy.emojiGold || {}), enabled: nextEnabled },
+      };
+      await saveConfig();
+      message = `Chuva Automática de Emoji Gold ${nextEnabled ? 'ativada' : 'desativada'} neste grupo.`;
+    } else if (action === 'toggle_pdf_assistant') {
+      const cur = cfg.pdfAssistant?.enabled !== false;
+      const nextEnabled = req.body?.value !== undefined ? Boolean(req.body.value) : !cur;
+      cfg.pdfAssistant = { ...cfg.pdfAssistant!, enabled: nextEnabled };
+      await saveConfig();
+      message = `Buscador Automático de PDFs ${nextEnabled ? 'ativado' : 'desativado'} neste grupo.`;
+    } else if (action === 'toggle_topic_redirect') {
+      const nextEnabled = req.body?.value !== undefined ? Boolean(req.body.value) : !cfg.topicRedirect?.enabled;
+      cfg.topicRedirect = { ...cfg.topicRedirect!, enabled: nextEnabled };
+      await saveConfig();
+      message = `Direcionamento Educado (Guardião de Tópico) ${nextEnabled ? 'ativado' : 'desativado'}.`;
     } else if (action === 'trigger_global_panic') {
       if (!claims.isOwner) throw new ForbiddenError('Apenas o Dono pode acionar o Pânico Geral.');
       const nextActive = Boolean(req.body?.value);

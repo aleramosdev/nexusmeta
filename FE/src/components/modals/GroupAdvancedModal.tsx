@@ -12,6 +12,7 @@ import { WelcomeCardLivePreview } from '@/components/modals/group-advanced/Welco
 import { ShieldPunishmentsEditor } from '@/components/modals/group-advanced/ShieldPunishmentsEditor';
 import { GroupRentalAndHistoryPanel } from '@/components/modals/group-advanced/GroupRentalAndHistoryPanel';
 import { GroupEconomyExtendedPanel } from '@/components/modals/group-advanced/GroupEconomyExtendedPanel';
+import { GroupStudiesPdfRedirectPanel } from '@/components/modals/group-advanced/GroupStudiesPdfRedirectPanel';
 import { GroupModulesPanel } from '@/components/GroupModulesPanel';
 import {
   GroupExtrasAutomationPanel,
@@ -32,6 +33,7 @@ export type GroupSectionId =
   | 'ai'
   | 'rules'
   | 'engagement'
+  | 'studies_pdf'
   | 'modules';
 
 const GROUP_SECTIONS: Array<{ id: GroupSectionId; label: string; icon: IconsaxName }> = [
@@ -41,9 +43,10 @@ const GROUP_SECTIONS: Array<{ id: GroupSectionId; label: string; icon: IconsaxNa
   { id: 'night', label: 'Modo Noturno', icon: 'clock' },
   { id: 'shield', label: 'Blindagem Total', icon: 'shieldSecurity' },
   { id: 'ai', label: 'IA & Automações', icon: 'magic' },
+  { id: 'studies_pdf', label: 'Estudos, PDFs & Tópico', icon: 'note' },
   { id: 'rules', label: 'Regras PT-BR', icon: 'document' },
   { id: 'engagement', label: 'Strikes, Mutes & Agenda', icon: 'activity' },
-  { id: 'modules', label: 'X9, Gold, Jogos & Aluguel', icon: 'game' },
+  { id: 'modules', label: 'Cadência, Gold & Jogos', icon: 'game' },
 ];
 
 const QUICK_INTRO_FIELD_OPTIONS = [
@@ -3016,7 +3019,20 @@ export function GroupAdvancedModal({
               </div>
             )}
 
-            {/* SEÇÃO 9: MÓDULOS EXTRAS */}
+            {/* SEÇÃO 9: ESTUDOS, PDFS & GUARDIÃO DE TÓPICO */}
+            {section === 'studies_pdf' && (
+              <GroupStudiesPdfRedirectPanel
+                activeGroup={activeGroup}
+                allGroups={allGroups || groups}
+                draftConfig={draftConfig}
+                onChange={(updater) =>
+                  setDraftConfig((prev) => (prev ? updater(prev) : prev))
+                }
+                onFeedback={(fb) => setFeedback(fb)}
+              />
+            )}
+
+            {/* SEÇÃO 10: MÓDULOS EXTRAS */}
             {section === 'modules' && (
               <div className="space-y-5">
                 <GroupRentalAndHistoryPanel

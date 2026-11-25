@@ -24,8 +24,11 @@ import { groupModulesCommandHandler } from './groupModulesCommandHandler.js';
 import { interactiveMenuService } from './interactiveMenuService.js';
 import { getRankForLevel, levelingService } from './levelingService.js';
 import { mediaStickerToolsService } from './mediaStickerToolsService.js';
+import { pdfFinderService } from './pdfFinderService.js';
 import { reportsService } from './reportsService.js';
+import { studyDebateService } from './studyDebateService.js';
 import { trustScoreService } from './trustScoreService.js';
+import { communityEngagementRepository } from '../../repositories/communityEngagementRepository.js';
 import {
   type BulkRevokeTarget,
   formatMinutesHuman,
@@ -112,6 +115,15 @@ class CommandRouter {
       menuadmin: 'menuadmin',
       miniapp: 'menuadmin',
       painel: 'menuadmin',
+      estudo: 'estudo',
+      estudos: 'estudo',
+      debate: 'estudo',
+      pdf: 'pdf',
+      buscarpdf: 'pdf',
+      apostila: 'pdf',
+      livro: 'pdf',
+      ytmp3: 'play',
+      ytmp4: 'play',
       reportar: 'reportar',
       denunciar: 'reportar',
       resolver: 'resolver',
@@ -516,6 +528,101 @@ class CommandRouter {
         : defaultText;
 
     switch (cmd) {
+      case 'estudo': {
+        const sub = String(args[0] || '').toLowerCase();
+        if (sub === 'historico' || sub === 'lista') {
+          const hist = await communityEngagementRepository.listStudyHistory(ctx.tenantId, ctx.group.groupJid, 8);
+          if (!hist.length) {
+            await reply('📚 Ainda não há estudos publicados neste grupo. Um admin pode iniciar com `!estudo novo`.');
+            return;
+          }
+          const lines = hist.map(
+            (h, i) =>
+              `${i + 1}. *${h.title}* (${h.status === 'ACTIVE' ? '🟢 Ativo' : '✅ Concluído'})`
+          );
+          await reply(`📚 *HISTÓRICO DE ESTUDOS — ${ctx.group.name}*\n\n${lines.join('\n')}`);
+          return;
+        }
+        if (sub === 'encerrar' || sub === 'fechar' || sub === 'concluir') {
+          if (!ctx.isAdmin && !ctx.isOwner) {
+            await reply('🔒 Apenas administradores podem encerrar o estudo ativo.');
+            return;
+          }
+          const res = await studyDebateService.concludeActiveStudy({
+            tenantId: ctx.tenantId,
+            instanceId: ctx.instanceId,
+            sock: ctx.sock,
+            group: ctx.group,
+          });
+          if (!res.concluded) {
+            await reply('ℹ️ Não há nenhum estudo ativo aberto neste momento.');
+          }
+          return;
+        }
+        if (sub === 'novo' || sub === 'gerar' || sub === 'criar' || (argsJoined && (ctx.isAdmin || ctx.isOwner))) {
+          if (!ctx.isAdmin && !ctx.isOwner) {
+            await reply('🔒 Apenas administradores podem publicar um novo estudo. Digite `!estudo` para ver o debate atual.');
+            return;
+          }
+          const overrideTheme = ['novo', 'gerar', 'criar'].includes(sub) ? args.slice(1).join(' ').trim() : argsJoined;
+          await reply('📚 Preparando um novo estudo temático e perguntas para o debate... aguarde alguns segundos!');
+          await studyDebateService.publishStudyForGroup({
+            tenantId: ctx.tenantId,
+            instanceId: ctx.instanceId,
+            sock: ctx.sock,
+            group: ctx.group,
+            overrideTheme: overrideTheme || undefined,
+            actorName: ctx.senderName,
+          });
+          return;
+        }
+        const active = await communityEngagementRepository.findActiveStudy(ctx.tenantId, ctx.group.groupJid);
+        if (!active) {
+          await reply(
+            ctx.isAdmin || ctx.isOwner
+              ? '📚 Nenhum estudo ativo no momento. Envie `!estudo novo` (ou `!estudo novo <tema>`) para publicar agora!'
+              : '📚 Nenhum estudo ativo no momento. Aguarde a próxima rodada de debate da administração!'
+          );
+          return;
+        }
+        let qs: string[] = [];
+        try {
+          qs = JSON.parse(active.questions_json || '[]');
+        } catch {}
+        await reply(
+          studyDebateService.formatStudyMessage({
+            title: active.title,
+            body: active.content_text,
+            questions: qs,
+            theme: active.theme,
+          })
+        );
+        return;
+      }
+
+      case 'pdf': {
+        if (!argsJoined) {
+          await reply(
+            '📄 *Buscador Automático de PDFs*\n' +
+              'Uso: `!pdf <nome do livro, apostila ou tema>`\n' +
+              '_Também funciona naturalmente no chat quando alguém pergunta "alguém tem o PDF de ...?"_'
+          );
+          return;
+        }
+        await pdfFinderService.handleGroupPdfRequest({
+          tenantId: ctx.tenantId,
+          instanceId: ctx.instanceId,
+          sock: ctx.sock,
+          group: ctx.group,
+          msg: ctx.msg,
+          senderJid: ctx.senderJid,
+          senderName: ctx.senderName,
+          query: argsJoined,
+          isCommand: true,
+        });
+        return;
+      }
+
       case 'menuadmin': {
         const menuCtx = {
           tenantId: ctx.tenantId,

@@ -21,6 +21,7 @@ import { botSafetyGuardService } from './botSafetyGuardService.js';
 import { emojiGoldService } from './emojiGoldService.js';
 import { postSchedulerService } from '../posts/postSchedulerService.js';
 import { sendQueue } from './sendQueue.js';
+import { studyDebateService } from './studyDebateService.js';
 
 export type ResolveGroupSocketFn = (
   tenantId: string,
@@ -72,6 +73,7 @@ class GroupScheduler {
       await this.processScheduledMessages();
       await this.processScheduledInviteRotations();
       await emojiGoldService.tickGroups(this.resolveSocket).catch(() => {});
+      await studyDebateService.tickScheduledStudies(this.resolveSocket).catch(() => {});
       await postSchedulerService.tick().catch(() => {});
       if (this.reconcileJoinRequestsFn) {
         await this.reconcileJoinRequestsFn().catch(() => {});

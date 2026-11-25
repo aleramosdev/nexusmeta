@@ -12,3 +12,4 @@ export * from './crm.dto.js';
 export * from './omnichannel.dto.js';
 export * from './nexusMind.dto.js';
 export * from './analytics.dto.js';
+export * from './communityEngagement.dto.js';

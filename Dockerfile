@@ -27,9 +27,10 @@ FROM node:24-alpine AS runner
 
 WORKDIR /app
 
-# Mídia nativa (ffmpeg para figurinhas/áudio + yt-dlp para downloads) e TZ
-RUN apk add --no-cache tzdata ca-certificates ffmpeg python3 wget && \
-    (apk add --no-cache yt-dlp || (wget -qO /usr/local/bin/yt-dlp https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp && chmod +x /usr/local/bin/yt-dlp) || true)
+# Mídia nativa (ffmpeg para figurinhas/áudio + yt-dlp oficial latest para YouTube/redes) e TZ
+RUN apk add --no-cache tzdata ca-certificates ffmpeg python3 curl wget && \
+    curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp && \
+    chmod a+rx /usr/local/bin/yt-dlp
 
 ENV NODE_ENV=production
 ENV PORT=3000

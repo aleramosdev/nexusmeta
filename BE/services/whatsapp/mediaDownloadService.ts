@@ -4,11 +4,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { v4 as uuidv4 } from 'uuid';
+import { env } from '../../config/env.js';
 import { resilientFetch } from '../../shared/resilience/httpResilience.js';
 import { isSafePublicHttpUrl } from '../security/urlSafety.js';
+import { cleanJidDigits } from './jidResolver.js';
+import { sendQueue } from './sendQueue.js';
 
 const execFileAsync = promisify(execFile);
-const MAX_DOWNLOAD_BYTES = 24 * 1024 * 1024; // 24 MB limite seguro WhatsApp
+const MAX_AUDIO_BYTES = 22 * 1024 * 1024; // 22 MB limite seguro WhatsApp áudio
+const MAX_VIDEO_BYTES = 46 * 1024 * 1024; // 46 MB limite seguro WhatsApp vídeo
+const PLAY_SESSION_TTL_MS = 180_000; // 3 minutos
 
 export type SupportedDownloadPlatform =
   | 'youtube'
@@ -31,6 +36,18 @@ const PLATFORM_PATTERNS: Array<{ platform: SupportedDownloadPlatform; re: RegExp
   { platform: 'pinterest', re: /(?:^|\.)(?:pinterest\.com|pin\.it)$/i },
 ];
 
+export interface TrackPreviewInfo {
+  platform: string;
+  query: string;
+  url: string;
+  videoId?: string;
+  title: string;
+  author?: string;
+  durationSeconds?: number;
+  durationLabel?: string;
+  thumbnailUrl?: string;
+}
+
 export interface DownloadedMediaResult {
   ok: boolean;
   kind: 'audio' | 'video' | 'link_card';
@@ -45,7 +62,249 @@ export interface DownloadedMediaResult {
   reason?: string;
 }
 
+interface PendingPlayChoiceSession {
+  tenantId: string;
+  groupJid: string;
+  senderKey: string;
+  preview: TrackPreviewInfo;
+  expiresAt: number;
+}
+
+function formatDuration(sec?: number): string | undefined {
+  if (!sec || !Number.isFinite(sec) || sec <= 0) return undefined;
+  const total = Math.round(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function sanitizeFileName(title: string, ext: string): string {
+  const base = String(title || 'midia_nexuswa')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9\s\-_]/g, '')
+    .trim()
+    .replace(/\s+/g, '_')
+    .slice(0, 64);
+  return `${base || 'midia_nexuswa'}.${ext}`;
+}
+
 class MediaDownloadService {
+  private readonly playSessions = new Map<string, PendingPlayChoiceSession>();
+  private cachedCookiesFilePath: string | null = null;
+
+  private getYtDlpBin(): string {
+    return env.ytDlpPath || 'yt-dlp';
+  }
+
+  private getCookiesFileIfConfigured(): string | null {
+    const b64 = String(process.env.YOUTUBE_COOKIES_B64 || '').trim();
+    const rawTxt = String(process.env.YOUTUBE_COOKIES_TXT || '').trim();
+    if (!b64 && !rawTxt) return null;
+    if (this.cachedCookiesFilePath && fs.existsSync(this.cachedCookiesFilePath)) {
+      return this.cachedCookiesFilePath;
+    }
+    try {
+      const content = b64 ? Buffer.from(b64, 'base64').toString('utf-8') : rawTxt;
+      if (!content.trim()) return null;
+      const p = path.join(os.tmpdir(), 'nexuswa-yt-cookies.txt');
+      fs.writeFileSync(p, content, { mode: 0o600 });
+      this.cachedCookiesFilePath = p;
+      return p;
+    } catch {
+      return null;
+    }
+  }
+
+  private sessionKey(tenantId: string, groupJid: string, senderJid: string): string {
+    const norm = cleanJidDigits(senderJid) || String(senderJid || '').trim().toLowerCase();
+    return `${tenantId}:${groupJid}:${norm}`;
+  }
+
+  public normalizePlayChoiceToken(rawText: string): string {
+    return String(rawText || '')
+      .replace(/[\uFE0F\u20E3]/g, '')
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/^(?:opcao|op|numero|num|#)\s*/i, '')
+      .replace(/[.)\-:]+$/g, '')
+      .trim();
+  }
+
+  public looksLikePlayChoice(rawText: string): boolean {
+    const c = this.normalizePlayChoiceToken(rawText);
+    return /^(?:0|1|2|mp3|audio|musica|som|video|mp4|clipe|cancelar|sair)$/.test(c);
+  }
+
+  public hasPendingPlaySession(tenantId: string, groupJid: string, senderJid: string): boolean {
+    const key = this.sessionKey(tenantId, groupJid, senderJid);
+    const s = this.playSessions.get(key);
+    if (!s) return false;
+    if (Date.now() > s.expiresAt) {
+      this.playSessions.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  public createPlayChoiceSession(params: {
+    tenantId: string;
+    groupJid: string;
+    senderJid: string;
+    preview: TrackPreviewInfo;
+  }): void {
+    const key = this.sessionKey(params.tenantId, params.groupJid, params.senderJid);
+    this.playSessions.set(key, {
+      tenantId: params.tenantId,
+      groupJid: params.groupJid,
+      senderKey: key,
+      preview: params.preview,
+      expiresAt: Date.now() + PLAY_SESSION_TTL_MS,
+    });
+    if (this.playSessions.size > 2000) this.playSessions.clear();
+  }
+
+  public async tryHandlePendingPlayChoice(params: {
+    tenantId: string;
+    instanceId: string;
+    sock: any;
+    groupJid: string;
+    msg: any;
+    senderJid: string;
+    text: string;
+  }): Promise<boolean> {
+    const key = this.sessionKey(params.tenantId, params.groupJid, params.senderJid);
+    const session = this.playSessions.get(key);
+    if (!session) return false;
+    if (Date.now() > session.expiresAt) {
+      this.playSessions.delete(key);
+      return false;
+    }
+
+    const clean = this.normalizePlayChoiceToken(params.text);
+    if (!this.looksLikePlayChoice(clean)) return false;
+
+    this.playSessions.delete(key);
+
+    if (clean === '0' || clean === 'cancelar' || clean === 'sair') {
+      await sendQueue.sendHumanizedText(params.instanceId, params.sock, params.groupJid, '❌ Download cancelado.', {
+        quoted: params.msg,
+        simulateTyping: false,
+        tenantId: params.tenantId,
+      });
+      return true;
+    }
+
+    const mode: 'audio' | 'video' =
+      clean === '1' || clean === 'mp3' || clean === 'audio' || clean === 'musica' || clean === 'som'
+        ? 'audio'
+        : 'video';
+
+    await params.sock
+      .sendMessage(params.groupJid, { react: { text: '⏳', key: params.msg?.key } })
+      .catch(() => {});
+
+    await sendQueue.sendHumanizedText(
+      params.instanceId,
+      params.sock,
+      params.groupJid,
+      mode === 'audio'
+        ? `🎵 Baixando *Áudio (MP3)* de *${session.preview.title}*... aguarde alguns segundos!`
+        : `🎬 Baixando *Vídeo (MP4)* de *${session.preview.title}*... aguarde alguns segundos!`,
+      { quoted: params.msg, simulateTyping: false, tenantId: params.tenantId }
+    );
+
+    const dl = await this.downloadMedia(session.preview.url || session.preview.query, mode);
+    await this.deliverDownloadToChat({
+      tenantId: params.tenantId,
+      instanceId: params.instanceId,
+      sock: params.sock,
+      groupJid: params.groupJid,
+      msg: params.msg,
+      dl,
+      requestedMode: mode,
+    });
+    return true;
+  }
+
+  public async deliverDownloadToChat(params: {
+    tenantId: string;
+    instanceId: string;
+    sock: any;
+    groupJid: string;
+    msg: any;
+    dl: DownloadedMediaResult;
+    requestedMode: 'audio' | 'video' | 'auto';
+  }): Promise<void> {
+    const { tenantId, instanceId, sock, groupJid, msg, dl, requestedMode } = params;
+    if (!dl.ok) {
+      await sendQueue.sendHumanizedText(
+        instanceId,
+        sock,
+        groupJid,
+        `❌ Não consegui baixar esta mídia: ${dl.reason || 'falha inesperada.'}`,
+        { quoted: msg, simulateTyping: false, tenantId }
+      );
+      return;
+    }
+
+    if (dl.buffer && dl.kind === 'audio') {
+      await sendQueue.enqueue(
+        instanceId,
+        async () => {
+          await sock.sendPresenceUpdate?.('recording', groupJid).catch(() => {});
+          await sock.sendMessage(
+            groupJid,
+            {
+              audio: dl.buffer!,
+              mimetype: dl.mimetype || 'audio/mpeg',
+              fileName: dl.fileName || sanitizeFileName(dl.title, 'mp3'),
+              ptt: false,
+            },
+            { quoted: msg }
+          );
+        },
+        { tenantId }
+      );
+      return;
+    }
+
+    if (dl.buffer && dl.kind === 'video') {
+      await sendQueue.enqueue(
+        instanceId,
+        async () => {
+          await sock.sendPresenceUpdate?.('composing', groupJid).catch(() => {});
+          await sock.sendMessage(
+            groupJid,
+            {
+              video: dl.buffer!,
+              mimetype: dl.mimetype || 'video/mp4',
+              fileName: dl.fileName || sanitizeFileName(dl.title, 'mp4'),
+              caption: `🎬 *${dl.title}*${dl.author ? `\n👤 ${dl.author}` : ''}`,
+            },
+            { quoted: msg }
+          );
+        },
+        { tenantId }
+      );
+      return;
+    }
+
+    await sendQueue.sendHumanizedText(
+      instanceId,
+      sock,
+      groupJid,
+      `⚠️ Não consegui concluir o download direto em ${requestedMode === 'audio' ? 'MP3' : 'MP4'} neste momento${
+        dl.reason ? ` (${dl.reason})` : ''
+      }.\n\n🎵 *${dl.title}*${dl.author ? `\n👤 ${dl.author}` : ''}\n🔗 Link direto: ${dl.url}`,
+      { quoted: msg, simulateTyping: false, tenantId }
+    );
+  }
+
   public detectPlatformFromUrl(rawUrl: string): { platform: SupportedDownloadPlatform; url: string } | null {
     const cleanUrl = String(rawUrl || '').trim();
     if (!isSafePublicHttpUrl(cleanUrl)) return null;
@@ -82,59 +341,354 @@ class MediaDownloadService {
     return null;
   }
 
+  /**
+   * Resolve metadados rápidos (título, canal, duração, URL canônica e thumbnail) para exibir escolha 1=MP3 / 2=Vídeo.
+   */
+  public async resolveTrackPreview(urlOrQuery: string): Promise<TrackPreviewInfo> {
+    const raw = String(urlOrQuery || '').trim();
+    const isUrl = /^https?:\/\//i.test(raw);
+    const detected = isUrl ? this.detectPlatformFromUrl(raw) : null;
+    const platform = detected?.platform || (isUrl ? 'web' : 'youtube');
+    const target = isUrl ? raw : `ytsearch1:${raw}`;
+
+    // Camada 1: yt-dlp --dump-single-json (rápido, sem baixar mídia)
+    try {
+      const cookiesFile = this.getCookiesFileIfConfigured();
+      const args = [
+        '--dump-single-json',
+        '--no-playlist',
+        '--skip-download',
+        '--no-warnings',
+        '--socket-timeout',
+        '12',
+        '--js-runtimes',
+        'node',
+        '--extractor-args',
+        'youtube:player_client=android_vr,ios,tv_embedded,web',
+        ...(cookiesFile ? ['--cookies', cookiesFile] : []),
+        ...(process.env.YT_DLP_PROXY ? ['--proxy', process.env.YT_DLP_PROXY] : []),
+        target,
+      ];
+      const { stdout } = await execFileAsync(this.getYtDlpBin(), args, {
+        timeout: 18_000,
+        maxBuffer: 4 * 1024 * 1024,
+      });
+      const parsed = JSON.parse(String(stdout || '{}'));
+      const entry = Array.isArray(parsed?.entries) && parsed.entries[0] ? parsed.entries[0] : parsed;
+      if (entry && (entry.title || entry.webpage_url || entry.id)) {
+        const videoId = entry.id ? String(entry.id) : undefined;
+        const resolvedUrl =
+          entry.webpage_url ||
+          (videoId && platform === 'youtube' ? `https://www.youtube.com/watch?v=${videoId}` : raw);
+        const durSec = Number(entry.duration || 0) || undefined;
+        return {
+          platform,
+          query: raw,
+          url: String(resolvedUrl),
+          videoId,
+          title: String(entry.title || raw).trim(),
+          author: entry.uploader || entry.channel || entry.artist || undefined,
+          durationSeconds: durSec,
+          durationLabel: formatDuration(durSec),
+          thumbnailUrl:
+            entry.thumbnail && isSafePublicHttpUrl(String(entry.thumbnail)) ? String(entry.thumbnail) : undefined,
+        };
+      }
+    } catch {}
+
+    // Camada 2: Scraping leve do YouTube Search (0-binário) para busca por texto
+    if (!isUrl) {
+      const ytHit = await this.searchYoutubeHtmlLight(raw);
+      if (ytHit) return ytHit;
+    }
+
+    // Camada 3: oEmbed / OpenGraph se for URL
+    if (isUrl && isSafePublicHttpUrl(raw)) {
+      const meta = await this.fetchOembedMetadata(raw, platform);
+      return {
+        platform,
+        query: raw,
+        url: raw,
+        title: meta.title || raw,
+        author: meta.author,
+        thumbnailUrl: meta.thumbnailUrl,
+      };
+    }
+
+    return {
+      platform,
+      query: raw,
+      url: isUrl ? raw : `https://www.youtube.com/results?search_query=${encodeURIComponent(raw)}`,
+      title: raw,
+    };
+  }
+
+  private async searchYoutubeHtmlLight(query: string): Promise<TrackPreviewInfo | null> {
+    try {
+      const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
+      const res = await resilientFetch(
+        'yt-html-search',
+        url,
+        {
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.8',
+          },
+        },
+        { timeoutMs: 8000, retries: 0 }
+      );
+      if (!res.ok) return null;
+      const html = await res.text();
+      const idMatch = html.match(/"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"/);
+      if (!idMatch?.[1]) return null;
+      const videoId = idMatch[1];
+      const snippet = html.slice(idMatch.index || 0, (idMatch.index || 0) + 3200);
+      const titleMatch = snippet.match(/"title":\{"runs":\[\{"text":"([^"]{2,160})"/);
+      const authorMatch = snippet.match(/"ownerText":\{"runs":\[\{"text":"([^"]{2,100})"/);
+      const durMatch = snippet.match(/"lengthText":\{[^}]*"simpleText":"([0-9:]+)"/);
+
+      const watchUrl = `https://www.youtube.com/watch?v=${videoId}`;
+      const unesc = (s?: string) => (s ? s.replace(/\\u0026/g, '&').replace(/\\"/g, '"') : undefined);
+      return {
+        platform: 'youtube',
+        query,
+        url: watchUrl,
+        videoId,
+        title: unesc(titleMatch?.[1]) || query,
+        author: unesc(authorMatch?.[1]),
+        durationLabel: durMatch?.[1],
+        thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   private async tryYtDlpDownload(
     target: string,
     mode: 'audio' | 'video' | 'auto'
-  ): Promise<{ buffer: Buffer; ext: string; title: string } | null> {
-    const tmpBase = path.join(os.tmpdir(), `nexuswa-dl-${uuidv4()}`);
-    const outTpl = `${tmpBase}.%(ext)s`;
+  ): Promise<{ buffer: Buffer; ext: string; title: string } | { error: string }> {
     const wantsAudio = mode === 'audio';
-    const args = [
-      '--no-playlist',
-      '--max-filesize',
-      '24M',
-      '--socket-timeout',
-      '15',
-      '--no-exec',
-      '--no-warnings',
-      '--print',
-      'after_move:title',
-      ...(wantsAudio
-        ? ['-x', '--audio-format', 'mp3', '--audio-quality', '128K']
-        : ['-f', 'mp4/best[filesize<24M]/best']),
-      '-o',
-      outTpl,
-      target,
+    const maxBytes = wantsAudio ? MAX_AUDIO_BYTES : MAX_VIDEO_BYTES;
+    const cookiesFile = this.getCookiesFileIfConfigured();
+    const proxy = String(process.env.YT_DLP_PROXY || '').trim();
+
+    // Tenta duas estratégias de player client para contornar bloqueios de IP datacenter no YouTube
+    const clientStrategies = [
+      'youtube:player_client=android_vr,ios,tv_embedded',
+      'youtube:player_client=mweb,web_safari,web',
     ];
 
-    try {
-      const { stdout } = await execFileAsync('yt-dlp', args, { timeout: 45_000, maxBuffer: 2 * 1024 * 1024 });
-      const dir = path.dirname(tmpBase);
-      const prefix = path.basename(tmpBase);
-      const produced = fs
-        .readdirSync(dir)
-        .filter((f) => f.startsWith(`${prefix}.`) && !f.endsWith('.part') && !f.endsWith('.ytdl'));
-      if (!produced.length) return null;
+    let lastErr = 'yt-dlp indisponível ou bloqueado.';
 
-      const filePath = path.join(dir, produced[0]);
+    for (const extractorArgs of clientStrategies) {
+      const tmpBase = path.join(os.tmpdir(), `nexuswa-dl-${uuidv4()}`);
+      const outTpl = `${tmpBase}.%(ext)s`;
+      const formatArgs = wantsAudio
+        ? [
+            '-f',
+            'bestaudio[filesize<25M]/bestaudio/best',
+            '-x',
+            '--audio-format',
+            'mp3',
+            '--audio-quality',
+            '128K',
+          ]
+        : [
+            '-f',
+            'best[ext=mp4][vcodec^=avc1][height<=480]/bestvideo[height<=480][vcodec^=avc1]+bestaudio[ext=m4a]/best[ext=mp4][height<=480]/best[height<=480]/best[filesize<46M]/best',
+            '--merge-output-format',
+            'mp4',
+          ];
+
+      const args = [
+        '--no-playlist',
+        '--socket-timeout',
+        '18',
+        '--retries',
+        '2',
+        '--no-exec',
+        '--no-warnings',
+        '--js-runtimes',
+        'node',
+        '--extractor-args',
+        extractorArgs,
+        '--ffmpeg-location',
+        env.ffmpegPath || 'ffmpeg',
+        '--print',
+        'after_move:title',
+        ...(cookiesFile ? ['--cookies', cookiesFile] : []),
+        ...(proxy ? ['--proxy', proxy] : []),
+        ...formatArgs,
+        '-o',
+        outTpl,
+        target,
+      ];
+
       try {
-        const stat = fs.statSync(filePath);
-        if (stat.size <= 0 || stat.size > MAX_DOWNLOAD_BYTES) {
-          return null;
+        const { stdout } = await execFileAsync(this.getYtDlpBin(), args, {
+          timeout: 75_000,
+          maxBuffer: 4 * 1024 * 1024,
+        });
+        const dir = path.dirname(tmpBase);
+        const prefix = path.basename(tmpBase);
+        const produced = fs
+          .readdirSync(dir)
+          .filter((f) => f.startsWith(`${prefix}.`) && !f.endsWith('.part') && !f.endsWith('.ytdl'));
+        if (!produced.length) {
+          lastErr = 'Nenhum arquivo gerado pelo yt-dlp.';
+          continue;
         }
-        const buffer = fs.readFileSync(filePath);
-        const ext = path.extname(filePath).replace('.', '').toLowerCase() || (wantsAudio ? 'mp3' : 'mp4');
-        const title = String(stdout || '').trim().split(/\r?\n/).filter(Boolean).pop() || 'Mídia NexusWA';
-        return { buffer, ext, title };
-      } finally {
-        for (const f of produced) {
-          try {
-            fs.unlinkSync(path.join(dir, f));
-          } catch {}
+
+        const filePath = path.join(dir, produced[0]);
+        try {
+          const stat = fs.statSync(filePath);
+          if (stat.size <= 0) {
+            lastErr = 'Arquivo baixado veio vazio.';
+            continue;
+          }
+          if (stat.size > maxBytes) {
+            lastErr = `Arquivo excedeu o limite seguro do WhatsApp (${Math.round(stat.size / 1024 / 1024)} MB).`;
+            continue;
+          }
+          const buffer = fs.readFileSync(filePath);
+          const ext = path.extname(filePath).replace('.', '').toLowerCase() || (wantsAudio ? 'mp3' : 'mp4');
+          const title = String(stdout || '').trim().split(/\r?\n/).filter(Boolean).pop() || 'Mídia NexusWA';
+          return { buffer, ext, title };
+        } finally {
+          for (const f of produced) {
+            try {
+              fs.unlinkSync(path.join(dir, f));
+            } catch {}
+          }
         }
+      } catch (err: any) {
+        const stderr = String(err?.stderr || err?.message || '').trim();
+        lastErr = stderr
+          .split(/\r?\n/)
+          .filter((l) => l.includes('ERROR:') || l.includes('Sign in') || l.includes('ENOENT') || l.trim())
+          .slice(-2)
+          .join(' ')
+          .slice(0, 220);
+        if (stderr.includes('ENOENT')) {
+          console.warn(`[MediaDownloadService] Binário yt-dlp não encontrado: ${lastErr}`);
+          break;
+        }
+        console.warn(`[MediaDownloadService] Tentativa yt-dlp (${extractorArgs}) falhou: ${lastErr}`);
       }
+    }
+
+    return { error: lastErr };
+  }
+
+  /**
+   * Fallback leve via API pública Cobalt/Piped (quando configurada ou quando YouTube bloqueia IP de datacenter).
+   */
+  private async tryFallbackStreamApi(
+    videoUrl: string,
+    mode: 'audio' | 'video'
+  ): Promise<{ buffer: Buffer; ext: string; title?: string } | null> {
+    const customCobalt = String(process.env.MEDIA_FALLBACK_API_URL || '').trim();
+    if (customCobalt && isSafePublicHttpUrl(customCobalt)) {
+      try {
+        const res = await resilientFetch(
+          'cobalt-fallback',
+          customCobalt,
+          {
+            method: 'POST',
+            headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              url: videoUrl,
+              downloadMode: mode === 'audio' ? 'audio' : 'auto',
+              audioFormat: 'mp3',
+              videoQuality: '480',
+            }),
+          },
+          { timeoutMs: 15_000, retries: 0 }
+        );
+        if (res.ok) {
+          const json: any = await res.json();
+          const dlUrl = String(json?.url || '');
+          if (dlUrl && isSafePublicHttpUrl(dlUrl)) {
+            const mediaRes = await resilientFetch('cobalt-media', dlUrl, {}, { timeoutMs: 30_000, retries: 0 });
+            if (mediaRes.ok) {
+              const buf = Buffer.from(await mediaRes.arrayBuffer());
+              const cap = mode === 'audio' ? MAX_AUDIO_BYTES : MAX_VIDEO_BYTES;
+              if (buf.length > 1024 && buf.length <= cap) {
+                return { buffer: buf, ext: mode === 'audio' ? 'mp3' : 'mp4', title: json?.filename };
+              }
+            }
+          }
+        }
+      } catch {}
+    }
+
+    // Fallback Piped (apenas se URL for YouTube com videoId válido)
+    const idMatch = videoUrl.match(/(?:v=|youtu\.be\/|shorts\/)([A-Za-z0-9_-]{11})/);
+    if (!idMatch?.[1]) return null;
+    const videoId = idMatch[1];
+    const pipedHosts = ['https://pipedapi.kavin.rocks', 'https://pipedapi.adminforge.de'];
+
+    for (const host of pipedHosts) {
+      try {
+        const res = await resilientFetch(
+          'piped-streams',
+          `${host}/streams/${videoId}`,
+          { headers: { Accept: 'application/json', 'User-Agent': 'NexusWA-Bot/2.0' } },
+          { timeoutMs: 10_000, retries: 0 }
+        );
+        if (!res.ok) continue;
+        const data: any = await res.json();
+        const streams = mode === 'audio' ? data?.audioStreams || [] : data?.videoStreams || [];
+        const picked =
+          mode === 'audio'
+            ? streams.find((s: any) => String(s?.mimeType || '').includes('audio/mp4')) || streams[0]
+            : streams.find((s: any) => !s?.videoOnly && String(s?.mimeType || '').includes('video/mp4')) ||
+              streams.find((s: any) => !s?.videoOnly);
+        const streamUrl = String(picked?.url || '');
+        if (!streamUrl || !isSafePublicHttpUrl(streamUrl)) continue;
+
+        const mediaRes = await resilientFetch('piped-download', streamUrl, {}, { timeoutMs: 35_000, retries: 0 });
+        if (!mediaRes.ok) continue;
+        const rawBuf = Buffer.from(await mediaRes.arrayBuffer());
+        const cap = mode === 'audio' ? MAX_AUDIO_BYTES : MAX_VIDEO_BYTES;
+        if (rawBuf.length < 1024 || rawBuf.length > cap) continue;
+
+        if (mode === 'audio') {
+          const mp3Buf = await this.transcodeBufferToMp3(rawBuf);
+          return { buffer: mp3Buf || rawBuf, ext: mp3Buf ? 'mp3' : 'm4a', title: data?.title };
+        }
+        return { buffer: rawBuf, ext: 'mp4', title: data?.title };
+      } catch {}
+    }
+    return null;
+  }
+
+  private async transcodeBufferToMp3(inputBuffer: Buffer): Promise<Buffer | null> {
+    const base = path.join(os.tmpdir(), `nexuswa-mp3-${uuidv4()}`);
+    const tmpIn = `${base}.in`;
+    const tmpOut = `${base}.mp3`;
+    try {
+      fs.writeFileSync(tmpIn, inputBuffer);
+      await execFileAsync(
+        env.ffmpegPath || 'ffmpeg',
+        ['-y', '-i', tmpIn, '-vn', '-acodec', 'libmp3lame', '-b:a', '128k', tmpOut],
+        { timeout: 30_000 }
+      );
+      if (fs.existsSync(tmpOut)) {
+        const out = fs.readFileSync(tmpOut);
+        if (out.length > 512 && out.length <= MAX_AUDIO_BYTES) return out;
+      }
+      return null;
     } catch {
       return null;
+    } finally {
+      for (const f of [tmpIn, tmpOut]) {
+        try {
+          if (fs.existsSync(f)) fs.unlinkSync(f);
+        } catch {}
+      }
     }
   }
 
@@ -169,7 +723,6 @@ class MediaDownloadService {
       } catch {}
     }
 
-    // Fallback leve via OpenGraph HTML para IG/X/Threads/Kwai/Pinterest (protegido contra SSRF)
     if (isSafePublicHttpUrl(url)) {
       try {
         const res = await resilientFetch(
@@ -223,42 +776,84 @@ class MediaDownloadService {
 
     const detected = isUrl ? this.detectPlatformFromUrl(raw) : null;
     const platform = detected?.platform || (isUrl ? 'web' : 'youtube');
-    const canonicalUrl = isUrl ? raw : `https://music.youtube.com/search?q=${encodeURIComponent(raw)}`;
-    const ytdlpTarget = isUrl ? raw : `ytsearch1:${raw}`;
-
     const effectiveMode: 'audio' | 'video' =
       mode === 'auto' ? (platform === 'spotify' ? 'audio' : 'video') : mode;
 
-    // Spotify e links nao-diretos nao tem stream direto pelo yt-dlp sem busca no YouTube
-    const ytdlpResult =
-      platform === 'spotify'
-        ? await this.tryYtDlpDownload(`ytsearch1:${raw}`, 'audio')
-        : await this.tryYtDlpDownload(ytdlpTarget, effectiveMode);
+    // Se for consulta de texto no YouTube, resolve a URL real antes para aproveitar todas as camadas de fallback
+    let canonicalUrl = isUrl ? raw : `https://www.youtube.com/results?search_query=${encodeURIComponent(raw)}`;
+    let resolvedTitle = raw;
+    let resolvedAuthor: string | undefined;
+    let resolvedThumb: string | undefined;
 
-    if (ytdlpResult) {
+    if (!isUrl && platform === 'youtube') {
+      const preview = await this.searchYoutubeHtmlLight(raw);
+      if (preview?.url) {
+        canonicalUrl = preview.url;
+        resolvedTitle = preview.title || raw;
+        resolvedAuthor = preview.author;
+        resolvedThumb = preview.thumbnailUrl;
+      }
+    }
+
+    const ytdlpTarget =
+      platform === 'spotify'
+        ? `ytsearch1:${raw}`
+        : /^https?:\/\/(www\.)?youtube\.com\/watch/i.test(canonicalUrl)
+          ? canonicalUrl
+          : isUrl
+            ? raw
+            : `ytsearch1:${raw}`;
+
+    // Camada 1: yt-dlp atualizado com rotação de clients
+    const ytdlpResult = await this.tryYtDlpDownload(ytdlpTarget, effectiveMode);
+    if ('buffer' in ytdlpResult) {
       const isAudio = ['mp3', 'm4a', 'ogg', 'opus', 'wav'].includes(ytdlpResult.ext);
       return {
         ok: true,
         kind: isAudio ? 'audio' : 'video',
         platform,
         url: canonicalUrl,
-        title: ytdlpResult.title,
+        title: ytdlpResult.title || resolvedTitle,
+        author: resolvedAuthor,
+        thumbnailUrl: resolvedThumb,
         buffer: ytdlpResult.buffer,
         mimetype: isAudio ? 'audio/mpeg' : 'video/mp4',
-        fileName: `nexuswa.${ytdlpResult.ext}`,
+        fileName: sanitizeFileName(ytdlpResult.title || resolvedTitle, ytdlpResult.ext),
       };
     }
 
-    // Fallback elegante com metadados reais oEmbed / OpenGraph (sem depender de binario externo)
+    // Camada 2: Fallback Piped / Cobalt se for vídeo do YouTube
+    if (platform === 'youtube' && /^https?:\/\//i.test(canonicalUrl)) {
+      const fb = await this.tryFallbackStreamApi(canonicalUrl, effectiveMode);
+      if (fb?.buffer) {
+        const isAudio = ['mp3', 'm4a', 'ogg', 'opus'].includes(fb.ext);
+        const title = fb.title || resolvedTitle;
+        return {
+          ok: true,
+          kind: isAudio ? 'audio' : 'video',
+          platform,
+          url: canonicalUrl,
+          title,
+          author: resolvedAuthor,
+          thumbnailUrl: resolvedThumb,
+          buffer: fb.buffer,
+          mimetype: isAudio ? 'audio/mpeg' : 'video/mp4',
+          fileName: sanitizeFileName(title, fb.ext),
+        };
+      }
+    }
+
+    // Camada 3: Fallback elegante com metadados + motivo claro
     const meta = isUrl ? await this.fetchOembedMetadata(raw, platform) : {};
     return {
       ok: true,
       kind: 'link_card',
       platform,
       url: canonicalUrl,
-      title: meta.title || (isUrl ? `Conteúdo (${platform.toUpperCase()})` : raw),
-      author: meta.author,
-      thumbnailUrl: meta.thumbnailUrl,
+      title: meta.title || resolvedTitle || (isUrl ? `Conteúdo (${platform.toUpperCase()})` : raw),
+      author: meta.author || resolvedAuthor,
+      thumbnailUrl: meta.thumbnailUrl || resolvedThumb,
+      reason: ytdlpResult.error,
     };
   }
 
@@ -273,7 +868,6 @@ class MediaDownloadService {
     const fallbackUrl = `https://www.letras.mus.br/?q=${encodeURIComponent(clean)}`;
     if (!clean) return { found: false, fallbackUrl };
 
-    // 1. LRCLIB (API publica gratuita sem chave)
     try {
       const res = await resilientFetch(
         'lrclib-lyrics',
@@ -298,7 +892,6 @@ class MediaDownloadService {
       }
     } catch {}
 
-    // 2. Fallback Lyrics.ovh se formato "Artista - Musica"
     const dashParts = clean.split(/\s+-\s+/);
     if (dashParts.length >= 2) {
       const artist = dashParts[0].trim();

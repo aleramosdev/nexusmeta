@@ -527,8 +527,12 @@ export function renderMiniAppPageHtml(token: string, claims: MiniAppSessionClaim
           renderSwitchRow('toggle_ai', 'Inteligência Artificial no Grupo', c.aiEnabled ? 'Modo atual: ' + (AI_MODE_LABELS[aiMode] || aiMode) : 'IA desligada neste grupo.', Boolean(c.aiEnabled)) +
           renderSwitchRow('toggle_night', 'Modo Noturno Automático', 'Horário programado: ' + nightHours, Boolean(c.nightModeEnabled)) +
           renderSwitchRow('toggle_nexusmind', 'Memória Viva (NexusMind)', 'Aprende contexto, pessoas e momentos exclusivos deste grupo.', Boolean(c.nexusMind && c.nexusMind.enabled !== false)) +
+          renderSwitchRow('toggle_studies', 'Estudos & Debates Guiados', 'Gera estudos do tema do grupo e analisa respostas dos membros.', Boolean(c.studies && c.studies.enabled)) +
+          renderSwitchRow('toggle_pdf_assistant', 'Buscador Automático de PDFs', 'Busca PDFs no acervo pré-gravado ou na internet e envia no chat.', Boolean(!c.pdfAssistant || c.pdfAssistant.enabled !== false)) +
+          renderSwitchRow('toggle_emojigold', 'Emoji Gold Automático', 'Liga ou pausa o disparo automático de Chuva de Emoji Gold.', Boolean(!c.emojiGold || c.emojiGold.enabled !== false)) +
           renderSwitchRow('toggle_presentation', 'Apresentação Obrigatória', 'Exige apresentação de novos membros com controle de prazo.', Boolean(c.presentationEnabled)) +
         '</div>' +
+        '<div style="margin-top:10px"><button type="button" class="btn amber full" data-action="publish_study" ' + (state.busy ? 'disabled' : '') + '>Publicar Novo Estudo & Debate Agora</button></div>' +
       '</div>' +
 
       '<div class="card">' +
@@ -596,6 +600,7 @@ export function renderMiniAppPageHtml(token: string, claims: MiniAppSessionClaim
           renderSwitchRow('toggle_antiraid', 'Anti-Raid (Bloqueio de Invasão)', 'Fecha ou contém entradas em massa suspeitas.', Boolean(c.antiRaidEnabled)) +
           renderSwitchRow('toggle_captcha', 'Captcha Anti-Bot na Entrada', 'Valida novos entrantes antes de liberar o acesso.', Boolean(c.entryCaptcha && c.entryCaptcha.enabled)) +
           renderSwitchRow('toggle_antiscam', 'Anti-Scam & Trust Score', 'Bloqueia golpes, encurtadores suspeitos e perfis de baixo score.', Boolean(c.antiScam && c.antiScam.enabled)) +
+          renderSwitchRow('toggle_topic_redirect', 'Direcionamento Educado (Tópico)', 'Orienta sem strike na 1ª vez e só aplica strike se persistir.', Boolean(c.topicRedirect && c.topicRedirect.enabled)) +
           renderSwitchRow('toggle_x9', 'Modo X9 (Auditoria de Mensagens)', 'Registra edições, exclusões e eventos críticos para os admins.', Boolean(c.x9 && c.x9.enabled)) +
           renderSwitchRow('toggle_autosticker', 'Auto-Figurinha Automática', 'Converte mídias enviadas no grupo em figurinhas automaticamente.', Boolean(c.autoSticker && c.autoSticker.enabled)) +
         '</div>' +

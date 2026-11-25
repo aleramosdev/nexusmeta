@@ -1093,50 +1093,89 @@ class GroupModulesCommandHandler {
     }
 
     if (cmd === 'play') {
-      const q = args.join(' ').trim();
+      const typedLower = String(ctx.text || '')
+        .trim()
+        .replace(/^[!/\.#]+/, '')
+        .split(/\s+/)[0]
+        ?.toLowerCase();
+      const firstArg = String(args[0] || '').toLowerCase();
+
+      let forcedMode: 'audio' | 'video' | null = null;
+      let queryArgs = args;
+
+      if (typedLower === 'ytmp3') {
+        forcedMode = 'audio';
+      } else if (typedLower === 'ytmp4') {
+        forcedMode = 'video';
+      } else if (['mp3', 'audio', 'som'].includes(firstArg) && args.length > 1) {
+        forcedMode = 'audio';
+        queryArgs = args.slice(1);
+      } else if (['video', 'mp4', 'clipe'].includes(firstArg) && args.length > 1) {
+        forcedMode = 'video';
+        queryArgs = args.slice(1);
+      }
+
+      const q = queryArgs.join(' ').trim();
       if (!q) {
-        await reply(ctx, '🎵 Uso: `!play <nome da música ou link do YouTube/Spotify/TikTok/Instagram>`');
+        await reply(
+          ctx,
+          '🎵 *Central de Download (!play)*\n' +
+            '• `!play <nome da música ou link>` — escolhe entre *1️⃣ MP3* ou *2️⃣ Vídeo MP4*\n' +
+            '• `!play mp3 <nome ou link>` — baixa direto em *Áudio MP3*\n' +
+            '• `!play video <nome ou link>` — baixa direto em *Vídeo MP4*'
+        );
         return true;
       }
-      const isUrl = /^https?:\/\//i.test(q);
-      const dl = await mediaDownloadService.downloadMedia(q, isUrl ? 'auto' : 'audio');
-      if (!dl.ok) {
-        await reply(ctx, `❌ ${dl.reason || 'Não foi possível processar esta mídia.'}`);
-        return true;
-      }
-      if (dl.buffer && dl.kind === 'audio') {
-        await sendQueue.enqueue(ctx.instanceId, async () => {
-          await ctx.sock.sendPresenceUpdate?.('recording', ctx.group.groupJid).catch(() => {});
-          await ctx.sock.sendMessage(
-            ctx.group.groupJid,
-            { audio: dl.buffer!, mimetype: dl.mimetype || 'audio/mpeg', ptt: false },
-            { quoted: ctx.msg }
-          );
+
+      if (forcedMode) {
+        await ctx.sock
+          .sendMessage(ctx.group.groupJid, { react: { text: '⏳', key: ctx.msg?.key } })
+          .catch(() => {});
+        await reply(
+          ctx,
+          forcedMode === 'audio'
+            ? `🎵 Baixando *Áudio (MP3)* para *"${q}"*... aguarde!`
+            : `🎬 Baixando *Vídeo (MP4)* para *"${q}"*... aguarde!`
+        );
+        const dl = await mediaDownloadService.downloadMedia(q, forcedMode);
+        await mediaDownloadService.deliverDownloadToChat({
+          tenantId: ctx.tenantId,
+          instanceId: ctx.instanceId,
+          sock: ctx.sock,
+          groupJid: ctx.group.groupJid,
+          msg: ctx.msg,
+          dl,
+          requestedMode: forcedMode,
         });
         return true;
       }
-      if (dl.buffer && dl.kind === 'video') {
-        await sendQueue.enqueue(ctx.instanceId, async () => {
-          await ctx.sock.sendPresenceUpdate?.('composing', ctx.group.groupJid).catch(() => {});
-          await ctx.sock.sendMessage(
-            ctx.group.groupJid,
-            {
-              video: dl.buffer!,
-              mimetype: dl.mimetype || 'video/mp4',
-              caption: `🎬 *${dl.title}* (${dl.platform.toUpperCase()})`,
-            },
-            { quoted: ctx.msg }
-          );
-        });
-        return true;
-      }
-      await replyWithOverride(
-        ctx,
-        `🎵 *CENTRAL DE MÍDIA & DOWNLOAD (${dl.platform.toUpperCase()})*\n• Título: *${dl.title}*${
-          dl.author ? `\n• Canal/Artista: *${dl.author}*` : ''
-        }\n• Acesso direto: ${dl.url}`,
-        customReplyIfSet
-      );
+
+      // Fluxo interativo padrão: resolve prévia e oferece escolha 1 = MP3 / 2 = Vídeo
+      const preview = await mediaDownloadService.resolveTrackPreview(q);
+      mediaDownloadService.createPlayChoiceSession({
+        tenantId: ctx.tenantId,
+        groupJid: ctx.group.groupJid,
+        senderJid: ctx.senderJid,
+        preview,
+      });
+
+      const choiceText = [
+        `🎵 *${preview.title}*`,
+        [preview.author ? `👤 ${preview.author}` : '', preview.durationLabel ? `⏱️ ${preview.durationLabel}` : '']
+          .filter(Boolean)
+          .join(' · '),
+        '',
+        '*Escolha o formato para baixar respondendo apenas o número:*',
+        '1️⃣ 🎵 *Áudio (MP3)*',
+        '2️⃣ 🎬 *Vídeo (MP4)*',
+        '0️⃣ ❌ Cancelar',
+        '',
+        '_Você também pode responder `mp3` ou `video` nos próximos 3 min._',
+      ]
+        .filter((line, idx) => line !== '' || idx === 2 || idx === 6)
+        .join('\n');
+
+      await replyWithOverride(ctx, choiceText, customReplyIfSet);
       return true;
     }
 
@@ -1626,7 +1665,8 @@ class GroupModulesCommandHandler {
           ctx.senderJid,
           parseInt(args[0] || '0', 10),
           parseInt(args[1] || '5', 10),
-          ecoCfg
+          ecoCfg,
+          ctx.isAdmin
         );
         await replyWithOverride(ctx, rainRes.text, customReplyIfSet, rainRes.mentions);
         return true;

@@ -120,6 +120,10 @@ export function mergeGroupConfig(raw: any): GroupConfig {
         ...(base.economy.emojiGold || {}),
         ...(raw.economy?.emojiGold || {}),
       },
+      rainControl: {
+        ...(base.economy.rainControl || {}),
+        ...(raw.economy?.rainControl || {}),
+      },
     },
     fun: {
       ...base.fun,
@@ -190,6 +194,19 @@ export function mergeGroupConfig(raw: any): GroupConfig {
     staffNotifications: {
       ...base.staffNotifications!,
       ...(raw.staffNotifications || {}),
+    },
+    studies: {
+      ...base.studies!,
+      ...(raw.studies || {}),
+    },
+    pdfAssistant: {
+      ...base.pdfAssistant!,
+      ...(raw.pdfAssistant || {}),
+    },
+    topicRedirect: {
+      ...base.topicRedirect!,
+      ...(raw.topicRedirect || {}),
+      rules: Array.isArray(raw.topicRedirect?.rules) ? raw.topicRedirect.rules : base.topicRedirect!.rules,
     },
   };
 }

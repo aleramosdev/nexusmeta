@@ -1042,6 +1042,22 @@ class ModerationEngine {
     return fallback;
   }
 
+  public async applyExternalViolation(params: {
+    tenantId: string;
+    instanceId: string;
+    sock: any;
+    group: GroupRecord;
+    globalAdminGroupJid?: string | null;
+    msg: any;
+    senderJid: string;
+    senderName: string;
+    text: string;
+    reason: string;
+    penalty: ProtectionPenalty;
+  }): Promise<{ blocked: boolean; reason: string }> {
+    return await this.applyViolation(params);
+  }
+
   private async applyViolation(params: {
     tenantId: string;
     instanceId: string;

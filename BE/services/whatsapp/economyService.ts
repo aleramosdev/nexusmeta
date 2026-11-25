@@ -556,6 +556,8 @@ class EconomyService {
     };
   }
 
+  private readonly rainCooldownMap = new Map<string, number>();
+
   // === CHUVA DE GOLD (!chuva) ===
   public async rainGold(
     tenantId: string,
@@ -563,12 +565,37 @@ class EconomyService {
     senderJid: string,
     amount: number,
     maxRecipients: number,
-    cfg: GroupConfig['economy']
+    cfg: GroupConfig['economy'],
+    isAdmin = false
   ): Promise<{ text: string; mentions: string[] }> {
-    if (!cfg.modules.rain) return { text: '❌ Chuva de Gold desativada neste grupo.', mentions: [] };
+    const rainCtrl = cfg.rainControl || {};
+    if (!cfg.modules.rain || rainCtrl.enabled === false) {
+      return { text: '❌ Chuva de Gold desativada neste grupo.', mentions: [] };
+    }
+    if (rainCtrl.adminOnly && !isAdmin) {
+      return { text: '🔒 Neste grupo apenas administradores podem disparar `!chuva`.', mentions: [] };
+    }
+    const cdMinutes = Math.max(0, Number(rainCtrl.cooldownMinutes ?? 30));
+    if (cdMinutes > 0 && !isAdmin) {
+      const cdKey = `${tenantId}:${groupJid}`;
+      const prevAt = this.rainCooldownMap.get(cdKey) || 0;
+      const remMs = prevAt + cdMinutes * 60_000 - Date.now();
+      if (remMs > 0) {
+        const remMin = Math.ceil(remMs / 60_000);
+        return {
+          text: `⏳ Aguarde mais *${remMin} min* para fazer outra Chuva de Gold neste grupo (evita repetição).`,
+          mentions: [],
+        };
+      }
+    }
+    const minAmt = Math.max(10, Number(rainCtrl.minAmount ?? 20));
+    const maxAmt = Math.max(minAmt, Number(rainCtrl.maxAmount ?? 5000));
     const sender = await this.getOrCreateUser(tenantId, groupJid, senderJid, undefined, cfg.maxEnergy);
-    if (!amount || amount < 20 || amount > sender.wallet) {
-      return { text: `🌧️ Uso: \`!chuva <valor>\` (mínimo 20, seu saldo: *${sender.wallet}*).`, mentions: [] };
+    if (!amount || amount < minAmt || amount > maxAmt || amount > sender.wallet) {
+      return {
+        text: `🌧️ Uso: \`!chuva <valor>\` (mínimo ${minAmt}, máximo ${maxAmt}, seu saldo: *${sender.wallet}*).`,
+        mentions: [],
+      };
     }
     const others = await economyRepository.listRecentOtherMembers(
       tenantId,
@@ -587,6 +614,7 @@ class EconomyService {
       await this.addWallet(tenantId, groupJid, r.member_jid, share, 'rain_recv', 'Chuva de Gold recebida', cfg);
       mentions.push(r.member_jid);
     }
+    this.rainCooldownMap.set(`${tenantId}:${groupJid}`, Date.now());
     const tags = mentions.map((j) => `@${j.split('@')[0].split(':')[0]}`).join(', ');
     return {
       text: `🌧️ *CHUVA DE ${cfg.currencyName.toUpperCase()}!*\nForam distribuídos *${totalSpent} ${cfg.currencyEmoji}* (*+${share}* para cada): ${tags}!`,

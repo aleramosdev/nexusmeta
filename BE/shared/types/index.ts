@@ -353,9 +353,23 @@ export interface GroupConfig {
       enabled?: boolean;
       goldPerHit?: number;
       intervalMinutes?: number;
+      maxPerDay?: number;
+      minHumanMessagesBetween?: number;
+      allowedWindowStart?: string;
+      allowedWindowEnd?: string;
+      pauseWhenGroupLocked?: boolean;
+      timeoutMinutes?: number;
+      avoidRepeatLastN?: number;
       resetHours?: number[];
       comboEnabled?: boolean;
       achievementsEnabled?: boolean;
+    };
+    rainControl?: {
+      enabled?: boolean;
+      adminOnly?: boolean;
+      cooldownMinutes?: number;
+      minAmount?: number;
+      maxAmount?: number;
     };
   };
 
@@ -449,6 +463,49 @@ export interface GroupConfig {
     onMemberJoinLeave: boolean;
     includeGroupLink: boolean;
     includePanelLink: boolean;
+  };
+  // === SUPER-UPGRADE v5: Estudos & Debates, Buscador PDF e Guardião de Tópico Educado ===
+  studies?: {
+    enabled: boolean;
+    theme: string;
+    style: 'acolhedor_profundo' | 'academico_pratico' | 'debate_provocativo' | 'quiz_interativo';
+    scheduleMode: 'manual' | 'daily' | 'weekdays' | 'interval_hours';
+    postTime: string;
+    intervalHours: number;
+    minHumanMessagesBetween: number;
+    questionsCount: number;
+    analyzeMemberReplies: boolean;
+    replyCooldownSeconds: number;
+    maxBotRepliesPerStudy: number;
+    autoConcludeHours: number;
+    rewardGold: number;
+    rewardXp: number;
+  };
+  pdfAssistant?: {
+    enabled: boolean;
+    autoDetectInChat: boolean;
+    allowWebSearch: boolean;
+    maxFileSizeMb: number;
+    cooldownSeconds: number;
+  };
+  topicRedirect?: {
+    enabled: boolean;
+    allowedTopicSummary: string;
+    freeWarningsBeforeStrike: number;
+    persistenceWindowHours: number;
+    deleteOnFriendlyWarning: boolean;
+    strikePenaltyOnPersist: ProtectionPenalty;
+    useAiClassifier: boolean;
+    rules: Array<{
+      id: string;
+      topicLabel: string;
+      keywords: string[];
+      targetGroupId?: string | null;
+      targetGroupJid?: string | null;
+      targetGroupName: string;
+      targetInviteUrl?: string | null;
+      customHint?: string;
+    }>;
   };
 }
 

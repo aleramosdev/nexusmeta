@@ -201,9 +201,9 @@ describe('3. Notificações no Grupo de ADMs (Staff) com Local, Autor e Links Di
   });
 });
 
-describe('4. Deduplicação de Comandos Redundantes (148 -> 138) com Aliases Preservados', () => {
+describe('4. Deduplicação de Comandos Redundantes (140 Consolidados) com Aliases Preservados', () => {
   it('remove os 10 comandos duplicados mantendo 100% dos gatilhos acessíveis como aliases sem colisões', () => {
-    expect(DEFAULT_SYSTEM_COMMANDS.length).toBe(138);
+    expect(DEFAULT_SYSTEM_COMMANDS.length).toBe(140);
     const keys = new Set(DEFAULT_SYSTEM_COMMANDS.map((c) => c.commandKey));
     for (const removed of DEPRECATED_MERGED_SYSTEM_KEYS) {
       expect(keys.has(removed), `Chave redundante ainda presente: ${removed}`).toBe(false);
