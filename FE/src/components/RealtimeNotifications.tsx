@@ -353,7 +353,7 @@ export function NotificationBellButton({
         }
         aria-expanded={open}
         title="Central de Notificações ao Vivo (ações do bot, PDFs, moderação e alertas)"
-        className={`m-btn relative inline-flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-[10px] border text-xs font-semibold cursor-pointer ${
+        className={`relative inline-flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-[10px] border text-xs font-semibold cursor-pointer transition-colors ${
           open || unreadNotificationCount > 0
             ? 'bg-[var(--accent)]/12 border-[var(--accent)]/40 text-[var(--accent)]'
             : 'bg-[var(--surface-secondary)] border-[var(--border)] hover:border-[var(--accent)]/40 text-[var(--foreground)]'
@@ -396,7 +396,7 @@ export function NotificationBellButton({
                 className="z-[80] max-h-[min(80dvh,640px)] flex flex-col rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[0_24px_64px_rgba(0,0,0,0.45)] overflow-hidden"
               >
                 {/* Header */}
-                <div className="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between gap-2 bg-[var(--surface-secondary)]/75">
+                <div className="px-4 py-3 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2 bg-[var(--surface-secondary)]/75">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
                       <span className="text-xs font-bold text-[var(--foreground)] truncate">
@@ -754,7 +754,7 @@ export function RealtimeToastStack({
       aria-live="polite"
       className="fixed bottom-20 md:bottom-5 right-3 sm:right-5 z-[75] flex flex-col gap-2.5 w-[calc(100vw-1.5rem)] max-w-sm pointer-events-none"
     >
-      <AnimatePresence initial={false} mode="popLayout">
+      <AnimatePresence initial={false}>
         {toasts.map(({ toastId, entry, ttlMs }) => {
           const meta = getNotificationMeta(entry);
           const who = entry.targetName || entry.actorName;

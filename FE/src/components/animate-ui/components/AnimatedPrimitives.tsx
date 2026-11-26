@@ -1,5 +1,5 @@
 import React from 'react';
-import { Accordion, Card, Modal, Switch, Tabs } from '@heroui/react';
+import { Accordion, Modal, Switch, Tabs } from '@heroui/react';
 import { motion } from 'motion/react';
 import { cn } from '@/lib/utils';
 import { AnimatedIconsax, type IconsaxName } from '@/components/icons/AnimatedIconsax';
@@ -15,18 +15,18 @@ export function PageHeader({
 }) {
   return (
     <motion.div
-      initial={{ opacity: 0, y: -8 }}
+      initial={{ opacity: 0, y: -6 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ type: 'spring', stiffness: 380, damping: 30 }}
+      transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
       className="flex flex-wrap items-center justify-between gap-4 pb-1"
     >
-      <div className="space-y-1">
+      <div className="space-y-1 min-w-0">
         <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[var(--foreground)]">
           {title}
         </h1>
         {description && <p className="text-xs sm:text-sm text-[var(--muted)]">{description}</p>}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
     </motion.div>
   );
 }
@@ -46,22 +46,21 @@ export function AnimatedCard({
 }) {
   return (
     <motion.div
-      initial={{ opacity: 0, y: 12, scale: 0.99 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      whileHover={onClick ? { y: -2, scale: 1.005 } : undefined}
-      whileTap={onClick ? { scale: 0.988 } : undefined}
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      whileHover={onClick ? { y: -2 } : undefined}
+      whileTap={onClick ? { scale: 0.99 } : undefined}
       transition={{
-        type: 'spring',
-        stiffness: 380,
-        damping: 30,
-        delay: Math.min(delay, 0.16),
+        duration: 0.22,
+        ease: [0.22, 1, 0.36, 1],
+        delay: Math.min(delay, 0.12),
       }}
       onClick={onClick}
       className={cn(
-        'rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[0_1px_2px_rgba(0,0,0,0.06)] t-resize transition-colors',
+        'min-w-0 rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition-colors',
         onClick
-          ? 'm-card-link hover:border-[var(--accent)]/45 hover:bg-[var(--surface-secondary)]/45 cursor-pointer'
-          : 'm-nolift',
+          ? 'hover:border-[var(--accent)]/45 hover:bg-[var(--surface-secondary)]/45 hover:shadow-md cursor-pointer'
+          : '',
         className
       )}
     >
@@ -87,38 +86,34 @@ export function HeroSurfaceCard({
 }) {
   return (
     <motion.div
-      initial={{ opacity: 0, y: 12 }}
+      initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ type: 'spring', stiffness: 360, damping: 30 }}
+      transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+      className={cn('min-w-0 h-full', className)}
     >
-      <Card
-        className={cn(
-          'bg-[var(--surface)] border border-[var(--border)] rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.06)]',
-          className
-        )}
-      >
-        <Card.Header className="flex flex-row items-start justify-between gap-4 px-5 pt-5 pb-3 border-b border-[var(--separator)]">
-          <div className="flex items-start gap-3">
+      <div className="h-full flex flex-col bg-[var(--surface)] border border-[var(--border)] rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.06)] overflow-hidden">
+        <div className="flex flex-row flex-wrap items-center justify-between gap-3 px-5 py-4 border-b border-[var(--separator)]">
+          <div className="flex items-start gap-3 min-w-0 flex-1">
             {icon && (
               <div className="w-8 h-8 rounded-lg bg-[var(--surface-secondary)] border border-[var(--border)] flex items-center justify-center text-[var(--accent)] shrink-0 mt-0.5">
                 <AnimatedIconsax name={icon} size={16} />
               </div>
             )}
-            <div>
-              <Card.Title className="text-sm font-semibold text-[var(--foreground)]">
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-[var(--foreground)] leading-snug">
                 {title}
-              </Card.Title>
+              </h2>
               {description && (
-                <Card.Description className="text-xs text-[var(--muted)] mt-0.5">
+                <p className="text-xs text-[var(--muted)] mt-0.5 leading-snug">
                   {description}
-                </Card.Description>
+                </p>
               )}
             </div>
           </div>
-          {headerAction}
-        </Card.Header>
-        <Card.Content className="p-5">{children}</Card.Content>
-      </Card>
+          {headerAction && <div className="shrink-0 flex items-center">{headerAction}</div>}
+        </div>
+        <div className="p-5 flex-1 flex flex-col min-w-0">{children}</div>
+      </div>
     </motion.div>
   );
 }

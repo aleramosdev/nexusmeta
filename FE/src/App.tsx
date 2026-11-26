@@ -343,7 +343,7 @@ export default function App() {
   }, []);
 
   return (
-    <MotionConfig reducedMotion="user" transition={{ type: 'spring', stiffness: 380, damping: 32 }}>
+    <MotionConfig reducedMotion="user">
       <AppErrorBoundary>
         <AuthProvider>
           <AppShell />

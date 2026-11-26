@@ -1014,15 +1014,15 @@ export function AiTab({
                           className="p-2.5 rounded-xl bg-[var(--field-background)] border border-[var(--border)] space-y-1"
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-bold text-[var(--foreground)] flex items-center gap-1.5">
+                            <span className="text-[11px] font-bold text-[var(--foreground)] flex items-center gap-1.5 min-w-0">
                               <span
                                 className="w-2.5 h-2.5 rounded-full shrink-0"
                                 style={{ backgroundColor: m.accentColor }}
                               />
-                              <span>{m.label}</span>
+                              <span className="truncate">{m.label}</span>
                             </span>
                             <span
-                              className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-bold whitespace-nowrap shrink-0 ${
                                 m.category === 'local_free'
                                   ? 'bg-emerald-500/15 text-emerald-400'
                                   : 'bg-fuchsia-500/15 text-fuchsia-300'

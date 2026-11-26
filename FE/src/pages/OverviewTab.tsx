@@ -262,18 +262,18 @@ export function OverviewTab({
         description="Telemetria ao vivo, saúde da operação, acervo de PDFs, Mini-Apps dos grupos e caixa de entrada em um só lugar."
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <RippleButton variant="secondary" onClick={() => go('library_studies')}>
-              <AnimatedIconsax name="book" size={15} />
+            <RippleButton size="sm" variant="secondary" onClick={() => go('library_studies')}>
+              <AnimatedIconsax name="book" size={14} />
               <span>PDFs &amp; Estudos</span>
             </RippleButton>
             {onOpenOnboarding && (
-              <RippleButton variant="secondary" onClick={onOpenOnboarding}>
-                <AnimatedIconsax name="flash" size={15} />
+              <RippleButton size="sm" variant="secondary" onClick={onOpenOnboarding}>
+                <AnimatedIconsax name="flash" size={14} />
                 <span>Guia Rápido</span>
               </RippleButton>
             )}
-            <RippleButton variant="primary" onClick={() => void loadData()} disabled={loading}>
-              <AnimatedIconsax name="refresh" size={15} spinning={loading} />
+            <RippleButton size="sm" variant="primary" onClick={() => void loadData()} disabled={loading}>
+              <AnimatedIconsax name="refresh" size={14} spinning={loading} />
               <TextStatesSwap text={loading ? 'Sincronizando...' : 'Atualizar'} />
             </RippleButton>
           </div>
@@ -442,19 +442,16 @@ export function OverviewTab({
           <MotionStaggerItem key={kpi.id}>
             <motion.button
               type="button"
-              whileHover={{ y: -3, transition: SPRING_SNAPPY }}
+              whileHover={{ y: -2, transition: SPRING_SNAPPY }}
               whileTap={{ scale: 0.985, transition: SPRING_SNAPPY }}
               onClick={() => go(kpi.tab, kpi.target)}
-              className="w-full h-full text-left p-4.5 rounded-2xl bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--accent)]/50 shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition-colors cursor-pointer group flex flex-col justify-between gap-3"
+              className="w-full h-full text-left p-5 rounded-2xl bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--accent)]/50 shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition-colors cursor-pointer group flex flex-col justify-between gap-3.5"
             >
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <div
-                    className={`w-9 h-9 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)] flex items-center justify-center shrink-0 transition-transform group-hover:scale-105 ${kpi.accent}`}
-                  >
-                    <AnimatedIconsax name={kpi.icon} size={18} variant="Bulk" />
-                  </div>
-                  <span className="text-xs font-semibold text-[var(--muted)] truncate">{kpi.label}</span>
+                <div
+                  className={`w-9 h-9 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)] flex items-center justify-center shrink-0 transition-transform group-hover:scale-105 ${kpi.accent}`}
+                >
+                  <AnimatedIconsax name={kpi.icon} size={18} variant="Bulk" />
                 </div>
                 {kpi.badge && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[var(--surface-secondary)] border border-[var(--border)] text-[var(--foreground)] shrink-0">
@@ -462,8 +459,9 @@ export function OverviewTab({
                   </span>
                 )}
               </div>
-              <div>
-                <div className="text-2xl font-extrabold tracking-tight text-[var(--foreground)] flex items-baseline gap-1.5 tabular-nums">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[var(--muted)]">{kpi.label}</div>
+                <div className="text-2xl font-extrabold tracking-tight text-[var(--foreground)] flex items-baseline gap-1.5 mt-1 tabular-nums">
                   <span>{kpi.value}</span>
                   {kpi.suffix && <span className="text-xs font-semibold text-[var(--muted)]">{kpi.suffix}</span>}
                 </div>
@@ -475,24 +473,25 @@ export function OverviewTab({
       </MotionStaggerGrid>
 
       {/* BENTO ROW 1: ANALYTICS DECK (8) + FLEET & PLAN QUOTAS (4) */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
         <ExecutiveAnalyticsPanel className="xl:col-span-8" />
 
-        <div className="xl:col-span-4 space-y-5">
-          <HeroSurfaceCard
-            title="Frota WhatsApp & Quotas"
-            description="Status dos aparelhos e limites do plano"
-            icon="mobileProg"
-            headerAction={
-              <button
-                type="button"
-                onClick={() => go('multichip')}
-                className="text-xs font-semibold text-[var(--accent)] hover:underline cursor-pointer shrink-0"
-              >
-                Gerenciar
-              </button>
-            }
-          >
+        <HeroSurfaceCard
+          className="xl:col-span-4"
+          title="Frota WhatsApp & Quotas"
+          description="Status dos aparelhos e limites do plano"
+          icon="mobileProg"
+          headerAction={
+            <button
+              type="button"
+              onClick={() => go('multichip')}
+              className="text-xs font-semibold text-[var(--accent)] hover:underline cursor-pointer shrink-0"
+            >
+              Gerenciar
+            </button>
+          }
+        >
+          <div className="flex-1 flex flex-col justify-between gap-4">
             <div className="space-y-3.5">
               {/* Instances */}
               {(summary?.instances || []).length === 0 ? (
@@ -582,12 +581,36 @@ export function OverviewTab({
                 </div>
               )}
             </div>
-          </HeroSurfaceCard>
-        </div>
+
+            {/* Security & Engine Readiness Footer Strip */}
+            <div className="pt-3 border-t border-[var(--border)] grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => go('overview', { openSecurityModal: true })}
+                className="p-2.5 rounded-xl bg-[var(--surface-secondary)]/60 border border-[var(--border)] hover:border-[var(--accent)]/40 text-left cursor-pointer transition"
+              >
+                <div className="text-[10px] text-[var(--muted)] font-medium">Segurança 2FA</div>
+                <div className={`text-xs font-bold mt-0.5 ${sec?.twoFactorEnabled ? 'text-emerald-400' : 'text-amber-400'}`}>
+                  {sec?.twoFactorEnabled ? 'Protegida' : 'Desativada'}
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => go('integrations')}
+                className="p-2.5 rounded-xl bg-[var(--surface-secondary)]/60 border border-[var(--border)] hover:border-[var(--accent)]/40 text-left cursor-pointer transition"
+              >
+                <div className="text-[10px] text-[var(--muted)] font-medium">API &amp; OAuth</div>
+                <div className="text-xs font-bold text-[var(--foreground)] mt-0.5 tabular-nums">
+                  {sec?.apiKeysCount ?? 0} keys · {sec?.oauthClientsCount ?? 0} apps
+                </div>
+              </button>
+            </div>
+          </div>
+        </HeroSurfaceCard>
       </div>
 
       {/* BENTO ROW 2: TOP GROUPS WITH 1-CLICK MINI-APP (7) + UNIFIED LIVE CENTER (5) */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
         <HeroSurfaceCard
           className="xl:col-span-7"
           title="Grupos Principais & Cobertura de Blindagem"
@@ -738,7 +761,7 @@ export function OverviewTab({
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -6 }}
                 transition={SPRING_SNAPPY}
-                className="space-y-2"
+                className="flex-1 flex flex-col justify-between gap-3"
               >
                 {combinedLogs.length === 0 ? (
                   <div className="py-10 text-center text-xs text-[var(--muted)]">
@@ -792,7 +815,7 @@ export function OverviewTab({
                 exit={{ opacity: 0, y: -6 }}
                 transition={SPRING_SNAPPY}
               >
-                <PanelInboxPanel />
+                <PanelInboxPanel compact embedded />
               </motion.div>
             )}
 

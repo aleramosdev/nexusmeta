@@ -79,10 +79,10 @@ export function LogsTab({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">
-            <GradientText text="10 · Logs Gerais & Auditoria (Raio-X)" />
+            <GradientText text="A2 · Logs Gerais & Auditoria (Raio-X)" />
           </h1>
           <p className="text-sm text-[var(--muted)]">
-            10.1 · Clique em qualquer registro para abrir o Raio-X completo analisado pelo bot em tempo real.
+            Clique em qualquer registro para abrir o Raio-X completo analisado pelo bot em tempo real.
           </p>
         </div>
         <div className="flex items-center gap-2">

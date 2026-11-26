@@ -7,7 +7,7 @@ import type { PanelInboxMessage } from '@/types';
 
 type InboxFilter = 'ALL' | 'UNREAD' | 'DM' | 'GROUP_REPLY';
 
-export function PanelInboxPanel({ compact = false }: { compact?: boolean }) {
+export function PanelInboxPanel({ compact = false, embedded = false }: { compact?: boolean; embedded?: boolean }) {
   const [messages, setMessages] = useState<PanelInboxMessage[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [filter, setFilter] = useState<InboxFilter>('ALL');
@@ -79,49 +79,82 @@ export function PanelInboxPanel({ compact = false }: { compact?: boolean }) {
   const shown = compact ? visibleMessages.slice(0, 6) : visibleMessages.slice(0, 25);
 
   return (
-    <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-[var(--accent)]/12 border border-[var(--accent)]/30 flex items-center justify-center text-[var(--accent)]">
-            <AnimatedIconsax name="messages" size={18} />
-          </div>
-          <div>
-            <div className="text-sm font-bold text-[var(--foreground)] flex items-center gap-2">
-              <span>Caixa de Entrada do Bot (PV & Respostas)</span>
-              {unreadCount > 0 && (
-                <NotificationBadge open={unreadCount > 0}>
-                  <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-[var(--accent)] text-[var(--accent-foreground)]">
-                    {unreadCount} nova(s)
-                  </span>
-                </NotificationBadge>
-              )}
+    <div
+      className={
+        embedded
+          ? 'space-y-3'
+          : 'rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5 space-y-4'
+      }
+    >
+      {!embedded ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-[var(--accent)]/12 border border-[var(--accent)]/30 flex items-center justify-center text-[var(--accent)]">
+              <AnimatedIconsax name="messages" size={18} />
             </div>
-            <p className="text-xs text-[var(--muted)]">
-              Mensagens recebidas no privado (DM) ou respostas citando o bot nos grupos para responder direto pelo painel.
-            </p>
+            <div>
+              <div className="text-sm font-bold text-[var(--foreground)] flex items-center gap-2">
+                <span>Caixa de Entrada do Bot (PV & Respostas)</span>
+                {unreadCount > 0 && (
+                  <NotificationBadge open={unreadCount > 0}>
+                    <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-[var(--accent)] text-[var(--accent-foreground)]">
+                      {unreadCount} nova(s)
+                    </span>
+                  </NotificationBadge>
+                )}
+              </div>
+              <p className="text-xs text-[var(--muted)]">
+                Mensagens recebidas no privado (DM) ou respostas citando o bot nos grupos para responder direto pelo painel.
+              </p>
+            </div>
           </div>
-        </div>
 
-        <div className="flex items-center gap-2">
-          {unreadCount > 0 && (
+          <div className="flex items-center gap-2">
+            {unreadCount > 0 && (
+              <button
+                type="button"
+                onClick={markAllRead}
+                className="px-3 py-1.5 rounded-xl text-xs font-semibold border border-[var(--border)] bg-[var(--surface-secondary)] hover:border-[var(--accent)]/40 text-[var(--foreground)] cursor-pointer"
+              >
+                Marcar tudo como lido
+              </button>
+            )}
             <button
               type="button"
-              onClick={markAllRead}
+              onClick={loadInbox}
+              disabled={loading}
               className="px-3 py-1.5 rounded-xl text-xs font-semibold border border-[var(--border)] bg-[var(--surface-secondary)] hover:border-[var(--accent)]/40 text-[var(--foreground)] cursor-pointer"
             >
-              Marcar tudo como lido
+              {loading ? 'Atualizando...' : 'Atualizar'}
             </button>
-          )}
-          <button
-            type="button"
-            onClick={loadInbox}
-            disabled={loading}
-            className="px-3 py-1.5 rounded-xl text-xs font-semibold border border-[var(--border)] bg-[var(--surface-secondary)] hover:border-[var(--accent)]/40 text-[var(--foreground)] cursor-pointer"
-          >
-            {loading ? 'Atualizando...' : 'Atualizar'}
-          </button>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold text-[var(--muted)]">
+            PV &amp; Respostas ({unreadCount} não lida{unreadCount === 1 ? '' : 's'})
+          </span>
+          <div className="flex items-center gap-1.5">
+            {unreadCount > 0 && (
+              <button
+                type="button"
+                onClick={markAllRead}
+                className="px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-[var(--border)] bg-[var(--surface-secondary)] hover:border-[var(--accent)]/40 text-[var(--foreground)] cursor-pointer"
+              >
+                Marcar lidas
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={loadInbox}
+              disabled={loading}
+              className="px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-[var(--border)] bg-[var(--surface-secondary)] hover:border-[var(--accent)]/40 text-[var(--foreground)] cursor-pointer"
+            >
+              {loading ? '...' : 'Atualizar'}
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center gap-1.5">
         {(

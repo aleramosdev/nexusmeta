@@ -164,8 +164,8 @@ export function ExecutiveAnalyticsPanel({ className }: { className?: string }) {
           </div>
         ) : data ? (
           <>
-            {/* Compact Telemetry Strip */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            {/* Spacious Telemetry Grid (3 cols x 2 rows — zero squishing at 1280px!) */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
               <div className="p-3 rounded-xl bg-[var(--surface-secondary)]/70 border border-[var(--border)]">
                 <div className="text-[10px] font-medium text-[var(--muted)]">Mensagens ({days}d)</div>
                 <div className="text-base font-extrabold text-[var(--foreground)] mt-0.5 tabular-nums">
@@ -215,7 +215,7 @@ export function ExecutiveAnalyticsPanel({ className }: { className?: string }) {
 
             {/* Interactive View Switcher with Framer Motion layoutId */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <div className="inline-flex items-center p-1 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)] gap-1">
+              <div className="inline-flex items-center p-1 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)] gap-1 max-w-full overflow-x-auto">
                 {(
                   [
                     { id: 'hourly', label: 'Atividade 24h', icon: 'activity' },
@@ -229,7 +229,7 @@ export function ExecutiveAnalyticsPanel({ className }: { className?: string }) {
                       key={t.id}
                       type="button"
                       onClick={() => setView(t.id)}
-                      className={`relative px-3 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      className={`relative px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                         active ? 'text-[var(--foreground)]' : 'text-[var(--muted)] hover:text-[var(--foreground)]'
                       }`}
                     >
@@ -263,32 +263,41 @@ export function ExecutiveAnalyticsPanel({ className }: { className?: string }) {
                   transition={SPRING_SNAPPY}
                   className="p-4 rounded-xl bg-[var(--surface-secondary)]/50 border border-[var(--border)] space-y-2.5"
                 >
-                  <div className="flex items-center justify-between text-[11px]">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
                     <span className="font-bold text-[var(--foreground)]">Distribuição Horária de Interações (00h–23h)</span>
-                    <span className="text-[var(--muted)]">Últimos {days} dias</span>
+                    <span className="text-[var(--muted)] shrink-0">Últimos {days} dias</span>
                   </div>
-                  <div className="h-36 flex items-end gap-1 sm:gap-1.5 pt-4">
-                    {hourlyBars.map((bar, idx) => (
-                      <div key={bar.hour} className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end group">
-                        <div className="relative w-full flex-1 flex items-end justify-center">
-                          <motion.div
-                            initial={{ scaleY: 0 }}
-                            animate={{ scaleY: 1 }}
-                            transition={{ type: 'spring', stiffness: 260, damping: 24, delay: idx * 0.015 }}
-                            style={{ height: `${bar.pct}%`, transformOrigin: 'bottom center' }}
-                            title={`${bar.label}: ${bar.val} interações`}
-                            className={`w-full max-w-[18px] rounded-t-md transition-colors ${
-                              bar.val > 0
-                                ? 'bg-gradient-to-t from-[var(--accent)]/60 to-[var(--accent)] group-hover:brightness-125'
-                                : 'bg-[var(--border)]/60'
-                            }`}
-                          />
-                        </div>
-                        <span className="text-[9px] font-mono text-[var(--muted)]">
-                          {bar.hour % 3 === 0 ? String(bar.hour).padStart(2, '0') : ''}
+                  <div className="relative">
+                    {hourlyBars.every((b) => b.val === 0) && (
+                      <div className="pointer-events-none absolute inset-x-0 top-6 flex justify-center">
+                        <span className="px-3 py-1 rounded-full bg-[var(--surface)]/90 border border-[var(--border)] text-[11px] text-[var(--muted)]">
+                          Aguardando interações nos grupos para traçar os picos horários
                         </span>
                       </div>
-                    ))}
+                    )}
+                    <div className="flex items-end gap-1 sm:gap-1.5 pt-2">
+                      {hourlyBars.map((bar, idx) => (
+                        <div key={bar.hour} className="flex-1 min-w-0 flex flex-col items-center gap-1.5 group">
+                          <div className="w-full h-28 flex items-end justify-center">
+                            <motion.div
+                              initial={{ scaleY: 0 }}
+                              animate={{ scaleY: 1 }}
+                              transition={{ type: 'spring', stiffness: 260, damping: 24, delay: idx * 0.012 }}
+                              style={{ height: `${bar.pct}%`, transformOrigin: 'bottom center' }}
+                              title={`${bar.label}: ${bar.val} interações`}
+                              className={`w-full max-w-[18px] rounded-t-md transition-colors ${
+                                bar.val > 0
+                                  ? 'bg-gradient-to-t from-[var(--accent)]/60 to-[var(--accent)] group-hover:brightness-125'
+                                  : 'bg-[var(--border)]/70'
+                              }`}
+                            />
+                          </div>
+                          <span className="text-[9px] font-mono text-[var(--muted)] leading-none">
+                            {bar.hour % 3 === 0 ? String(bar.hour).padStart(2, '0') : '\u00A0'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 </motion.div>
               )}

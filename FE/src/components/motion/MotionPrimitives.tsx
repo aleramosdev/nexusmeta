@@ -72,7 +72,7 @@ export function MotionStaggerItem({
           transition: SPRING_SNAPPY,
         },
       }}
-      className={className}
+      className={cn('min-w-0 h-full', className)}
     >
       {children}
     </motion.div>

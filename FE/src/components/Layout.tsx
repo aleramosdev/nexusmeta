@@ -349,8 +349,8 @@ export function Layout({
         {/* Navigation Groups (Only nav scrolls inside fixed rail if viewport is short) */}
         <nav
           aria-label="Navegação do painel"
-          className={`flex-1 min-h-0 px-3 py-4 overflow-y-auto overflow-x-hidden ${
-            sidebarCollapsed ? 'lg:px-0 lg:py-3 lg:space-y-2 lg-no-scrollbar' : 'space-y-5'
+          className={`flex-1 min-h-0 px-3 py-3 overflow-y-auto overflow-x-hidden ${
+            sidebarCollapsed ? 'lg:px-0 lg:py-3 lg:space-y-2 lg-no-scrollbar' : 'space-y-4'
           }`}
         >
           {onOpenOnboarding && (
@@ -435,99 +435,71 @@ export function Layout({
               {sidebarCollapsed && groupIdx > 0 && (
                 <div className="hidden lg:block w-7 mx-auto my-2 border-t border-[var(--border)]/80" aria-hidden="true" />
               )}
-              <AnimatePresence initial={false}>
-                {!isHiddenItems && (
-                  <motion.div
-                    initial={{ opacity: 0, height: 0 }}
-                    animate={{ opacity: 1, height: 'auto' }}
-                    exit={{ opacity: 0, height: 0 }}
-                    transition={{ type: 'spring', stiffness: 380, damping: 32 }}
-                    className="space-y-1 overflow-hidden"
-                  >
-                    {group.items.map((item) => {
-                      const active = activeTab === item.id;
-                      const fullLabel = `${item.step} · ${item.label}`;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          data-collapsed={sidebarCollapsed ? 'true' : undefined}
-                          aria-current={active ? 'page' : undefined}
-                          aria-label={item.badge ? `${fullLabel} (${item.badge})` : fullLabel}
-                          title={sidebarCollapsed ? (item.badge ? `${fullLabel} (${item.badge})` : fullLabel) : undefined}
-                          onClick={() => handleSelect(item.id)}
-                          className={`m-nav-item relative w-full min-h-[40px] flex items-center justify-between px-2.5 py-2 rounded-[10px] text-[13px] cursor-pointer ${
-                            sidebarCollapsed
-                              ? 'lg:w-10 lg:h-10 lg:min-h-[40px] lg:mx-auto lg:justify-center lg:px-0 lg:py-0'
-                              : ''
-                          } ${
-                            active
-                              ? 'text-[var(--foreground)] font-semibold'
-                              : 'text-[var(--muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-secondary)]/60 font-medium'
-                          }`}
-                        >
-                          {active && (
-                            <motion.span
-                              layoutId="studio-sidebar-pill"
-                              transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                              className="absolute inset-0 rounded-[10px] bg-[var(--surface-secondary)] border border-[var(--accent)]/40"
-                            />
-                          )}
-                          <span
-                            className={`relative z-10 flex items-center gap-2 min-w-0 ${
-                              sidebarCollapsed ? 'lg:justify-center lg:gap-0' : ''
+              {group.collapsible ? (
+                <AnimatePresence initial={false}>
+                  {!isHiddenItems && (
+                    <motion.div
+                      initial={{ opacity: 0, height: 0 }}
+                      animate={{ opacity: 1, height: 'auto' }}
+                      exit={{ opacity: 0, height: 0 }}
+                      transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                      className="space-y-1 overflow-hidden"
+                    >
+                      {group.items.map((item) => {
+                        const active = activeTab === item.id;
+                        const fullLabel = `${item.step} · ${item.label}`;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            data-collapsed={sidebarCollapsed ? 'true' : undefined}
+                            aria-current={active ? 'page' : undefined}
+                            aria-label={item.badge ? `${fullLabel} (${item.badge})` : fullLabel}
+                            title={sidebarCollapsed ? (item.badge ? `${fullLabel} (${item.badge})` : fullLabel) : undefined}
+                            onClick={() => handleSelect(item.id)}
+                            className={`m-nav-item relative w-full min-h-[40px] flex items-center justify-between px-2.5 py-2 rounded-[10px] text-[13px] cursor-pointer ${
+                              sidebarCollapsed
+                                ? 'lg:w-10 lg:h-10 lg:min-h-[40px] lg:mx-auto lg:justify-center lg:px-0 lg:py-0'
+                                : ''
+                            } ${
+                              active
+                                ? 'text-[var(--foreground)] font-semibold'
+                                : 'text-[var(--muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-secondary)]/60 font-medium'
                             }`}
                           >
-                            <span
-                              className={`w-5 h-5 rounded-md text-[10px] font-mono font-bold flex items-center justify-center shrink-0 ${
-                                sidebarCollapsed ? 'lg:hidden' : ''
-                              } ${
-                                active
-                                  ? 'bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/35'
-                                  : 'bg-[var(--surface-secondary)] text-[var(--muted)] border border-[var(--border)]'
-                              }`}
-                            >
-                              {item.step}
-                            </span>
-                            <AnimatedIconsax
-                              name={item.icon}
-                              size={18}
-                              variant={active ? 'Bulk' : 'Linear'}
-                              className={active ? 'text-[var(--accent)] shrink-0' : 'shrink-0'}
-                            />
-                            <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{item.label}</span>
-                          </span>
-                          <span className={`relative z-10 flex items-center gap-1.5 shrink-0 ${sidebarCollapsed ? 'lg:contents' : ''}`}>
-                            {item.readiness && (
-                              <span
-                                title={item.readinessTitle}
-                                aria-label={item.readinessTitle}
-                                className={`w-2 h-2 rounded-full shrink-0 ${
-                                  sidebarCollapsed ? 'lg:absolute lg:top-1.5 lg:right-1.5 lg:z-20' : ''
-                                } ${item.readiness === 'ready' ? 'bg-emerald-500' : 'bg-amber-400'}`}
+                            {active && (
+                              <motion.span
+                                layoutId="studio-sidebar-pill"
+                                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                                className="absolute inset-0 rounded-[10px] bg-[var(--surface-secondary)] border border-[var(--accent)]/40"
                               />
                             )}
-                            {item.id === 'reviews' ? (
-                              <>
-                                <span className={sidebarCollapsed ? 'lg:hidden' : 'inline-flex'}>
-                                  <NotificationBadge
-                                    open={pendingReviewCount > 0}
-                                    className="relative z-10 shrink-0"
-                                  >
-                                    <span className="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/35">
-                                      {item.badge}
-                                    </span>
-                                  </NotificationBadge>
-                                </span>
-                                {sidebarCollapsed && pendingReviewCount > 0 && (
-                                  <span
-                                    aria-hidden="true"
-                                    className="hidden lg:flex absolute top-1.5 right-1.5 w-2.5 h-2.5 rounded-full bg-[var(--accent)] ring-2 ring-[var(--surface)] z-20"
-                                  />
-                                )}
-                              </>
-                            ) : (
-                              item.badge && (
+                            <span
+                              className={`relative z-10 flex items-center gap-2 min-w-0 ${
+                                sidebarCollapsed ? 'lg:justify-center lg:gap-0' : ''
+                              }`}
+                            >
+                              <span
+                                className={`w-5 h-5 rounded-md text-[10px] font-mono font-bold flex items-center justify-center shrink-0 ${
+                                  sidebarCollapsed ? 'lg:hidden' : ''
+                                } ${
+                                  active
+                                    ? 'bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/35'
+                                    : 'bg-[var(--surface-secondary)] text-[var(--muted)] border border-[var(--border)]'
+                                }`}
+                              >
+                                {item.step}
+                              </span>
+                              <AnimatedIconsax
+                                name={item.icon}
+                                size={18}
+                                variant={active ? 'Bulk' : 'Linear'}
+                                className={active ? 'text-[var(--accent)] shrink-0' : 'shrink-0'}
+                              />
+                              <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{item.label}</span>
+                            </span>
+                            <span className={`relative z-10 flex items-center gap-1.5 shrink-0 ${sidebarCollapsed ? 'lg:contents' : ''}`}>
+                              {item.badge && (
                                 <>
                                   <span
                                     className={`relative z-10 shrink-0 px-2 py-0.5 text-[11px] font-semibold rounded-md bg-[var(--surface-tertiary)] text-[var(--foreground)] border border-[var(--border)] ${
@@ -539,21 +511,129 @@ export function Layout({
                                   {sidebarCollapsed && (
                                     <span
                                       aria-hidden="true"
-                                      className={`hidden lg:block absolute right-1.5 w-2 h-2 rounded-full bg-[var(--accent)] z-20 ${
-                                        item.readiness ? 'bottom-1.5' : 'top-1.5'
-                                      }`}
+                                      className="hidden lg:block absolute right-1.5 top-1.5 w-2 h-2 rounded-full bg-[var(--accent)] z-20"
                                     />
                                   )}
                                 </>
-                              )
-                            )}
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              ) : (
+                <div className="space-y-1">
+                  {group.items.map((item) => {
+                    const active = activeTab === item.id;
+                    const fullLabel = `${item.step} · ${item.label}`;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        data-collapsed={sidebarCollapsed ? 'true' : undefined}
+                        aria-current={active ? 'page' : undefined}
+                        aria-label={item.badge ? `${fullLabel} (${item.badge})` : fullLabel}
+                        title={sidebarCollapsed ? (item.badge ? `${fullLabel} (${item.badge})` : fullLabel) : undefined}
+                        onClick={() => handleSelect(item.id)}
+                        className={`m-nav-item relative w-full min-h-[40px] flex items-center justify-between px-2.5 py-2 rounded-[10px] text-[13px] cursor-pointer ${
+                          sidebarCollapsed
+                            ? 'lg:w-10 lg:h-10 lg:min-h-[40px] lg:mx-auto lg:justify-center lg:px-0 lg:py-0'
+                            : ''
+                        } ${
+                          active
+                            ? 'text-[var(--foreground)] font-semibold'
+                            : 'text-[var(--muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-secondary)]/60 font-medium'
+                        }`}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="studio-sidebar-pill"
+                            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                            className="absolute inset-0 rounded-[10px] bg-[var(--surface-secondary)] border border-[var(--accent)]/40"
+                          />
+                        )}
+                        <span
+                          className={`relative z-10 flex items-center gap-2 min-w-0 ${
+                            sidebarCollapsed ? 'lg:justify-center lg:gap-0' : ''
+                          }`}
+                        >
+                          <span
+                            className={`w-5 h-5 rounded-md text-[10px] font-mono font-bold flex items-center justify-center shrink-0 ${
+                              sidebarCollapsed ? 'lg:hidden' : ''
+                            } ${
+                              active
+                                ? 'bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/35'
+                                : 'bg-[var(--surface-secondary)] text-[var(--muted)] border border-[var(--border)]'
+                            }`}
+                          >
+                            {item.step}
                           </span>
-                        </button>
-                      );
-                    })}
-                  </motion.div>
-                )}
-              </AnimatePresence>
+                          <AnimatedIconsax
+                            name={item.icon}
+                            size={18}
+                            variant={active ? 'Bulk' : 'Linear'}
+                            className={active ? 'text-[var(--accent)] shrink-0' : 'shrink-0'}
+                          />
+                          <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{item.label}</span>
+                        </span>
+                        <span className={`relative z-10 flex items-center gap-1.5 shrink-0 ${sidebarCollapsed ? 'lg:contents' : ''}`}>
+                          {item.readiness && (
+                            <span
+                              title={item.readinessTitle}
+                              aria-label={item.readinessTitle}
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                sidebarCollapsed ? 'lg:absolute lg:top-1.5 lg:right-1.5 lg:z-20' : ''
+                              } ${item.readiness === 'ready' ? 'bg-emerald-500' : 'bg-amber-400'}`}
+                            />
+                          )}
+                          {item.id === 'reviews' ? (
+                            <>
+                              <span className={sidebarCollapsed ? 'lg:hidden' : 'inline-flex'}>
+                                <NotificationBadge
+                                  open={pendingReviewCount > 0}
+                                  className="relative z-10 shrink-0"
+                                >
+                                  <span className="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/35">
+                                    {item.badge}
+                                  </span>
+                                </NotificationBadge>
+                              </span>
+                              {sidebarCollapsed && pendingReviewCount > 0 && (
+                                <span
+                                  aria-hidden="true"
+                                  className="hidden lg:flex absolute top-1.5 right-1.5 w-2.5 h-2.5 rounded-full bg-[var(--accent)] ring-2 ring-[var(--surface)] z-20"
+                                />
+                              )}
+                            </>
+                          ) : (
+                            item.badge && (
+                              <>
+                                <span
+                                  className={`relative z-10 shrink-0 px-2 py-0.5 text-[11px] font-semibold rounded-md bg-[var(--surface-tertiary)] text-[var(--foreground)] border border-[var(--border)] ${
+                                    sidebarCollapsed ? 'lg:hidden' : ''
+                                  }`}
+                                >
+                                  {item.badge}
+                                </span>
+                                {sidebarCollapsed && (
+                                  <span
+                                    aria-hidden="true"
+                                    className={`hidden lg:block absolute right-1.5 w-2 h-2 rounded-full bg-[var(--accent)] z-20 ${
+                                      item.readiness ? 'bottom-1.5' : 'top-1.5'
+                                    }`}
+                                  />
+                                )}
+                              </>
+                            )
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
             );
           })}
@@ -731,10 +811,10 @@ export function Layout({
                 />
               </button>
               <div className="flex items-center gap-2 text-xs sm:text-[13px] text-[var(--muted)] min-w-0">
-                <span className="hidden sm:inline font-medium truncate max-w-[160px]">
+                <span className="hidden xl:inline font-medium truncate max-w-[150px]">
                   {tenant?.customBrandName || tenant?.name || 'NexusWA'}
                 </span>
-                <span className="hidden sm:inline opacity-40" aria-hidden="true">/</span>
+                <span className="hidden xl:inline opacity-40" aria-hidden="true">/</span>
                 <span className="font-semibold text-[var(--foreground)] truncate">
                   <TextStatesSwap text={currentTitle} />
                 </span>
@@ -744,7 +824,7 @@ export function Layout({
             <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
               {user?.role === 'SUPER_ADMIN' && adminTenants.length > 0 && (
                 <div className="hidden md:flex items-center gap-2">
-                  <span className="text-xs text-[var(--muted)] font-medium">Workspace:</span>
+                  <span className="hidden 2xl:inline text-xs text-[var(--muted)] font-medium">Workspace:</span>
                   <select
                     value={isImpersonating && effectiveTenantId ? effectiveTenantId : ''}
                     onChange={(e) => {
@@ -752,7 +832,7 @@ export function Layout({
                       impersonateTenant(val ? val : null);
                     }}
                     aria-label="Selecionar workspace de cliente"
-                    className="h-9 px-2.5 rounded-[10px] bg-[var(--surface-secondary)] border border-[var(--border)] text-xs text-[var(--foreground)] max-w-[200px] truncate cursor-pointer"
+                    className="h-9 px-2.5 rounded-[10px] bg-[var(--surface-secondary)] border border-[var(--border)] text-xs text-[var(--foreground)] max-w-[165px] xl:max-w-[190px] truncate cursor-pointer"
                     title="Selecionar cliente para administrar o sistema dele (APIs privadas ocultas)"
                   >
                     <option value="">Meu Workspace (Master)</option>
@@ -915,10 +995,10 @@ export function Layout({
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
               key={`${activeTab}:${effectiveTenantId || 'self'}`}
-              initial={{ opacity: 0, y: 10, scale: 0.992 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: -6, scale: 0.994 }}
-              transition={{ type: 'spring', stiffness: 400, damping: 34 }}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, transition: { duration: 0.08 } }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
             >
               {children}
             </motion.div>

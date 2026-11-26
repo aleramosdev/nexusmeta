@@ -656,8 +656,8 @@ echo curl_exec($ch);`;
             <div className="text-xs font-bold uppercase tracking-wider text-[var(--accent)]">
               Cadastrar Novo Chip WhatsApp (Seu Próprio Número)
             </div>
-            <div className="flex flex-wrap items-end gap-3">
-              <div className="flex-1 min-w-[220px]">
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+              <div className="md:col-span-6">
                 <label className="block text-xs font-semibold text-[var(--muted)] mb-1">
                   Apelido do Chip
                 </label>
@@ -670,7 +670,7 @@ echo curl_exec($ch);`;
                 />
                 <FieldHelp>Um nome só para você identificar qual aparelho físico é este no painel.</FieldHelp>
               </div>
-              <div className="w-60">
+              <div className="md:col-span-4">
                 <label className="block text-xs font-semibold text-[var(--muted)] mb-1">
                   Função na Equipe (Hierarquia)
                 </label>
@@ -684,10 +684,12 @@ echo curl_exec($ch);`;
                 </select>
                 <FieldHelp>O primeiro chip conectado deve ser PRIMARY; os próximos WORKER.</FieldHelp>
               </div>
-              <RippleButton onClick={handleAddChip} className="mb-5">
-                <AnimatedIconsax name="add" size={16} />
-                <span>Adicionar Chip</span>
-              </RippleButton>
+              <div className="md:col-span-2 md:pt-5 flex">
+                <RippleButton onClick={handleAddChip} className="w-full">
+                  <AnimatedIconsax name="add" size={16} />
+                  <span>Adicionar Chip</span>
+                </RippleButton>
+              </div>
             </div>
           </AnimatedCard>
 

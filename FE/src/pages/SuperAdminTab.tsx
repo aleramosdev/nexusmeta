@@ -419,10 +419,10 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
         <div>
           <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2.5">
             <AnimatedIconsax name="crown" size={26} className="text-[var(--accent)]" preset="float" />
-            <GradientText text="13 · Painel do Usuário Geral (Administração SaaS)" />
+            <GradientText text="11 · Painel do Usuário Geral (Administração SaaS)" />
           </h1>
           <p className="text-sm text-[var(--muted)]">
-            13.1 · Cadastre novos usuários com ficha completa, gerencie vencimentos e acesse o sistema de qualquer cliente com APIs privadas protegidas.
+            Cadastre novos usuários com ficha completa, gerencie vencimentos e acesse o sistema de qualquer cliente com APIs privadas protegidas.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -626,13 +626,13 @@ export function SuperAdminTab({ onImpersonated }: { onImpersonated: () => void }
                       IA: {t.hasCustomGeminiKey ? 'Chave Própria (oculta)' : `${t.aiUsageCount} msgs`}
                     </div>
                   </td>
-                  <td className="p-3.5">
-                    <div className="flex flex-wrap justify-end gap-1.5">
-                      <RippleButton variant="primary" className="px-2.5 py-1.5" onClick={() => handleImpersonate(t.id)}>
+                  <td className="p-3.5 whitespace-nowrap">
+                    <div className="flex flex-nowrap items-center justify-end gap-1.5">
+                      <RippleButton size="sm" variant="primary" className="px-2.5 py-1.5" onClick={() => handleImpersonate(t.id)}>
                         <AnimatedIconsax name="eye" size={14} />
                         <span>Acessar Sistema</span>
                       </RippleButton>
-                      <RippleButton variant="secondary" className="px-2.5 py-1.5" onClick={() => openEditModal(t)}>
+                      <RippleButton size="sm" variant="secondary" className="px-2.5 py-1.5" onClick={() => openEditModal(t)}>
                         <AnimatedIconsax name="setting" size={14} />
                         <span>Editar</span>
                       </RippleButton>

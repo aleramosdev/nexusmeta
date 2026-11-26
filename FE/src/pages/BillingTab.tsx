@@ -665,7 +665,7 @@ h1{font-size:20px;margin:0 0 8px}table{width:100%;border-collapse:collapse;margi
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">
-            <GradientText text="13 · Assinatura, Planos & Clube VIP Automático" />
+            <GradientText text="09 · Assinatura, Planos & Clube VIP Automático" />
           </h1>
           <p className="text-sm text-[var(--muted)]">
             Gerencie sua licença NexusWA ou crie seus próprios grupos pagos (Clube VIP PIX) com liberação e remoção automáticas.

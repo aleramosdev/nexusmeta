@@ -20,6 +20,35 @@ interface RippleButtonProps {
   title?: string;
 }
 
+const OUTER_LAYOUT_RE =
+  /^(?:(?:sm|md|lg|xl|2xl):)?(?:w-|min-w-|max-w-|flex-1$|flex-auto$|flex-none$|flex-initial$|grow|shrink|basis-|col-span-|row-span-|self-|justify-self-|order-|m-|mx-|my-|mt-|mb-|ml-|mr-|hidden$)/;
+
+function splitButtonLayoutClasses(className?: string): {
+  wrapperClasses: string;
+  innerClasses: string;
+  stretchInner: boolean;
+} {
+  if (!className) return { wrapperClasses: '', innerClasses: '', stretchInner: false };
+  const outer: string[] = [];
+  const inner: string[] = [];
+  let stretchInner = false;
+  for (const token of className.split(/\s+/).filter(Boolean)) {
+    if (OUTER_LAYOUT_RE.test(token)) {
+      outer.push(token);
+      if (/(?:^|:)(?:w-full|flex-1|flex-auto|grow|col-span-)/.test(token)) {
+        stretchInner = true;
+      }
+    } else {
+      inner.push(token);
+    }
+  }
+  return {
+    wrapperClasses: outer.join(' '),
+    innerClasses: inner.join(' '),
+    stretchInner,
+  };
+}
+
 export function RippleButton({
   variant = 'primary',
   size = 'sm',
@@ -43,12 +72,14 @@ export function RippleButton({
       ? 'primary'
       : 'secondary';
 
+  const { wrapperClasses, innerClasses, stretchInner } = splitButtonLayoutClasses(className);
+
   return (
     <motion.span
-      whileHover={disabled ? undefined : { scale: 1.02 }}
-      whileTap={disabled ? undefined : { scale: 0.965 }}
+      whileHover={disabled ? undefined : { y: -1, scale: 1.012 }}
+      whileTap={disabled ? undefined : { scale: 0.97 }}
       transition={{ type: 'spring', stiffness: 460, damping: 28 }}
-      className={cn('inline-flex', className?.includes('w-full') && 'w-full')}
+      className={cn('inline-flex', wrapperClasses)}
     >
       <Button
         type={type}
@@ -62,12 +93,13 @@ export function RippleButton({
         }}
         aria-label={title}
         className={cn(
-          'm-btn font-semibold rounded-[10px]',
+          'font-semibold rounded-[10px] transition-colors',
+          stretchInner && 'w-full',
           variant === 'secondary' &&
             'bg-[var(--surface-secondary)] hover:bg-[var(--surface-tertiary)] text-[var(--foreground)] border border-[var(--border)]',
           variant === 'violet' &&
             'bg-[var(--foreground)] text-[var(--background)] hover:opacity-90',
-          className
+          innerClasses
         )}
       >
         {children}
@@ -91,12 +123,14 @@ export function LiquidButton({
   disabled?: boolean;
   type?: 'button' | 'submit' | 'reset';
 }) {
+  const { wrapperClasses, innerClasses, stretchInner } = splitButtonLayoutClasses(className);
+
   return (
     <motion.span
-      whileHover={disabled ? undefined : { scale: 1.02 }}
-      whileTap={disabled ? undefined : { scale: 0.965 }}
+      whileHover={disabled ? undefined : { y: -1, scale: 1.012 }}
+      whileTap={disabled ? undefined : { scale: 0.97 }}
       transition={{ type: 'spring', stiffness: 460, damping: 28 }}
-      className={cn('inline-flex', className?.includes('w-full') && 'w-full')}
+      className={cn('inline-flex', wrapperClasses)}
     >
       <Button
         type={type}
@@ -108,8 +142,9 @@ export function LiquidButton({
           onPress?.();
         }}
         className={cn(
-          'm-btn font-semibold rounded-[10px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-secondary)] text-[var(--foreground)]',
-          className
+          'font-semibold rounded-[10px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-secondary)] text-[var(--foreground)] transition-colors',
+          stretchInner && 'w-full',
+          innerClasses
         )}
       >
         {children}
