@@ -408,6 +408,8 @@ export interface GroupConfig {
     enabled: boolean;
     allowAdminWebLink: boolean;
     allowMemberWebLink: boolean;
+    menuStyle?: 'native_buttons' | 'poll_menu' | 'clean_card';
+    welcomeCardSubtitle?: string;
   };
   stickerStyleDefault?: StickerModelStyle;
   allowAiStickerCommandsForMembers?: boolean;

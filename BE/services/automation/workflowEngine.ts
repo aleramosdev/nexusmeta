@@ -69,7 +69,7 @@ export const WORKFLOW_NODE_CATALOG = [
   { type: 'security.add_whitelist', category: 'security', label: 'Adicionar à Lista Branca Universal', defaultConfig: { reason: 'Liberado via fluxo n8n' } },
   { type: 'security.create_review', category: 'security', label: 'Enviar para Revisão Manual Admins', defaultConfig: { reason: 'Verificação automática solicitada pelo fluxo' } },
   // INTEGRACOES
-  { type: 'http.request', category: 'integration', label: 'HTTP Request (API Externa / CRM)', defaultConfig: { method: 'POST', url: 'https://', bodyTemplate: '{"event":"{{triggerType}}","sender":"{{senderName}}","group":"{{groupName}}","text":"{{text}}"}' } },
+  { type: 'http.request', category: 'integration', label: 'HTTP Request (API Externa / Planilha)', defaultConfig: { method: 'POST', url: 'https://', bodyTemplate: '{"event":"{{triggerType}}","sender":"{{senderName}}","group":"{{groupName}}","text":"{{text}}"}' } },
   { type: 'omnichannel.send_telegram', category: 'integration', label: 'Enviar p/ Telegram (Omnichannel)', defaultConfig: { channelId: '', chatId: '', message: '[NexusWA] {{senderName}}: {{text}}' } },
   { type: 'omnichannel.send_discord', category: 'integration', label: 'Enviar Embed p/ Discord', defaultConfig: { channelId: '', title: 'Alerta NexusWA', message: '{{senderName}} em {{groupName}}: {{text}}' } },
   { type: 'log.audit', category: 'integration', label: 'Registrar nos Logs Gerais', defaultConfig: { title: 'Fluxo n8n executado para {{senderName}}' } },
@@ -134,16 +134,16 @@ export const WORKFLOW_TEMPLATES = [
     ],
   },
   {
-    id: 'tpl-vip-join-crm-sync',
+    id: 'tpl-vip-join-webhook-sync',
     category: 'Onboarding & Histórico',
     difficulty: 'Intermediário',
-    name: '4. Registrar Novo Membro no CRM + Enviar Regras',
-    description: 'Envia os dados de quem entrou no grupo para seu CRM/Planilha via HTTP e publica as regras no privado.',
-    howToUse: 'Troque a URL no nó "Registrar Lead CRM" pelo endereço Webhook do seu CRM ou Planilha.',
+    name: '4. Registrar Novo Membro em Planilha/API + Enviar Regras',
+    description: 'Envia os dados de quem entrou no grupo para sua Planilha ou API Externa via HTTP e publica as regras no privado.',
+    howToUse: 'Troque a URL no nó "Registrar Membro" pelo endereço Webhook da sua Planilha ou servidor.',
     triggerType: 'trigger.member_join',
     nodes: [
       { id: 'n1', type: 'trigger.member_join', category: 'trigger', label: 'Membro Entrou', x: 60, y: 140, config: {} },
-      { id: 'n2', type: 'http.request', category: 'integration', label: 'Registrar Lead CRM', x: 340, y: 70, config: { method: 'POST', url: 'https://seu-crm.com/api/leads', bodyTemplate: '{"nome":"{{senderName}}","telefone":"{{senderPhone}}","grupo":"{{groupName}}"}' } },
+      { id: 'n2', type: 'http.request', category: 'integration', label: 'Registrar Membro', x: 340, y: 70, config: { method: 'POST', url: 'https://seu-servidor.com/api/membros', bodyTemplate: '{"nome":"{{senderName}}","telefone":"{{senderPhone}}","grupo":"{{groupName}}"}' } },
       { id: 'n3', type: 'wa.send_text', category: 'whatsapp', label: 'Enviar Regras no PV', x: 340, y: 220, config: { target: 'sender_pv', message: 'Oi {{senderName}}, aqui estao as regras do {{groupName}}: 1) Sem links externos; 2) Respeito acima de tudo.' } },
     ],
     edges: [
@@ -172,17 +172,17 @@ export const WORKFLOW_TEMPLATES = [
 
   // === 2. MODERAÇÃO & SEGURANÇA UNIVERSAL ===
   {
-    id: 'tpl-uncertain-admin-crm',
+    id: 'tpl-uncertain-admin-webhook',
     category: 'Moderação & Segurança',
     difficulty: 'Intermediário',
-    name: '6. Escalar Dúvida do Bot + Auditoria & CRM',
+    name: '6. Escalar Dúvida do Bot + Auditoria & Webhook',
     description: 'Quando o bot fica em dúvida sobre figurinha/imagem/link suspeito, registra nos logs e dispara webhook para sua equipe externa.',
-    howToUse: 'Configure a URL do webhook no nó "Notificar CRM" caso deseje receber alertas também fora do WhatsApp.',
+    howToUse: 'Configure a URL do webhook no nó "Notificar Equipe" caso deseje receber alertas também fora do WhatsApp.',
     triggerType: 'trigger.review_needed',
     nodes: [
       { id: 'n1', type: 'trigger.review_needed', category: 'trigger', label: 'Bot em Dúvida', x: 60, y: 120, config: {} },
       { id: 'n2', type: 'log.audit', category: 'integration', label: 'Gravar Auditoria', x: 340, y: 60, config: { title: 'Alerta n8n: ticket {{ticketCode}} enviado para staff' } },
-      { id: 'n3', type: 'http.request', category: 'integration', label: 'Notificar CRM', x: 340, y: 200, config: { method: 'POST', url: 'https://seu-crm.com/webhook/revisao', bodyTemplate: '{"ticket":"{{ticketCode}}","sender":"{{senderName}}","reason":"{{reason}}"}' } },
+      { id: 'n3', type: 'http.request', category: 'integration', label: 'Notificar Equipe', x: 340, y: 200, config: { method: 'POST', url: 'https://seu-painel.com/webhook/revisao', bodyTemplate: '{"ticket":"{{ticketCode}}","sender":"{{senderName}}","reason":"{{reason}}"}' } },
     ],
     edges: [
       { id: 'e1', source: 'n1', target: 'n2', sourceHandle: 'output' },
@@ -317,7 +317,7 @@ export const WORKFLOW_TEMPLATES = [
     id: 'tpl-ai-triage-complaint',
     category: 'IA & Atendimento',
     difficulty: 'Intermediário',
-    name: '13. Triagem de Reclamação / Cancelamento (IA + CRM)',
+    name: '13. Triagem de Reclamação / Cancelamento (IA + Alerta)',
     description: 'Detecta mensagens de insatisfação ("reclamação", "procon", "reembolso"), acalma o usuário com IA no PV e avisa seu gerente via Webhook.',
     howToUse: 'Coloque a URL do seu sistema ou Slack/Discord no nó "Alertar Gerência".',
     triggerType: 'trigger.whatsapp_message',
@@ -472,10 +472,10 @@ export const WORKFLOW_TEMPLATES = [
     ],
   },
 
-  // === 5. VENDAS, CRM, PAGAMENTOS & WEBHOOKS ===
+  // === 5. VENDAS, PAGAMENTOS & WEBHOOKS ===
   {
     id: 'tpl-inbound-hotmart-welcome',
-    category: 'Vendas, CRM & Webhooks',
+    category: 'Vendas, Pagamentos & Webhooks',
     difficulty: 'Intermediário',
     name: '21. Hotmart / Kiwify Compra Aprovada -> Boas-Vindas VIP PV',
     description: 'Recebe o webhook externo da sua plataforma de pagamento (Hotmart, Kiwify, Eduzz) e envia no WhatsApp do comprador os links de acesso.',
@@ -495,7 +495,7 @@ export const WORKFLOW_TEMPLATES = [
   },
   {
     id: 'tpl-payment-approved-notify',
-    category: 'Vendas, CRM & Webhooks',
+    category: 'Vendas, Pagamentos & Webhooks',
     difficulty: 'Iniciante',
     name: '22. Notificar Cliente Quando Pagamento Atualizar',
     description: 'Quando o status de pagamento mudar no sistema, envia aviso imediato no privado do cliente e grava auditoria.',
@@ -513,7 +513,7 @@ export const WORKFLOW_TEMPLATES = [
   },
   {
     id: 'tpl-google-sheets-leads',
-    category: 'Vendas, CRM & Webhooks',
+    category: 'Vendas, Pagamentos & Webhooks',
     difficulty: 'Intermediário',
     name: '23. Exportar Mensagens de Interesse para Google Sheets / Make',
     description: 'Sempre que alguém escrever "#quero" ou "interesse" no grupo, salva o nome, telefone e mensagem na sua planilha ou Make/Zapier.',
@@ -533,7 +533,7 @@ export const WORKFLOW_TEMPLATES = [
   },
   {
     id: 'tpl-inbound-erp-invoice-reminder',
-    category: 'Vendas, CRM & Webhooks',
+    category: 'Vendas, Pagamentos & Webhooks',
     difficulty: 'Avançado',
     name: '24. Cobrança / Lembrete de Boleto vindo do ERP (Inbound)',
     description: 'Seu ERP dispara um Webhook Inbound com nome e telefone e o NexusWA envia um lembrete amigável no privado com pausa humana.',

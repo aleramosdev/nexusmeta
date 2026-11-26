@@ -320,6 +320,8 @@ export function createDefaultGroupConfig(): GroupConfig {
       enabled: true,
       allowAdminWebLink: true,
       allowMemberWebLink: false,
+      menuStyle: 'native_buttons',
+      welcomeCardSubtitle: '',
     },
     stickerStyleDefault: 'die_cut_clean',
     allowAiStickerCommandsForMembers: false,

@@ -191,12 +191,13 @@ export function OverviewTab({
       target: { subTab: 'lists' },
     },
     {
-      label: '08 · Workflows n8n & Hooks',
+      label: '08 · Integrações & Fluxos',
       value: <NumberPopIn value={auto?.workflowsActive ?? 0} />,
       suffix: `/ ${auto?.workflowsTotal ?? 0} fluxos`,
       hint: `${auto?.outboundWebhooksActive ?? 0} webhooks saída • ${auto?.scheduledMessagesActive ?? 0} agendas`,
       icon: 'cpu',
-      tab: 'workflows',
+      tab: 'integrations',
+      target: { subTab: 'workflows' },
     },
   ];
 
@@ -211,11 +212,12 @@ export function OverviewTab({
     { label: 'Anti-Link', count: pb?.antiLinkEnabled ?? 0, icon: 'link', tab: 'groups', target: { filter: 'ADMIN' } },
     { label: 'Anti-Flood', count: pb?.antiFloodEnabled ?? 0, icon: 'flash', tab: 'reviews', target: { subTab: 'shields' } },
     { label: 'Anti-Raid', count: pb?.antiRaidEnabled ?? 0, icon: 'shieldSecurity', tab: 'reviews', target: { subTab: 'shields' } },
-    { label: 'Apresentação', count: pb?.presentationEnabled ?? 0, icon: 'userTick', tab: 'presentations' },
+    { label: 'Apresentação', count: pb?.presentationEnabled ?? 0, icon: 'userTick', tab: 'reviews', target: { subTab: 'presentations' } },
     { label: 'Modo Noturno', count: pb?.nightModeEnabled ?? 0, icon: 'moon', tab: 'groups', target: { filter: 'ADMIN' } },
     { label: 'IA nos Grupos', count: pb?.aiEnabled ?? 0, icon: 'magic', tab: 'ai' },
-    { label: 'Bloqueio DDI', count: pb?.blockInternational ?? 0, icon: 'global', tab: 'blacklist' },
-    { label: 'Blacklist Univ.', count: pb?.enforceBlacklist ?? 0, icon: 'shieldCross', tab: 'blacklist' },
+    { label: 'PDFs & Estudos', count: grpAdmin, icon: 'book', tab: 'library_studies' },
+    { label: 'Bloqueio DDI', count: pb?.blockInternational ?? 0, icon: 'global', tab: 'reviews', target: { subTab: 'lists' } },
+    { label: 'Blacklist Univ.', count: pb?.enforceBlacklist ?? 0, icon: 'shieldCross', tab: 'reviews', target: { subTab: 'lists' } },
     { label: 'Modo X9', count: pb?.x9Enabled ?? 0, icon: 'eye', tab: 'groups', target: { filter: 'ADMIN' } },
     { label: 'Economia Gold', count: pb?.economyEnabled ?? 0, icon: 'coin', tab: 'groups', target: { filter: 'ADMIN' } },
   ];

@@ -175,25 +175,30 @@ const SEO_BY_TAB: Record<AppTab, { title: string; description: string }> = {
     description:
       'Crie fluxos visuais no estilo n8n sem escrever código com gatilhos de WhatsApp, nós de condição, IA com cache e ações em grupo.',
   },
+  library_studies: {
+    title: '05 · Biblioteca de PDFs & Estudos Interativos',
+    description:
+      'Gerencie bibliotecas e pastas do Google Drive (com subpastas e atalhos), teste buscas de PDFs em tempo real e publique estudos interativos nos grupos.',
+  },
+  integrations: {
+    title: 'Avançado · Integrações, Webhooks, n8n & MCP',
+    description:
+      'Central unificada de integrações técnicas: Webhooks HMAC-SHA256, Chaves API, Automações Visuais n8n, Ponte Telegram/Discord e Servidores MCP.',
+  },
   posts: {
-    title: '07 · Central de Postagens, Cliques & Cloner de Ofertas',
+    title: '08 · Central de Postagens, Cliques & Cloner de Ofertas',
     description:
       'Crie listas de postagem multi-grupo, rastreie cliques (/r/codigo) com Teste A/B, clone ofertas trocando links de afiliado e publique no Status WhatsApp.',
   },
-  crm: {
-    title: '08 · CRM 360° de Leads & Handoff IA ↔ Humano',
-    description:
-      'Funil Kanban de atendimento, ficha 360° com grupos/Trust Score/VIP, respostas rápidas (/macros) e pausa inteligente da IA durante atendimento humano.',
-  },
   omnichannel: {
-    title: '09 · Ponte Omnichannel (WhatsApp ↔ Telegram & Discord)',
+    title: 'Ponte Omnichannel (WhatsApp ↔ Telegram & Discord)',
     description:
       'Espelhe grupos do WhatsApp com Bots do Telegram e Webhooks do Discord em tempo real, com alertas de Staff e segredos criptografados.',
   },
   webhooks: {
-    title: '08 · Webhooks HMAC & API de Integração',
+    title: 'Webhooks HMAC & API de Integração',
     description:
-      'Receba webhooks assinados em tempo real (Outbound) ou dispare mensagens e ações de CRM/checkout externo (Inbound) com HMAC-SHA256.',
+      'Receba webhooks assinados em tempo real (Outbound) ou dispare mensagens e ações de sistemas externos (Inbound) com HMAC-SHA256.',
   },
   logs: {
     title: '09 · Logs Gerais & Auditoria SSE',

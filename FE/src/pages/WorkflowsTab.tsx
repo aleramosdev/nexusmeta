@@ -450,7 +450,7 @@ export function WorkflowsTab() {
 
       <GuideBanner
         title="Como usar o Construtor Visual n8n do NexusWA (Guia Passo a Passo)"
-        summary="Aqui você cria automações visuais estilo Lego sem escrever código: escolha um Gatilho (ex: Membro Entrou), adicione condições e defina o que o bot faz (enviar histórico, responder com IA ou avisar seu CRM)."
+        summary="Aqui você cria automações visuais sem escrever código: escolha um Gatilho (ex: Membro Entrou), adicione condições e defina o que o bot faz (enviar histórico, responder com IA ou chamar uma API externa)."
         steps={[
           {
             title: '1. Comece por um Template Pronto',

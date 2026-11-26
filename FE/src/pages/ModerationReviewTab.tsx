@@ -14,11 +14,12 @@ import {
   ModerationListsPanel,
   ModerationPresentationsPanel,
 } from '@/components/ModerationListsAndPresentationsPanels';
+import { SecurityAndReportsPanel } from '@/components/groups/SecurityAndReportsPanel';
 import { useAuth } from '@/context/AuthContext';
 import { apiFetch } from '@/services/api';
 import type { AppTab, Community, DeepNavigationTarget, WhatsAppGroup } from '@/types';
 
-type ModerationSubTab = 'reviews' | 'presentations' | 'lists' | 'penalties' | 'hashes';
+type ModerationSubTab = 'reviews' | 'reports_owners' | 'presentations' | 'lists' | 'penalties' | 'hashes';
 
 interface ReviewStats {
   totalHashes: number;
@@ -97,6 +98,8 @@ export function ModerationReviewTab({
       setSubTab('hashes');
     } else if (initialTarget.subTab === 'penalties' || initialTarget.subTab === 'shields') {
       setSubTab('penalties');
+    } else if (initialTarget.subTab === 'reports' || initialTarget.subTab === 'reports_owners' || initialTarget.subTab === 'security') {
+      setSubTab('reports_owners');
     } else if (initialTarget.subTab === 'reviews') {
       setSubTab('reviews');
       if (
@@ -235,6 +238,7 @@ export function ModerationReviewTab({
           onChange={setSubTab}
           tabs={[
             { id: 'reviews', label: `Triagem Mídias (${stats?.pendingReviews || 0})`, icon: 'clock' },
+            { id: 'reports_owners', label: 'Denúncias & Donos', icon: 'warning' },
             { id: 'presentations', label: `Apresentações (${pendingPresCount})`, icon: 'userTick' },
             { id: 'lists', label: `Listas, DDD & DDI (${totalProtectionRules})`, icon: 'shieldCross' },
             { id: 'penalties', label: `Mutes & Blindagem (${mutes.length + strikes.length})`, icon: 'volumeSlash' },
@@ -543,6 +547,10 @@ export function ModerationReviewTab({
       )}
 
       {/* SUB-ABA 5: BANCO DE HASHES (SHA-256 & PERCEPTUAL DHASH) */}
+      {subTab === 'reports_owners' && (
+        <SecurityAndReportsPanel onFeedback={(fb) => setFeedback(fb)} />
+      )}
+
       {subTab === 'hashes' && (
         <div className="rounded-2xl bg-[var(--surface)] border border-[var(--border)] p-5 space-y-3">
           <div className="text-sm font-bold text-[var(--foreground)]">

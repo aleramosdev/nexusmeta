@@ -20,7 +20,7 @@ import { AnimatedIconsax } from '@/components/icons/AnimatedIconsax';
 import { FieldHelp, GuideBanner } from '@/components/HelpGuide';
 import type { DeepNavigationTarget, WhatsAppInstance } from '@/types';
 
-type SubTab = 'fleet' | 'explorer' | 'keys';
+type SubTab = 'fleet' | 'explorer';
 type SnippetLang = 'curl' | 'node' | 'python' | 'php';
 
 export function MultiChipTab({
@@ -30,15 +30,14 @@ export function MultiChipTab({
   initialTarget?: DeepNavigationTarget | null;
   onConsumeTarget?: () => void;
 } = {}) {
-  const { lastInstanceEvent, multiChipProgress, isImpersonating, tenant, plan } = useAuth();
+  const { lastInstanceEvent, multiChipProgress, tenant, plan } = useAuth();
   const [instances, setInstances] = useState<WhatsAppInstance[]>([]);
   const [groups, setGroups] = useState<Array<{ groupJid: string; name: string }>>([]);
-  const [apiAccessRestricted, setApiAccessRestricted] = useState(false);
   const [subTab, setSubTab] = useState<SubTab>('fleet');
 
   useEffect(() => {
     if (!initialTarget) return;
-    if (initialTarget.subTab === 'fleet' || initialTarget.subTab === 'explorer' || initialTarget.subTab === 'keys') {
+    if (initialTarget.subTab === 'fleet' || initialTarget.subTab === 'explorer') {
       setSubTab(initialTarget.subTab);
     }
     onConsumeTarget?.();
@@ -102,28 +101,16 @@ export function MultiChipTab({
   const [sendingTest, setSendingTest] = useState(false);
   const [snippetLang, setSnippetLang] = useState<SnippetLang>('curl');
 
-  // Gateway API Keys & Fast Webhooks
-  const [webhooks, setWebhooks] = useState<any[]>([]);
-  const [apiKeys, setApiKeys] = useState<any[]>([]);
-  const [whName, setWhName] = useState('');
-  const [whUrl, setWhUrl] = useState('');
-  const [keyName, setKeyName] = useState('');
-  const [revealedKey, setRevealedKey] = useState<string | null>(null);
-
   const loadAll = async () => {
     try {
-      const [instRes, gwRes, grpRes] = await Promise.all([
+      const [instRes, grpRes] = await Promise.all([
         apiFetch<{ instances: WhatsAppInstance[] }>('/api/instances'),
-        apiFetch<{ webhooks: any[]; apiKeys: any[]; apiAccessRestricted?: boolean }>('/api/instances/gateway/config'),
         apiFetch<{ groups: Array<{ groupJid: string; name: string }> }>('/api/groups').catch(() => ({
           groups: [],
         })),
       ]);
       const instList = instRes.instances || [];
       setInstances(instList);
-      setWebhooks(gwRes.webhooks || []);
-      setApiKeys(gwRes.apiKeys || []);
-      setApiAccessRestricted(Boolean(gwRes.apiAccessRestricted));
       setGroups(grpRes.groups || []);
       if (!testChipId && instList.length > 0) {
         const connected = instList.find((i) => i.status === 'connected') || instList[0];
@@ -405,7 +392,7 @@ export function MultiChipTab({
   };
 
   const baseUrl = typeof window !== 'undefined' ? window.location.origin : 'https://seu-servidor.com';
-  const activeKeyHint = revealedKey || 'SUA_CHAVE_AQUI_GERADA_NA_ABA_CHAVES';
+  const activeKeyHint = 'SUA_CHAVE_API_EM_AVANCADO_INTEGRACOES';
 
   const getSnippet = (lang: SnippetLang) => {
     const dest = testTarget.trim() || '5511999998888';
@@ -475,14 +462,7 @@ echo curl_exec($ch);`;
             variant={subTab === 'explorer' ? 'primary' : 'secondary'}
             onPress={() => setSubTab('explorer')}
           >
-            02.2 Testador Ao Vivo & API
-          </Button>
-          <Button
-            size="sm"
-            variant={subTab === 'keys' ? 'primary' : 'secondary'}
-            onPress={() => setSubTab('keys')}
-          >
-            02.3 Chaves REST & Webhooks
+            02.2 Testador Ao Vivo &amp; API
           </Button>
           <RippleButton variant="secondary" onClick={loadAll}>
             <AnimatedIconsax name="refresh" size={16} />
@@ -1137,175 +1117,12 @@ echo curl_exec($ch);`;
               </div>
               <FieldHelp>
                 Autentique qualquer chamada usando o header <code>x-api-key: SUA_CHAVE</code> (ou{' '}
-                <code>Authorization: Bearer SUA_CHAVE</code>). Crie chaves na aba "Chaves REST & Webhooks Rápidos".
+                <code>Authorization: Bearer SUA_CHAVE</code>). Crie suas chaves REST em{' '}
+                <strong>Avançado &rarr; Integrações &amp; API &rarr; Chaves API Gateway</strong>.
               </FieldHelp>
             </div>
           </AnimatedCard>
         </div>
-      )}
-
-      {/* === SUB-ABA 3: CHAVES REST & WEBHOOKS RÁPIDOS === */}
-      {subTab === 'keys' && (
-        <>
-          {isImpersonating || apiAccessRestricted ? (
-            <AnimatedCard className={`p-6 ${cardBg} flex items-center gap-3 text-xs text-[var(--muted)]`}>
-              <AnimatedIconsax name="shieldSecurity" size={20} className="text-[var(--accent)] shrink-0" />
-              <span>
-                APIs Gateway e Webhooks privados do cliente ficam ocultos e bloqueados durante o acesso administrativo por segurança.
-              </span>
-            </AnimatedCard>
-          ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <AnimatedCard className={`p-6 ${cardBg} space-y-4`}>
-                <div className="flex items-center gap-2 font-bold">
-                  <AnimatedIconsax name="key" size={20} color="#34d399" preset="wiggle" />
-                  <span>OpenWA API Keys (REST Gateway)</span>
-                </div>
-                <FieldHelp>
-                  Use uma chave API se outro sistema seu (ERP, loja, n8n externo ou site) quiser pedir para o NexusWA enviar mensagens no WhatsApp via HTTP.
-                </FieldHelp>
-                {revealedKey && (
-                  <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 space-y-2 text-xs">
-                    <div className="font-bold text-emerald-300">Chave gerada (copie e guarde agora):</div>
-                    <div className="flex items-center justify-between gap-2 bg-[var(--field-background)] p-2 rounded-lg font-mono">
-                      <span className="truncate">{revealedKey}</span>
-                      <CopyButton content={revealedKey} label="Copiar" />
-                    </div>
-                  </div>
-                )}
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={keyName}
-                    onChange={(e) => setKeyName(e.target.value)}
-                    placeholder="Nome da aplicação (ex: Meu Site / ERP)"
-                    className="flex-1 px-3 py-2 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-xs text-[var(--foreground)]"
-                  />
-                  <RippleButton
-                    onClick={async () => {
-                      setMessage(null);
-                      try {
-                        const res = await apiFetch<{ rawKey: string }>('/api/instances/gateway/api-keys', {
-                          method: 'POST',
-                          body: JSON.stringify({ name: keyName || 'OpenWA REST Key' }),
-                        });
-                        setRevealedKey(res.rawKey);
-                        setKeyName('');
-                        await loadAll();
-                        setMessage({ type: 'ok', text: 'Chave API OpenWA gravada no banco de dados com sucesso!' });
-                      } catch (err: any) {
-                        setMessage({ type: 'err', text: err?.message || 'Erro ao gerar chave API OpenWA.' });
-                      }
-                    }}
-                  >
-                    <span>Gerar Chave</span>
-                  </RippleButton>
-                </div>
-                <div className="space-y-2">
-                  {apiKeys.map((k) => (
-                    <div
-                      key={k.id}
-                      className="flex items-center justify-between p-2.5 rounded-xl bg-[var(--surface-secondary)]/70 border border-[var(--border)] text-xs"
-                    >
-                      <div>
-                        <span className="font-semibold">{k.name}</span>
-                        <span className="ml-2 font-mono text-[var(--muted)]">{k.keyPrefix}</span>
-                      </div>
-                      <IconButton
-                        icon="trash"
-                        tone="rose"
-                        onClick={async () => {
-                          try {
-                            await apiFetch(`/api/instances/gateway/api-keys/${k.id}`, { method: 'DELETE' });
-                            await loadAll();
-                          } catch (err: any) {
-                            setMessage({ type: 'err', text: err?.message || 'Erro ao remover chave.' });
-                          }
-                        }}
-                      />
-                    </div>
-                  ))}
-                </div>
-              </AnimatedCard>
-
-              <AnimatedCard className={`p-6 ${cardBg} space-y-4`}>
-                <div className="flex items-center gap-2 font-bold">
-                  <AnimatedIconsax name="link" size={20} color="#22d3ee" preset="wiggle" />
-                  <span>Webhooks Rápidos em Tempo Real</span>
-                </div>
-                <FieldHelp>
-                  Cadastre aqui uma URL que deve ser avisada instantaneamente sempre que algo acontecer nos chips. Para templates prontos, filtros por evento e histórico com Replay, abra também a aba "Webhooks & Gateway".
-                </FieldHelp>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <input
-                    type="text"
-                    value={whName}
-                    onChange={(e) => setWhName(e.target.value)}
-                    placeholder="Nome"
-                    className="px-3 py-2 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-xs text-[var(--foreground)]"
-                  />
-                  <input
-                    type="url"
-                    value={whUrl}
-                    onChange={(e) => setWhUrl(e.target.value)}
-                    placeholder="https://endpoint.com/webhook"
-                    className="sm:col-span-2 px-3 py-2 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-xs text-[var(--foreground)]"
-                  />
-                </div>
-                <RippleButton
-                  variant="secondary"
-                  onClick={async () => {
-                    if (!whUrl.trim()) {
-                      setMessage({ type: 'err', text: 'Informe a URL do Webhook antes de salvar.' });
-                      return;
-                    }
-                    setMessage(null);
-                    try {
-                      await apiFetch('/api/instances/gateway/webhooks', {
-                        method: 'POST',
-                        body: JSON.stringify({ name: whName || 'Webhook', url: whUrl }),
-                      });
-                      setWhName('');
-                      setWhUrl('');
-                      await loadAll();
-                      setMessage({ type: 'ok', text: 'Webhook salvo no banco de dados com sucesso!' });
-                    } catch (err: any) {
-                      setMessage({ type: 'err', text: err?.message || 'Erro ao salvar Webhook.' });
-                    }
-                  }}
-                >
-                  <AnimatedIconsax name="add" size={16} />
-                  <span>Salvar Webhook</span>
-                </RippleButton>
-                <div className="space-y-2">
-                  {webhooks.map((w) => (
-                    <div
-                      key={w.id}
-                      className="flex items-center justify-between p-2.5 rounded-xl bg-[var(--surface-secondary)]/70 border border-[var(--border)] text-xs"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-semibold">{w.name}</div>
-                        <div className="text-[var(--muted)] truncate">{w.url}</div>
-                      </div>
-                      <IconButton
-                        icon="trash"
-                        tone="rose"
-                        onClick={async () => {
-                          try {
-                            await apiFetch(`/api/instances/gateway/webhooks/${w.id}`, { method: 'DELETE' });
-                            await loadAll();
-                          } catch (err: any) {
-                            setMessage({ type: 'err', text: err?.message || 'Erro ao remover webhook.' });
-                          }
-                        }}
-                      />
-                    </div>
-                  ))}
-                </div>
-              </AnimatedCard>
-            </div>
-          )}
-        </>
       )}
 
       {/* Dialog de QR Code */}

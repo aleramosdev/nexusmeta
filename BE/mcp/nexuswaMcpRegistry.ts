@@ -9,7 +9,6 @@ import { postsRepository } from '../repositories/postsRepository.js';
 import { reportsRepository } from '../repositories/reportsRepository.js';
 import { tenantRepository } from '../repositories/tenantRepository.js';
 import { vipClubRepository } from '../repositories/vipClubRepository.js';
-import { crmRepository } from '../repositories/crmRepository.js';
 import {
   generateGroupCoverImage,
   STICKER_MODEL_CATALOG,
@@ -427,7 +426,7 @@ export function buildNexusWaMcpManifests(): McpServerManifest[] {
     },
   ];
 
-  // 6. MCP GROWTH, CLUBE VIP, CRM, OMNICHANNEL, NEXUSMIND & ANALYTICS (v3)
+  // 6. MCP GROWTH, CLUBE VIP, OMNICHANNEL, NEXUSMIND & ANALYTICS (v3)
   const growthMindTools: McpToolDefinition[] = [
     {
       name: 'audit_vip_and_clicks',
@@ -503,16 +502,14 @@ export function buildNexusWaMcpManifests(): McpServerManifest[] {
       inputSchema: { type: 'object', properties: { tenantId: { type: 'string' } } },
       handler: async (args, ctx) => {
         const tenantId = requireTenantId(args, ctx);
-        const [dashboard, crmContacts, channels, bridges] = await Promise.all([
+        const [dashboard, channels, bridges] = await Promise.all([
           analyticsService.getExecutiveDashboard(tenantId, 30),
-          crmRepository.listContacts({ tenantId, limit: 200 }),
           omnichannelRepository.listChannels(tenantId),
           omnichannelRepository.listBridges(tenantId),
         ]);
         return {
           totals: dashboard.totals,
           bestPostingHours: dashboard.bestPostingHours,
-          crmContactsCount: crmContacts.length,
           omnichannelChannels: channels.length,
           omnichannelBridges: bridges.length,
         };
@@ -563,9 +560,9 @@ export function buildNexusWaMcpManifests(): McpServerManifest[] {
     },
     {
       id: 'nexuswa-growth-mind-mcp',
-      name: 'NexusWA Clube VIP, CRM, Omnichannel & NexusMind MCP',
+      name: 'NexusWA Clube VIP, Omnichannel & NexusMind MCP',
       version: '3.0.0',
-      description: 'Clube VIP PIX, Cliques/A-B, Cloner de Ofertas, CRM Kanban, Telegram/Discord, NexusMind IA (Memória/Memes) e Analytics 24x7.',
+      description: 'Clube VIP PIX, Cliques/A-B, Cloner de Ofertas, Telegram/Discord, NexusMind IA (Memória/Memes) e Analytics 24x7.',
       scriptPath: runnerScriptPath,
       tools: growthMindTools,
     },

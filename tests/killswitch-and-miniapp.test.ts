@@ -45,6 +45,7 @@ vi.mock('../BE/services/audit/logService.js', () => ({
 
 vi.mock('../BE/services/whatsapp/sendQueue.js', () => ({
   sendQueue: {
+    enqueue: vi.fn(async (_inst: string, fn: () => Promise<any>) => await fn()),
     sendHumanizedText: vi.fn(async (_inst: string, _sock: any, to: string, text: string) => {
       const key = { id: `msg-${mockStore.sentMessages.length + 1}`, remoteJid: to, fromMe: true };
       mockStore.sentMessages.push({ to, text });
@@ -61,6 +62,10 @@ vi.mock('../BE/services/whatsapp/sendQueue.js', () => ({
 import { botSafetyGuardService } from '../BE/services/whatsapp/botSafetyGuardService.js';
 import { miniAppTokenService } from '../BE/services/security/miniAppTokenService.js';
 import { interactiveMenuService, type MenuExecContext } from '../BE/services/whatsapp/interactiveMenuService.js';
+import {
+  buildNativeFlowInteractiveMessage,
+  sendInteractiveCard,
+} from '../BE/services/whatsapp/whatsappInteractiveSender.js';
 
 function makeTestGroup(): GroupRecord {
   return {
@@ -258,5 +263,128 @@ describe('Wave 1 & Wave 4: Kill Switch Global, Anti-Surto e Mini-App RBAC (!menu
     const verifiedWithDot = miniAppTokenService.verifyMiniAppToken(`${compact.token}.`);
     expect(verifiedWithDot.role).toBe('ADMIN');
     expect(verifiedWithDot.isOwner).toBe(true);
+  });
+
+  it('monta e envia Cartão Interativo v2 com 3 botões clicáveis (nativeFlowMessage), Enquete Nativa e fallback automático', async () => {
+    const sampleCard = {
+      headerTitle: 'CENTRAL INTERATIVA · Grupo Alpha',
+      body: 'Toque em um botão abaixo para falar com a IA, buscar PDFs ou baixar músicas.',
+      footer: 'NexusWA • Sessão válida por 3 min',
+      buttons: [
+        { id: 'nwa:m:ai', label: 'Perguntar à IA' },
+        { id: 'nwa:m:library', label: 'PDFs, Estudos & Músicas' },
+        { id: 'nwa:m:more', label: 'Mais Recursos' },
+      ],
+      fallbackText: 'CENTRAL INTERATIVA FALLBACK',
+    };
+
+    const protoMsg = buildNativeFlowInteractiveMessage(sampleCard);
+    const interactive = protoMsg.viewOnceMessage?.message?.interactiveMessage;
+    expect(interactive?.header?.title).toBe('CENTRAL INTERATIVA · Grupo Alpha');
+    expect(interactive?.nativeFlowMessage?.buttons?.length).toBe(3);
+    expect(interactive?.nativeFlowMessage?.buttons?.[0]?.name).toBe('quick_reply');
+    expect(JSON.parse(interactive?.nativeFlowMessage?.buttons?.[0]?.buttonParamsJson || '{}')).toEqual({
+      display_text: 'Perguntar à IA',
+      id: 'nwa:m:ai',
+    });
+
+    // 1. Modo native_buttons envia via sock.relayMessage com nó biz/native_flow
+    const relayMessage = vi.fn(async (_jid: string, _msg: any, _opts?: any) => 'relay-ok');
+    const sendMessage = vi.fn(async () => ({ key: { id: 'poll-1', remoteJid: '120363999111@g.us', fromMe: true } }));
+    const sock: any = {
+      user: { id: '5511999990000:1@s.whatsapp.net' },
+      relayMessage,
+      sendMessage,
+    };
+
+    const nativeRes = await sendInteractiveCard({
+      instanceId: 'inst-1',
+      tenantId: 'tenant-ks-1',
+      sock,
+      jid: '120363999111@g.us',
+      card: sampleCard,
+      style: 'native_buttons',
+    });
+    expect(nativeRes?.modeUsed).toBe('native_buttons');
+    expect(relayMessage).toHaveBeenCalledTimes(1);
+    const relayOpts = relayMessage.mock.calls[0]?.[2];
+    expect(relayOpts?.additionalNodes?.[0]?.tag).toBe('biz');
+
+    // 2. Modo poll_menu envia Enquete Nativa clicável
+    const pollRes = await sendInteractiveCard({
+      instanceId: 'inst-1',
+      tenantId: 'tenant-ks-1',
+      sock,
+      jid: '120363999111@g.us',
+      card: sampleCard,
+      style: 'poll_menu',
+    });
+    expect(pollRes?.modeUsed).toBe('poll_menu');
+    expect(sendMessage).toHaveBeenCalledWith(
+      '120363999111@g.us',
+      expect.objectContaining({
+        poll: expect.objectContaining({
+          values: ['Perguntar à IA', 'PDFs, Estudos & Músicas', 'Mais Recursos'],
+          selectableCount: 1,
+        }),
+      }),
+      undefined
+    );
+
+    // 3. Fallback automático para clean_card quando relayMessage lança erro
+    const failingSock: any = {
+      user: { id: '5511999990000:1@s.whatsapp.net' },
+      relayMessage: vi.fn(async () => {
+        throw new Error('protocol rejected');
+      }),
+    };
+    const fallbackRes = await sendInteractiveCard({
+      instanceId: 'inst-1',
+      tenantId: 'tenant-ks-1',
+      sock: failingSock,
+      jid: '120363999111@g.us',
+      card: sampleCard,
+      style: 'native_buttons',
+    });
+    expect(fallbackRes?.modeUsed).toBe('clean_card');
+    expect(mockStore.sentMessages[mockStore.sentMessages.length - 1]?.text).toBe('CENTRAL INTERATIVA FALLBACK');
+  });
+
+  it('processa cliques em botões nativos (nwa:m:ai, nwa:m:library) e ativa captura guiada em 1 passo', async () => {
+    const group = makeTestGroup();
+    group.config.miniApp = {
+      enabled: true,
+      allowAdminWebLink: true,
+      allowMemberWebLink: false,
+      menuStyle: 'clean_card',
+    };
+    const sock: any = { sendMessage: vi.fn(async () => {}), groupSettingUpdate: vi.fn(async () => {}) };
+    const memberCtx: MenuExecContext = {
+      tenantId: group.tenantId,
+      instanceId: 'inst-1',
+      sock,
+      group,
+      msg: { key: { id: 'm-btn-1', remoteJid: group.groupJid } },
+      senderJid: '5511977776666@s.whatsapp.net',
+      senderName: 'Lucas Membro',
+      isAdmin: false,
+      isOwner: false,
+    };
+
+    // Clique direto no botão "Perguntar à IA" mesmo sem sessão aberta antes
+    const aiClicked = await interactiveMenuService.tryHandleReply(memberCtx, 'Perguntar à IA', 'nwa:m:ai');
+    expect(aiClicked).toBe(true);
+    expect(interactiveMenuService.hasPendingCapture(group.tenantId, group.groupJid, memberCtx.senderJid)).toBe(true);
+
+    // Clique no botão "PDFs, Estudos & Músicas" abre sub-cartão de biblioteca
+    const libClicked = await interactiveMenuService.tryHandleReply(
+      memberCtx,
+      'PDFs, Estudos & Músicas',
+      'nwa:m:library'
+    );
+    expect(libClicked).toBe(true);
+    expect(interactiveMenuService.hasPendingCapture(group.tenantId, group.groupJid, memberCtx.senderJid)).toBe(false);
+    const lastCard = mockStore.sentMessages[mockStore.sentMessages.length - 1]?.text || '';
+    expect(lastCard).toContain('PDF');
   });
 });

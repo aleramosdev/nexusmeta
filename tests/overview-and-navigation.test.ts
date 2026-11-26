@@ -181,7 +181,7 @@ vi.mock('../BE/repositories/overviewRepository.js', () => ({
       commandsSummary: { total: 18, enabled_count: 16, custom_count: 3 },
       credentialsByProvider: [{ provider: 'gemini', cnt: 1 }],
       scheduledMessages: [],
-      workflows: [{ id: 'wf-1', name: 'Boas-vindas CRM', trigger_type: 'member_join', is_active: 1, execution_count: 9 }],
+      workflows: [{ id: 'wf-1', name: 'Boas-vindas Planilha', trigger_type: 'member_join', is_active: 1, execution_count: 9 }],
       workflowErrors7d: 0,
       outboundWebhooks: { total: 2, active_count: 2, total_failures: 0 },
       inboundWebhooks: { total: 1, active_count: 1, total_hits: 11 },

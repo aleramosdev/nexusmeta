@@ -650,9 +650,7 @@ class CommandRouter {
           await reply(interactiveMenuService.buildAdminWebLinkMessage(menuCtx));
           return;
         }
-        const body = await interactiveMenuService.openMenu(menuCtx, 'ADMIN');
-        const sent = await reply(body, undefined, { splitLongMessages: false, simulateTyping: false });
-        interactiveMenuService.setSessionAnchorKey(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, sent?.key);
+        await interactiveMenuService.openInteractiveMenu(menuCtx, 'ADMIN');
         return;
       }
 
@@ -673,7 +671,7 @@ class CommandRouter {
           const forceRole = args.some((a) => ['membro', 'usuario', 'user'].includes(a.toLowerCase()))
             ? 'MEMBER'
             : undefined;
-          const body = await interactiveMenuService.openMenu(
+          await interactiveMenuService.openInteractiveMenu(
             {
               tenantId: ctx.tenantId,
               instanceId: ctx.instanceId,
@@ -687,8 +685,6 @@ class CommandRouter {
             },
             forceRole
           );
-          const sent = await reply(body, undefined, { splitLongMessages: false, simulateTyping: false });
-          interactiveMenuService.setSessionAnchorKey(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, sent?.key);
           return;
         }
         const enabled = allCommands.filter((c) => c.isEnabled);

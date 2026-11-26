@@ -4,7 +4,6 @@ import { RippleButton } from '@/components/animate-ui/buttons/AnimatedButtons';
 import { AnimatedCard } from '@/components/animate-ui/components/AnimatedPrimitives';
 import { AnimatedIconsax } from '@/components/icons/AnimatedIconsax';
 import { GlobalOwnerAntiPvPanel } from '@/components/GlobalOwnerAntiPvPanel';
-import { PanelInboxPanel } from '@/components/PanelInboxPanel';
 import type { EmergencyKillSwitchState, GroupReportItem } from '@/types';
 
 export function SecurityAndReportsPanel({
@@ -312,9 +311,6 @@ export function SecurityAndReportsPanel({
 
       {/* MULTI-DONOS & ANTI-PV GLOBAL */}
       <GlobalOwnerAntiPvPanel />
-
-      {/* CAIXA DE ENTRADA DO BOT (PV / INBOX) */}
-      <PanelInboxPanel />
     </div>
   );
 }

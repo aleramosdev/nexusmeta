@@ -18,7 +18,6 @@ import { CommunitiesTreeView } from '@/components/groups/CommunitiesTreeView';
 import { GroupCardsGrid } from '@/components/groups/GroupCardsGrid';
 import { BulkActionBar } from '@/components/groups/BulkActionBar';
 import { GroupIdentityStudioModal } from '@/components/groups/GroupIdentityStudioModal';
-import { SecurityAndReportsPanel } from '@/components/groups/SecurityAndReportsPanel';
 import type {
   AppTab,
   Community,
@@ -38,7 +37,7 @@ function formatMinutesUntil(mins: number): string {
   return m > 0 ? `em ${h}h ${m}m` : `em ${h}h`;
 }
 
-type GroupsSubTab = 'COMMUNITIES' | 'ADMIN' | 'LINKS' | 'MEMBER' | 'SECURITY';
+type GroupsSubTab = 'COMMUNITIES' | 'ADMIN' | 'LINKS' | 'MEMBER';
 
 export function GroupsTab({
   onNavigate,
@@ -151,7 +150,12 @@ export function GroupsTab({
     let handled = false;
     if (initialTarget.filter) {
       const f = initialTarget.filter.toUpperCase();
-      if (f === 'COMMUNITIES' || f === 'ADMIN' || f === 'LINKS' || f === 'MEMBER' || f === 'SECURITY') {
+      if (f === 'SECURITY') {
+        onNavigate?.('reviews', { subTab: 'reports_owners' });
+        onConsumeTarget?.();
+        return;
+      }
+      if (f === 'COMMUNITIES' || f === 'ADMIN' || f === 'LINKS' || f === 'MEMBER') {
         setSubTab(f as GroupsSubTab);
         handled = true;
       }
@@ -481,27 +485,27 @@ export function GroupsTab({
         </div>
       )}
 
-      {/* 5 ABAS PRINCIPAIS SEPARADAS E NUMERADAS */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+      {/* 4 ABAS PRINCIPAIS SEPARADAS E LIMPAS */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
         {(
           [
             {
-              id: 'COMMUNITIES' as const,
-              step: '04.1',
-              title: 'Comunidades',
-              count: communities.length,
-              hint: 'Visão em árvore + subgrupos',
-              accent: 'text-teal-400',
-              ring: 'ring-teal-500 border-teal-500/60',
-            },
-            {
               id: 'ADMIN' as const,
-              step: '04.2',
+              step: '04.1',
               title: 'Grupos Admin',
               count: adminManagedGroups.length,
               hint: 'Onde gerencio e modero',
               accent: 'text-emerald-400',
               ring: 'ring-emerald-500 border-emerald-500/60',
+            },
+            {
+              id: 'COMMUNITIES' as const,
+              step: '04.2',
+              title: 'Comunidades',
+              count: communities.length,
+              hint: 'Visão em árvore + subgrupos',
+              accent: 'text-teal-400',
+              ring: 'ring-teal-500 border-teal-500/60',
             },
             {
               id: 'LINKS' as const,
@@ -520,15 +524,6 @@ export function GroupsTab({
               hint: 'Sem permissão de Admin',
               accent: 'text-amber-400',
               ring: 'ring-amber-500 border-amber-500/60',
-            },
-            {
-              id: 'SECURITY' as const,
-              step: '04.5',
-              title: 'Segurança & Inbox',
-              count: null,
-              hint: 'Kill Switch, Denúncias, PV',
-              accent: 'text-rose-400',
-              ring: 'ring-rose-500 border-rose-500/60',
             },
           ] as const
         ).map((tab) => {
@@ -561,8 +556,7 @@ export function GroupsTab({
       </div>
 
       {/* BARRA DE BUSCA + AGENDA COMPACTA */}
-      {subTab !== 'SECURITY' && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="relative flex-1 min-w-[220px]">
             <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted)] pointer-events-none">
               <AnimatedIconsax name="search" size={15} />
@@ -600,10 +594,9 @@ export function GroupsTab({
             </button>
           </div>
         </div>
-      )}
 
       {/* AGENDA EXPANSÍVEL */}
-      {showAgenda && subTab !== 'SECURITY' && (
+      {showAgenda && (
         <AnimatedCard className={`${cardBg} p-4 space-y-2.5`}>
           <div className="text-xs font-bold text-[var(--foreground)]">
             Próximos Eventos Automáticos ({upcomingEvents.length})
@@ -639,7 +632,7 @@ export function GroupsTab({
       )}
 
       {/* BARRA DE AÇÕES EM MASSA */}
-      {subTab !== 'COMMUNITIES' && subTab !== 'SECURITY' && (
+      {subTab !== 'COMMUNITIES' && (
         <BulkActionBar
           selectedCount={selectedIds.length}
           presets={presets}
@@ -653,9 +646,7 @@ export function GroupsTab({
       )}
 
       {/* CONTEÚDO DA ABA SELECIONADA */}
-      {subTab === 'SECURITY' ? (
-        <SecurityAndReportsPanel onFeedback={(fb) => setFeedback(fb)} />
-      ) : subTab === 'COMMUNITIES' ? (
+      {subTab === 'COMMUNITIES' ? (
         <CommunitiesTreeView
           communities={filteredCommunities}
           groups={groups}

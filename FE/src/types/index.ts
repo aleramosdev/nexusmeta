@@ -649,6 +649,8 @@ export interface GroupConfig {
     enabled: boolean;
     allowAdminWebLink: boolean;
     allowMemberWebLink: boolean;
+    menuStyle?: 'native_buttons' | 'poll_menu' | 'clean_card';
+    welcomeCardSubtitle?: string;
     sessionTimeoutSeconds?: number;
   };
   stickerStyleDefault?: StickerModelStyle;
@@ -973,24 +975,26 @@ export interface SuperAdminTenant {
 }
 
 export type AppTab =
-  | 'mcp_setup'
   | 'overview'
   | 'multichip'
+  | 'ai'
   | 'groups'
-  | 'presentations'
-  | 'blacklist'
+  | 'library_studies'
+  | 'reviews'
   | 'commands'
   | 'posts'
-  | 'crm'
-  | 'omnichannel'
-  | 'ai'
-  | 'workflows'
-  | 'webhooks'
-  | 'reviews'
+  | 'integrations'
   | 'logs'
   | 'billing'
   | 'faq'
-  | 'superadmin';
+  | 'superadmin'
+  // Aliases legados redirecionados automaticamente no App.tsx
+  | 'mcp_setup'
+  | 'presentations'
+  | 'blacklist'
+  | 'omnichannel'
+  | 'workflows'
+  | 'webhooks';
 
 export interface DeepNavigationTarget {
   subTab?: string;

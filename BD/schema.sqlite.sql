@@ -1254,38 +1254,6 @@ CREATE TABLE IF NOT EXISTS offer_cloner_rules (
 );
 CREATE INDEX IF NOT EXISTS idx_cloner_tenant ON offer_cloner_rules (tenant_id, is_active);
 
-CREATE TABLE IF NOT EXISTS crm_contacts (
-  id TEXT PRIMARY KEY,
-  tenant_id TEXT NOT NULL,
-  contact_jid TEXT NOT NULL,
-  phone TEXT NULL,
-  name TEXT NULL,
-  stage TEXT NOT NULL DEFAULT 'NEW',
-  assigned_user_id TEXT NULL,
-  tags_json TEXT NULL,
-  notes TEXT NULL,
-  ai_paused_until DATETIME NULL,
-  lifetime_value REAL NOT NULL DEFAULT 0.00,
-  interactions_count INTEGER NOT NULL DEFAULT 0,
-  last_interaction_at DATETIME NULL,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE (tenant_id, contact_jid)
-);
-CREATE INDEX IF NOT EXISTS idx_crm_stage ON crm_contacts (tenant_id, stage, last_interaction_at);
-
-CREATE TABLE IF NOT EXISTS crm_quick_replies (
-  id TEXT PRIMARY KEY,
-  tenant_id TEXT NOT NULL,
-  shortcut TEXT NOT NULL,
-  title TEXT NOT NULL,
-  message_text TEXT NOT NULL,
-  category TEXT NOT NULL DEFAULT 'geral',
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE (tenant_id, shortcut)
-);
-CREATE INDEX IF NOT EXISTS idx_crm_qr_tenant ON crm_quick_replies (tenant_id);
-
 CREATE TABLE IF NOT EXISTS omnichannel_channels (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,

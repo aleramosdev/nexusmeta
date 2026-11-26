@@ -174,18 +174,27 @@ export function Layout({
     }
   };
 
+  const [advancedOpen, setAdvancedOpen] = useState<boolean>(() => {
+    return activeTab === 'integrations' || activeTab === 'logs';
+  });
+
+  useEffect(() => {
+    if (activeTab === 'integrations' || activeTab === 'logs') {
+      setAdvancedOpen(true);
+    }
+  }, [activeTab]);
+
   const aiConfigured = Boolean(tenant?.hasCustomGeminiKey || plan?.allowGlobalAiKey);
-  const navGroups: NavGroup[] = [
+  const navGroups: Array<NavGroup & { collapsible?: boolean }> = [
     {
-      section: '1. Começo & Infraestrutura',
+      section: 'Principal',
       items: [
-        { id: 'mcp_setup', step: '00', label: 'Assistente MCP', icon: 'flash', badge: 'AUTO' },
-        { id: 'overview', step: '01', label: 'Visão Geral', icon: 'cpuSetting' },
-        { id: 'multichip', step: '02', label: 'Chips WhatsApp', icon: 'mobileProg' },
+        { id: 'overview', step: '01', label: 'Início', icon: 'cpuSetting' },
+        { id: 'multichip', step: '02', label: 'WhatsApp', icon: 'mobileProg' },
         {
           id: 'ai',
           step: '03',
-          label: 'Inteligência Artificial (IA)',
+          label: 'Inteligência Artificial',
           icon: 'magic',
           readiness: aiConfigured ? 'ready' : 'pending',
           readinessTitle: tenant?.hasCustomGeminiKey
@@ -194,47 +203,41 @@ export function Layout({
             ? 'Chave global do plano ativa'
             : 'Chave Gemini BYOK pendente',
         },
-        { id: 'groups', step: '04', label: 'Comunidades & Grupos', icon: 'people' },
-      ],
-    },
-    {
-      section: '2. Regras & Blindagem',
-      items: [
-        { id: 'commands', step: '05', label: 'Comandos WhatsApp', icon: 'code' },
+        { id: 'groups', step: '04', label: 'Grupos & Comunidades', icon: 'people' },
+        { id: 'library_studies', step: '05', label: 'PDFs & Estudos', icon: 'book', badge: 'DRIVE' },
         {
           id: 'reviews',
           step: '06',
-          label: 'Controle de Moderação',
+          label: 'Segurança & Moderação',
           icon: 'shieldSecurity',
           badge: pendingReviewCount > 0 ? String(pendingReviewCount) : undefined,
         },
+        { id: 'commands', step: '07', label: 'Comandos & Módulos', icon: 'code' },
+        { id: 'posts', step: '08', label: 'Postagens', icon: 'send' },
       ],
     },
     {
-      section: '3. Automação, CRM & Conteúdo',
+      section: 'Avançado',
+      collapsible: true,
       items: [
-        { id: 'posts', step: '07', label: 'Central de Postagens', icon: 'send', badge: 'AUTO' },
-        { id: 'crm', step: '08', label: 'CRM 360° & Leads', icon: 'userTick', badge: 'CRM' },
-        { id: 'omnichannel', step: '09', label: 'Ponte Omnichannel', icon: 'global', badge: 'TG/DC' },
-        { id: 'workflows', step: '10', label: 'Automações n8n', icon: 'cpu', badge: 'n8n' },
-        { id: 'webhooks', step: '11', label: 'Webhooks & API', icon: 'link' },
-        { id: 'logs', step: '12', label: 'Logs Gerais', icon: 'activity' },
+        { id: 'integrations', step: 'A1', label: 'Integrações & API', icon: 'link', badge: 'PRO' },
+        { id: 'logs', step: 'A2', label: 'Logs & Auditoria', icon: 'activity' },
       ],
     },
     {
-      section: '4. Conta, Clube VIP & Ajuda',
+      section: 'Conta & Ajuda',
       items: [
-        { id: 'billing', step: '13', label: 'Assinatura & Clube VIP', icon: 'wallet', badge: 'VIP' },
-        { id: 'faq', step: '14', label: 'FAQ & Tutoriais', icon: 'document', badge: 'MANUAL' },
+        { id: 'billing', step: '09', label: 'Planos & Clube VIP', icon: 'wallet', badge: 'VIP' },
+        { id: 'faq', step: '10', label: 'Ajuda & Tutoriais', icon: 'document' },
       ],
     },
   ];
 
   if (user?.role === 'SUPER_ADMIN') {
-    navGroups[3].items.push({
+    navGroups[2].items.push({
       id: 'superadmin',
-      step: '15',
-      label: 'Painel SuperAdmin',
+      step: '11',
+      label: 'SuperAdmin',
       icon: 'crown',
       badge: 'ADMIN',
     });
@@ -402,24 +405,37 @@ export function Layout({
               )}
             </button>
           )}
-          {navGroups.map((group, groupIdx) => (
+          {navGroups.map((group, groupIdx) => {
+            const isHiddenItems = Boolean(group.collapsible && !advancedOpen && !sidebarCollapsed);
+            return (
             <div key={group.section} className="space-y-1">
-              <div
-                className={`px-2.5 pb-1 text-xs font-semibold uppercase tracking-wider text-[var(--muted)] flex items-center justify-between gap-2 ${
-                  sidebarCollapsed ? 'lg:hidden' : ''
-                }`}
-              >
-                <span>{group.section}</span>
-                {uiExperienceMode === 'simple' && groupIdx === 2 && (
-                  <span className="text-[11px] font-medium px-1.5 py-0.5 rounded bg-[var(--surface-secondary)] text-[var(--muted)] border border-[var(--border)]">
-                    Opcional
+              {group.collapsible ? (
+                <button
+                  type="button"
+                  onClick={() => setAdvancedOpen((prev) => !prev)}
+                  className={`w-full px-2.5 pb-1 text-xs font-semibold uppercase tracking-wider text-[var(--muted)] hover:text-[var(--foreground)] flex items-center justify-between gap-2 cursor-pointer ${
+                    sidebarCollapsed ? 'lg:hidden' : ''
+                  }`}
+                >
+                  <span>{group.section}</span>
+                  <span className="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded bg-[var(--surface-secondary)] text-[var(--muted)] border border-[var(--border)]">
+                    <span>{advancedOpen ? 'Ocultar' : 'Abrir'}</span>
+                    <AnimatedIconsax name={advancedOpen ? 'arrowDown' : 'arrowRight'} size={11} />
                   </span>
-                )}
-              </div>
+                </button>
+              ) : (
+                <div
+                  className={`px-2.5 pb-1 text-xs font-semibold uppercase tracking-wider text-[var(--muted)] flex items-center justify-between gap-2 ${
+                    sidebarCollapsed ? 'lg:hidden' : ''
+                  }`}
+                >
+                  <span>{group.section}</span>
+                </div>
+              )}
               {sidebarCollapsed && groupIdx > 0 && (
                 <div className="hidden lg:block w-7 mx-auto my-2 border-t border-[var(--border)]/80" aria-hidden="true" />
               )}
-              {group.items.map((item) => {
+              {!isHiddenItems && group.items.map((item) => {
                 const active = activeTab === item.id;
                 const fullLabel = `${item.step} · ${item.label}`;
                 return (
@@ -527,7 +543,8 @@ export function Layout({
                 );
               })}
             </div>
-          ))}
+            );
+          })}
         </nav>
 
         {/* Plan & User Footer (Pinned Fixed Bottom — never moves on scroll) */}

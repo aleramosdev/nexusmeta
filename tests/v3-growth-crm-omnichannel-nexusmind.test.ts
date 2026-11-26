@@ -8,14 +8,12 @@ import { setDatabaseAdapterOverride } from '../BD/connection.js';
 import { createDefaultGroupConfig } from '../BE/config/defaults.js';
 import { globalErrorHandler } from '../BE/middlewares/http.middleware.js';
 import analyticsRoutes from '../BE/routes/analytics.routes.js';
-import crmRoutes from '../BE/routes/crm.routes.js';
 import growthPostsRoutes, { publicShortLinkRouter } from '../BE/routes/growthPosts.routes.js';
 import nexusMindRoutes from '../BE/routes/nexusMind.routes.js';
 import omnichannelRoutes from '../BE/routes/omnichannel.routes.js';
 import vipClubRoutes, { publicVipClubRouter } from '../BE/routes/vipClub.routes.js';
 import { nexusMindService } from '../BE/services/ai/nexusMindService.js';
 import { analyticsService } from '../BE/services/audit/analyticsService.js';
-import { crmService } from '../BE/services/crm/crmService.js';
 import { jwtService } from '../BE/services/security/jwtService.js';
 
 describe('E2E HTTP Real (SQLite): Fases 12–17 + IA Própria Evolutiva NexusMind', () => {
@@ -90,7 +88,6 @@ describe('E2E HTTP Real (SQLite): Fases 12–17 + IA Própria Evolutiva NexusMin
     app.use('/r', publicShortLinkRouter);
     app.use('/api/vip-club', vipClubRoutes);
     app.use('/api/growth-posts', growthPostsRoutes);
-    app.use('/api/crm', crmRoutes);
     app.use('/api/omnichannel', omnichannelRoutes);
     app.use('/api/nexus-mind', nexusMindRoutes);
     app.use('/api/analytics', analyticsRoutes);
@@ -209,57 +206,6 @@ describe('E2E HTTP Real (SQLite): Fases 12–17 + IA Própria Evolutiva NexusMin
     expect(rw.body.rewrittenText).toContain('tag=nexuswa-20');
     expect(rw.body.rewrittenText).toContain('sub_id=nexus_sub');
     expect(rw.body.rewrittenText).not.toContain('outro-20');
-  });
-
-  it('Fase 14 · CRM 360°: cria lead, move Kanban, ativa Handoff pausando IA e cria /macro', async () => {
-    const createLead = await request(app)
-      .post('/api/crm/contacts')
-      .set('Authorization', authHeader)
-      .send({
-        name: 'Lucas Comprador',
-        phone: '11977776666',
-        stage: 'NEW',
-        tags: ['quente', 'vip'],
-      });
-    expect(createLead.status).toBe(201);
-    const contactId = createLead.body.contact.id;
-    const contactJid = createLead.body.contact.contactJid;
-
-    const patchLead = await request(app)
-      .patch(`/api/crm/contacts/${contactId}`)
-      .set('Authorization', authHeader)
-      .send({ stage: 'NEGOTIATING', lifetimeValue: 299.9 });
-    expect(patchLead.status).toBe(200);
-    expect(patchLead.body.contact.stage).toBe('NEGOTIATING');
-
-    // Handoff pausa IA por 45 minutos
-    const handoffOn = await request(app)
-      .post(`/api/crm/contacts/${contactId}/handoff`)
-      .set('Authorization', authHeader)
-      .send({ pauseMinutes: 45 });
-    expect(handoffOn.status).toBe(200);
-    expect(handoffOn.body.contact.aiPausedNow).toBe(true);
-    expect(await crmService.isAiPausedForContact(tenantId, contactJid)).toBe(true);
-
-    // Devolver para IA
-    const handoffOff = await request(app)
-      .post(`/api/crm/contacts/${contactId}/handoff`)
-      .set('Authorization', authHeader)
-      .send({ pauseMinutes: 0 });
-    expect(handoffOff.status).toBe(200);
-    expect(handoffOff.body.contact.aiPausedNow).toBe(false);
-    expect(await crmService.isAiPausedForContact(tenantId, contactJid)).toBe(false);
-
-    // Ficha 360 e quick reply
-    const p360 = await request(app).get(`/api/crm/contacts/${contactId}`).set('Authorization', authHeader);
-    expect(p360.status).toBe(200);
-    expect(p360.body.contact.name).toBe('Lucas Comprador');
-
-    const qr = await request(app)
-      .post('/api/crm/quick-replies')
-      .set('Authorization', authHeader)
-      .send({ shortcut: 'pixvip', title: 'Chave PIX VIP', messageText: 'Acesse o link do Clube VIP!' });
-    expect(qr.status).toBe(201);
   });
 
   it('Fase 15 · Omnichannel: cria canal Telegram com segredo encriptado e valida X-Telegram-Bot-Api-Secret-Token', async () => {

@@ -303,6 +303,11 @@ vi.mock('../BE/services/whatsapp/sendQueue.js', () => ({
       if (!sock || !jid || !text) return null;
       return await sock.sendMessage(jid, { text, mentions: opts?.mentions });
     }),
+    editOrSendText: vi.fn(async (_instanceId: string, sock: any, jid: string, text: string, opts?: any) => {
+      if (!sock || !jid || !text) return null;
+      const sent = await sock.sendMessage(jid, { text, mentions: opts?.mentions });
+      return { key: sent?.key || opts?.editKey || { id: `edit-${Date.now()}`, remoteJid: jid, fromMe: true }, edited: Boolean(opts?.editKey?.id) };
+    }),
   },
 }));
 

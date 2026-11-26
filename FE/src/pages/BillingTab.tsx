@@ -55,9 +55,6 @@ type PaymentMethodKey =
   | 'pix'
   | 'card-subscription'
   | 'debit'
-  | 'apple_pay'
-  | 'google_pay'
-  | 'stripe'
   | 'paypal';
 
 interface BillingGatewayDescriptor {
@@ -253,7 +250,7 @@ export function BillingTab() {
           setSelectedMethodModal(null);
           setFeedback({
             type: 'err',
-            text: 'Esta modalidade estará disponível em breve. Utilize PIX, Cartão de Crédito ou Cartão de Débito.',
+            text: 'Esta modalidade não está ativa no momento. Utilize PIX, Cartão de Crédito ou Cartão de Débito.',
           });
         }
       }
@@ -714,7 +711,7 @@ h1{font-size:20px;margin:0 0 8px}table{width:100%;border-collapse:collapse;margi
 
       <GuideBanner
         title="Entenda seu Plano Somente Software (BYO) e como renovar"
-        summary="Aqui você acompanha quantos dias faltam da sua assinatura ou período de teste, altera seu plano caso precise conectar mais chips/grupos e renova via PIX instantâneo ou Cartão (PayPal em construção)."
+        summary="Aqui você acompanha quantos dias faltam da sua assinatura ou período de teste, altera seu plano caso precise conectar mais chips/grupos e renova via PIX instantâneo ou Assinatura no Cartão (Crédito/Débito)."
         steps={[
           {
             title: '1. Confira o Limite de Chips e Grupos',
@@ -834,36 +831,12 @@ h1{font-size:20px;margin:0 0 8px}table{width:100%;border-collapse:collapse;margi
             <BrandMark brand="mercadopago" size={15} />
             <span>Assinatura Cartão de Débito</span>
           </RippleButton>
-          <RippleButton variant="secondary" onClick={() => setSelectedMethodModal('apple_pay')} disabled={busy}>
-            <BrandMark brand="apple" size={15} />
-            <span>Apple Pay</span>
-            <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 text-[10px] font-bold uppercase tracking-wide">
-              Em breve
-            </span>
-          </RippleButton>
-          <RippleButton variant="secondary" onClick={() => setSelectedMethodModal('google_pay')} disabled={busy}>
-            <BrandMark brand="google" size={15} />
-            <span>Google Pay</span>
-            <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 text-[10px] font-bold uppercase tracking-wide">
-              Em breve
-            </span>
-          </RippleButton>
-          <RippleButton variant="secondary" onClick={() => setSelectedMethodModal('stripe')} disabled={busy}>
-            <BrandMark brand="stripe" size={15} />
-            <span>Stripe</span>
-            <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 text-[10px] font-bold uppercase tracking-wide">
-              Em breve
-            </span>
-          </RippleButton>
-          <RippleButton variant="secondary" onClick={() => setSelectedMethodModal('paypal')} disabled={busy}>
-            <BrandMark brand="paypal" size={15} />
-            <span>PayPal</span>
-            {!gatewayStatuses.find((g) => g.id === 'paypal')?.configured && (
-              <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 text-[10px] font-bold uppercase tracking-wide">
-                Em breve
-              </span>
-            )}
-          </RippleButton>
+          {gatewayStatuses.find((g) => g.id === 'paypal')?.configured && (
+            <RippleButton variant="secondary" onClick={() => setSelectedMethodModal('paypal')} disabled={busy}>
+              <BrandMark brand="paypal" size={15} />
+              <span>PayPal</span>
+            </RippleButton>
+          )}
         </div>
 
         <div className="mt-4 pt-3 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
@@ -896,13 +869,7 @@ h1{font-size:20px;margin:0 0 8px}table{width:100%;border-collapse:collapse;margi
               ? 'Assinatura Mensal — Cartão de Crédito'
               : selectedMethodModal === 'debit'
                 ? 'Assinatura Mensal — Cartão de Débito'
-                : selectedMethodModal === 'apple_pay'
-                  ? 'Apple Pay — Em breve'
-                  : selectedMethodModal === 'google_pay'
-                    ? 'Google Pay — Em breve'
-                    : selectedMethodModal === 'stripe'
-                      ? 'Stripe — Em breve'
-                      : 'PayPal — Em breve'
+                : 'Pagamento via PayPal'
         }
         subtitle={`Plano selecionado: ${activeSelectedPlan?.name || 'Pro'} — R$ ${(prorata?.isPlanSwitch ? prorata.proratedAmount : Number(activeSelectedPlan?.priceMonthly || 0)).toFixed(2).replace('.', ',')}${prorata?.isPlanSwitch ? ' (pró-rata hoje)' : '/mês'}`}
         icon="cardCoin"
@@ -942,15 +909,6 @@ h1{font-size:20px;margin:0 0 8px}table{width:100%;border-collapse:collapse;margi
                 <BrandMark brand="paypal" size={15} />
                 <span>{busy ? 'Abrindo PayPal...' : 'Ir para Pagamento (PayPal)'}</span>
               </LiquidButton>
-            )}
-            {(selectedMethodModal === 'apple_pay' ||
-              selectedMethodModal === 'google_pay' ||
-              selectedMethodModal === 'stripe' ||
-              (selectedMethodModal === 'paypal' && !gatewayStatuses.find((g) => g.id === 'paypal')?.configured)) && (
-              <RippleButton type="button" onClick={() => setSelectedMethodModal('pix')}>
-                <BrandMark brand="pix" size={15} />
-                <span>Pagar agora com PIX</span>
-              </RippleButton>
             )}
           </div>
         }
@@ -1087,16 +1045,10 @@ h1{font-size:20px;margin:0 0 8px}table{width:100%;border-collapse:collapse;margi
                 </div>
               </div>
             )}
-            {(selectedMethodModal === 'apple_pay' ||
-              selectedMethodModal === 'google_pay' ||
-              selectedMethodModal === 'stripe' ||
-              selectedMethodModal === 'paypal') && (
+            {selectedMethodModal === 'paypal' && (
               <div className="space-y-2.5">
-                <p className="text-amber-300 font-semibold">
-                  Esta modalidade de pagamento está em fase final de liberação (Em breve).
-                </p>
                 <p>
-                  Assim que liberada, também contará com renovação mensal e cancelamento a qualquer hora. Por enquanto, escolha <strong>PIX</strong>, <strong>Assinatura Cartão de Crédito</strong> ou <strong>Assinatura Cartão de Débito</strong>.
+                  Ao clicar em <strong>Ir para Pagamento (PayPal)</strong>, você será redirecionado ao ambiente seguro do PayPal para concluir a renovação do plano selecionado.
                 </p>
               </div>
             )}

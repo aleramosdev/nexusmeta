@@ -582,12 +582,10 @@ export function AiTab({
   };
 
   const SUB_TABS: Array<{ id: AiSectionTab; label: string; hint: string }> = [
-    { id: 'identidade', label: '03.1 · Identidade & Visual', hint: 'Nome, foto, aparência e figurinhas' },
-    { id: 'personalidade', label: '03.2 · Personalidade & Estilo', hint: 'Tom de voz, humor, emojis e regras' },
-    { id: 'conhecimento', label: '03.3 · Conhecimento & FAQ', hint: 'O que sua IA sabe sobre seu negócio' },
-    { id: 'playground', label: '03.4 · Testar IA', hint: 'Converse e teste antes de usar nos grupos' },
-    { id: 'chaves', label: '03.5 · Chaves API & Consumo', hint: 'Gemini, outros provedores e uso' },
-    { id: 'nexusmind', label: '03.6 · NexusMind, Memes & Voz', hint: 'Memória por grupo, admins, memes, RAG e PTT' },
+    { id: 'identidade', label: '03.1 · Identidade & Personalidade', hint: 'Nome, avatar, figurinhas, tom de voz e postura' },
+    { id: 'chaves', label: '03.2 · Chaves & Provedores (Raio-X)', hint: 'Cofre de chaves, fila failover, Raio-X e uso' },
+    { id: 'conhecimento', label: '03.3 · Conhecimento & NexusMind', hint: 'Base FAQ/RAG, memória por grupo, memes e voz' },
+    { id: 'playground', label: '03.4 · Testar IA (Playground)', hint: 'Converse ao vivo simulando Membro ou Admin' },
   ];
 
   return (
@@ -1048,8 +1046,8 @@ export function AiTab({
         </div>
       )}
 
-      {/* ABA 2: PERSONALIDADE & ESTILO */}
-      {activeSubTab === 'personalidade' && (
+      {/* PERSONALIDADE & ESTILO (integrada em 03.1 Identidade & Personalidade) */}
+      {(activeSubTab === 'identidade' || activeSubTab === 'personalidade') && (
         <AnimatedCard className={`p-6 ${cardBg} space-y-5`}>
           <div>
             <h2 className="text-base font-bold">Jeito de Falar, Postura Dual (Membro vs. Admin) &amp; Regras</h2>
@@ -1695,8 +1693,8 @@ export function AiTab({
         </div>
       )}
 
-      {/* ABA 6: NEXUSMIND (MEMÓRIA INDIVIDUAL, ADMINS CROSS-GROUP, MEMES, VOZ PTT & RAG) */}
-      {activeSubTab === 'nexusmind' && <NexusMindBrainPanel groups={groups} />}
+      {/* NEXUSMIND (integrado em 03.3 Conhecimento & NexusMind) */}
+      {(activeSubTab === 'conhecimento' || activeSubTab === 'nexusmind') && <NexusMindBrainPanel groups={groups} />}
     </div>
   );
 }

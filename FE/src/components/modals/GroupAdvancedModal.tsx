@@ -24,29 +24,42 @@ import { isSnapshotDirty, stableSerialize } from '@/utils/dirtyState';
 import { NIGHT_TIMEZONE_OPTIONS } from '@/constants/timezones';
 import type { Community, GroupConfig, GroupTemplates, TenantCommand, WhatsAppGroup, WhatsAppInstance } from '@/types';
 
-export type GroupSectionId =
+export type CanonicalGroupSectionId =
   | 'ops'
   | 'intro'
-  | 'requests'
-  | 'night'
-  | 'shield'
   | 'ai'
-  | 'rules'
+  | 'shield'
   | 'engagement'
-  | 'studies_pdf'
   | 'modules';
 
-const GROUP_SECTIONS: Array<{ id: GroupSectionId; label: string; icon: IconsaxName }> = [
-  { id: 'ops', label: 'Operação & WhatsApp', icon: 'setting' },
-  { id: 'intro', label: 'Estúdio Apresentações', icon: 'userTick' },
-  { id: 'requests', label: 'Entradas & Nativo', icon: 'people' },
-  { id: 'night', label: 'Modo Noturno', icon: 'clock' },
-  { id: 'shield', label: 'Blindagem Total', icon: 'shieldSecurity' },
-  { id: 'ai', label: 'IA & Automações', icon: 'magic' },
-  { id: 'studies_pdf', label: 'Estudos, PDFs & Tópico', icon: 'note' },
-  { id: 'rules', label: 'Regras PT-BR', icon: 'document' },
-  { id: 'engagement', label: 'Strikes, Mutes & Agenda', icon: 'activity' },
-  { id: 'modules', label: 'Cadência, Gold & Jogos', icon: 'game' },
+export type GroupSectionId =
+  | CanonicalGroupSectionId
+  | 'requests'
+  | 'night'
+  | 'rules'
+  | 'studies_pdf'
+  | 'ai_studies';
+
+function normalizeGroupSection(raw?: GroupSectionId): CanonicalGroupSectionId {
+  if (!raw) return 'ops';
+  if (raw === 'night' || raw === 'rules') return 'ops';
+  if (raw === 'requests') return 'intro';
+  if (raw === 'studies_pdf' || raw === 'ai_studies') return 'ai';
+  return raw;
+}
+
+const GROUP_SECTIONS: Array<{
+  id: CanonicalGroupSectionId;
+  label: string;
+  hint: string;
+  icon: IconsaxName;
+}> = [
+  { id: 'ops', label: '1. Geral, Menu & Regras', hint: 'Botões !menu, horários e regras', icon: 'setting' },
+  { id: 'intro', label: '2. Boas-Vindas & Entradas', hint: 'Apresentação e histórico nativo', icon: 'userTick' },
+  { id: 'ai', label: '3. IA, Estudos & PDFs', hint: 'IA do grupo, debates e Drive', icon: 'magic' },
+  { id: 'shield', label: '4. Blindagem & Punições', hint: 'Anti-link, flood, scam e captcha', icon: 'shieldSecurity' },
+  { id: 'engagement', label: '5. Agenda, Strikes & Mutes', hint: 'Programadas, ranking e fantasmas', icon: 'activity' },
+  { id: 'modules', label: '6. Gold, Jogos & Aluguel', hint: 'Chuva de Golds, RPG e locação', icon: 'game' },
 ];
 
 const QUICK_INTRO_FIELD_OPTIONS = [
@@ -137,7 +150,7 @@ export function GroupAdvancedModal({
   );
   const activeGroup = currentIndex >= 0 ? groups[currentIndex] : null;
 
-  const [section, setSection] = useState<GroupSectionId>('ops');
+  const [section, setSection] = useState<CanonicalGroupSectionId>('ops');
   const [draftConfig, setDraftConfig] = useState<GroupConfig | null>(null);
   const [draftCommunityId, setDraftCommunityId] = useState('');
   const [draftInstanceId, setDraftInstanceId] = useState('');
@@ -238,7 +251,7 @@ export function GroupAdvancedModal({
 
   useEffect(() => {
     if (open && initialSection) {
-      setSection(initialSection);
+      setSection(normalizeGroupSection(initialSection));
     } else if (open) {
       setSection('ops');
     }
@@ -336,8 +349,10 @@ export function GroupAdvancedModal({
 
   useEffect(() => {
     if (!open || !activeGroup) return;
-    if (section === 'intro') loadGroupPresentations(activeGroup.groupJid);
-    if (section === 'requests') loadGroupRequestsAndHistory(activeGroup.id);
+    if (section === 'intro') {
+      loadGroupPresentations(activeGroup.groupJid);
+      loadGroupRequestsAndHistory(activeGroup.id);
+    }
     if (section === 'engagement') loadGroupExtras(activeGroup);
     if (section === 'ops' && workspaceCommands.length === 0) {
       apiFetch<{ commands: TenantCommand[] }>('/api/commands')
@@ -838,14 +853,23 @@ export function GroupAdvancedModal({
                     key={item.id}
                     type="button"
                     onClick={() => setSection(item.id)}
-                    className={`flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-left whitespace-nowrap cursor-pointer transition ${
+                    className={`flex items-start gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium text-left whitespace-nowrap md:whitespace-normal cursor-pointer transition ${
                       active
                         ? 'bg-[var(--accent)] text-[var(--accent-foreground)] shadow-sm font-semibold'
                         : 'text-[var(--muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface-secondary)]'
                     }`}
                   >
-                    <AnimatedIconsax name={item.icon} size={15} />
-                    <span className="truncate">{item.label}</span>
+                    <AnimatedIconsax name={item.icon} size={15} className="shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="truncate">{item.label}</div>
+                      <div
+                        className={`hidden md:block text-[10px] leading-tight mt-0.5 ${
+                          active ? 'opacity-85' : 'text-[var(--muted)]'
+                        }`}
+                      >
+                        {item.hint}
+                      </div>
+                    </div>
                   </button>
                 );
               })}
@@ -961,14 +985,16 @@ export function GroupAdvancedModal({
                         setDraftConfig({
                           ...draftConfig,
                           miniApp: {
+                            ...draftConfig.miniApp,
                             enabled: v,
                             allowAdminWebLink: draftConfig.miniApp?.allowAdminWebLink !== false,
                             allowMemberWebLink: Boolean(draftConfig.miniApp?.allowMemberWebLink),
                             sessionTimeoutSeconds: draftConfig.miniApp?.sessionTimeoutSeconds || 180,
+                            menuStyle: draftConfig.miniApp?.menuStyle || 'native_buttons',
                           },
                         })
                       }
-                      label="Mini-App Interativo (!menu)"
+                      label="Menu Interativo com Botões (!menu)"
                     />
                     <AnimatedSwitch
                       checked={draftConfig.miniApp?.allowAdminWebLink !== false}
@@ -976,10 +1002,12 @@ export function GroupAdvancedModal({
                         setDraftConfig({
                           ...draftConfig,
                           miniApp: {
+                            ...draftConfig.miniApp,
                             enabled: draftConfig.miniApp?.enabled !== false,
                             allowAdminWebLink: v,
                             allowMemberWebLink: Boolean(draftConfig.miniApp?.allowMemberWebLink),
                             sessionTimeoutSeconds: draftConfig.miniApp?.sessionTimeoutSeconds || 180,
+                            menuStyle: draftConfig.miniApp?.menuStyle || 'native_buttons',
                           },
                         })
                       }
@@ -991,10 +1019,12 @@ export function GroupAdvancedModal({
                         setDraftConfig({
                           ...draftConfig,
                           miniApp: {
+                            ...draftConfig.miniApp,
                             enabled: draftConfig.miniApp?.enabled !== false,
                             allowAdminWebLink: draftConfig.miniApp?.allowAdminWebLink !== false,
                             allowMemberWebLink: v,
                             sessionTimeoutSeconds: draftConfig.miniApp?.sessionTimeoutSeconds || 180,
+                            menuStyle: draftConfig.miniApp?.menuStyle || 'native_buttons',
                           },
                         })
                       }
@@ -1037,6 +1067,143 @@ export function GroupAdvancedModal({
                       }
                       label="Liberar !s IA / !figia p/ Membros"
                     />
+                  </div>
+
+                  {/* Menu Interativo WhatsApp v2 (Estilo Cartão com 3 Botões Clicáveis) */}
+                  <div className="pt-3 border-t border-[var(--border)] grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                    <div className="lg:col-span-7 space-y-3">
+                      <div className="flex items-center gap-2 font-bold text-[var(--foreground)]">
+                        <AnimatedIconsax name="message2" size={15} className="text-[var(--accent)]" />
+                        <span>Aparência do Menu Interativo no WhatsApp (!menu / !menuadmin)</span>
+                      </div>
+                      <p className="text-[11px] text-[var(--muted)] leading-relaxed">
+                        Quando alguém digita <code>!menu</code> no grupo, o bot envia um cartão organizado com 3 botões de resposta rápida (igual a contas oficiais no WhatsApp), já conectado à IA, busca de PDFs, Estudos e downloads de música/vídeo.
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        {(
+                          [
+                            {
+                              id: 'native_buttons' as const,
+                              title: 'Cartão + 3 Botões',
+                              badge: 'Recomendado',
+                              desc: 'Botões clicáveis estilo conta comercial com fallback automático.',
+                            },
+                            {
+                              id: 'poll_menu' as const,
+                              title: 'Enquete Nativa',
+                              badge: '100% Celulares',
+                              desc: 'Cartão + enquete nativa clicável (iOS, Android e Web).',
+                            },
+                            {
+                              id: 'clean_card' as const,
+                              title: 'Cartão Editável',
+                              badge: 'Zero Poluição',
+                              desc: 'Edita a própria mensagem no lugar via números (1, 2, 3).',
+                            },
+                          ] as const
+                        ).map((opt) => {
+                          const selected = (draftConfig.miniApp?.menuStyle || 'native_buttons') === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() =>
+                                setDraftConfig({
+                                  ...draftConfig,
+                                  miniApp: {
+                                    ...draftConfig.miniApp,
+                                    enabled: draftConfig.miniApp?.enabled !== false,
+                                    allowAdminWebLink: draftConfig.miniApp?.allowAdminWebLink !== false,
+                                    allowMemberWebLink: Boolean(draftConfig.miniApp?.allowMemberWebLink),
+                                    sessionTimeoutSeconds: draftConfig.miniApp?.sessionTimeoutSeconds || 180,
+                                    menuStyle: opt.id,
+                                  },
+                                })
+                              }
+                              className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
+                                selected
+                                  ? 'border-[var(--accent)] bg-[var(--accent)]/12'
+                                  : 'border-[var(--border)] bg-[var(--surface)] hover:border-[var(--accent)]/50'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="font-bold text-[11px] text-[var(--foreground)]">{opt.title}</span>
+                                <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-[var(--surface-secondary)] text-[var(--accent)]">
+                                  {opt.badge}
+                                </span>
+                              </div>
+                              <p className="text-[10px] text-[var(--muted)] mt-1 leading-snug">{opt.desc}</p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-[var(--muted)] mb-1">
+                          Subtítulo / Aviso personalizado no cartão (opcional)
+                        </label>
+                        <input
+                          type="text"
+                          value={draftConfig.miniApp?.welcomeCardSubtitle || ''}
+                          onChange={(e) =>
+                            setDraftConfig({
+                              ...draftConfig,
+                              miniApp: {
+                                ...draftConfig.miniApp,
+                                enabled: draftConfig.miniApp?.enabled !== false,
+                                allowAdminWebLink: draftConfig.miniApp?.allowAdminWebLink !== false,
+                                allowMemberWebLink: Boolean(draftConfig.miniApp?.allowMemberWebLink),
+                                sessionTimeoutSeconds: draftConfig.miniApp?.sessionTimeoutSeconds || 180,
+                                menuStyle: draftConfig.miniApp?.menuStyle || 'native_buttons',
+                                welcomeCardSubtitle: e.target.value,
+                              },
+                            })
+                          }
+                          placeholder="Ex: Toque em um botão abaixo para falar com a IA, buscar PDFs ou baixar músicas."
+                          className="nwa-input"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Prévia Visual Estilo WhatsApp Oficial */}
+                    <div className="lg:col-span-5">
+                      <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden shadow-sm">
+                        <div className="px-3.5 py-2 bg-[var(--surface-secondary)] border-b border-[var(--border)] flex items-center justify-between">
+                          <div className="flex items-center gap-1.5 text-[11px] font-bold text-[var(--foreground)]">
+                            <AnimatedIconsax name="shieldTick" size={14} className="text-sky-400" />
+                            <span>Prévia no WhatsApp</span>
+                          </div>
+                          <span className="text-[10px] text-[var(--muted)]">
+                            {(draftConfig.miniApp?.menuStyle || 'native_buttons') === 'poll_menu'
+                              ? 'Enquete Nativa'
+                              : (draftConfig.miniApp?.menuStyle || 'native_buttons') === 'clean_card'
+                                ? 'Cartão Editável'
+                                : '3 Botões Rápidos'}
+                          </span>
+                        </div>
+                        <div className="p-3.5 space-y-2 text-[11px] leading-relaxed text-[var(--foreground)]">
+                          <div className="font-bold">CENTRAL INTERATIVA · {activeGroup.name}</div>
+                          <p className="text-[var(--muted)]">
+                            {draftConfig.miniApp?.welcomeCardSubtitle?.trim() ||
+                              'Toque em um dos botões abaixo para usar a IA, buscar PDFs, acompanhar estudos ou baixar músicas.'}
+                          </p>
+                          <div className="text-[10px] text-[var(--muted)] flex items-center justify-between pt-1">
+                            <span>Sessão válida por 3 min • sem poluir o chat</span>
+                            <span>12:03</span>
+                          </div>
+                        </div>
+                        <div className="border-t border-[var(--border)] divide-y divide-[var(--border)]">
+                          {['Perguntar à IA', 'PDFs, Estudos & Músicas', 'Mais Recursos'].map((btnLabel) => (
+                            <div
+                              key={btnLabel}
+                              className="px-3.5 py-2 flex items-center justify-center gap-1.5 text-[11px] font-semibold text-sky-400 bg-[var(--surface-secondary)]/40"
+                            >
+                              <AnimatedIconsax name="arrowLeft" size={13} />
+                              <span>{btnLabel}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                     <div>
@@ -2325,9 +2492,13 @@ export function GroupAdvancedModal({
               </div>
             )}
 
-            {/* SEÇÃO 3: ENTRADAS & HISTÓRICO NATIVO */}
-            {section === 'requests' && (
-              <div className="space-y-4 text-xs">
+            {/* SEÇÃO 2B (MESCLADA EM BOAS-VINDAS): ENTRADAS & HISTÓRICO NATIVO */}
+            {section === 'intro' && (
+              <div className="space-y-4 text-xs pt-4 border-t border-[var(--border)]">
+                <div className="text-sm font-bold text-[var(--foreground)] flex items-center gap-2">
+                  <AnimatedIconsax name="people" size={16} className="text-[var(--accent)]" />
+                  <span>Pedidos de Entrada &amp; Histórico Recente Nativo</span>
+                </div>
                 <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/25 space-y-3">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="flex items-start gap-3 max-w-xl">
@@ -2491,9 +2662,13 @@ export function GroupAdvancedModal({
               </div>
             )}
 
-            {/* SEÇÃO 4: MODO NOTURNO */}
-            {section === 'night' && (
-              <div className="space-y-4 text-xs">
+            {/* SEÇÃO 1B (MESCLADA EM GERAL): MODO NOTURNO */}
+            {section === 'ops' && (
+              <div className="p-4 rounded-xl bg-[var(--surface-secondary)]/55 border border-[var(--border)] space-y-4 text-xs">
+                <div className="text-sm font-bold text-[var(--foreground)] flex items-center gap-2">
+                  <AnimatedIconsax name="clock" size={16} className="text-[var(--accent)]" />
+                  <span>Modo Noturno Automático (Fechar e Abrir por Horário)</span>
+                </div>
                 <AnimatedSwitch
                   checked={draftConfig.nightModeEnabled}
                   onCheckedChange={(v) => setDraftConfig({ ...draftConfig, nightModeEnabled: v })}
@@ -2699,9 +2874,13 @@ export function GroupAdvancedModal({
               </div>
             )}
 
-            {/* SEÇÃO 7: REGRAS PT-BR */}
-            {section === 'rules' && (
-              <div className="space-y-3 text-xs">
+            {/* SEÇÃO 1C (MESCLADA EM GERAL): REGRAS PT-BR */}
+            {section === 'ops' && (
+              <div className="p-4 rounded-xl bg-[var(--surface-secondary)]/55 border border-[var(--border)] space-y-3 text-xs">
+                <div className="text-sm font-bold text-[var(--foreground)] flex items-center gap-2">
+                  <AnimatedIconsax name="document" size={16} className="text-[var(--accent)]" />
+                  <span>Regras Oficiais do Grupo (Gerador PT-BR)</span>
+                </div>
                 <div className="text-[var(--muted)]">
                   Gere automaticamente uma descrição oficial e organizada 100% em Português do Brasil (sem emojis) e aplique direto no WhatsApp.
                 </div>
@@ -3022,17 +3201,23 @@ export function GroupAdvancedModal({
               </div>
             )}
 
-            {/* SEÇÃO 9: ESTUDOS, PDFS & GUARDIÃO DE TÓPICO */}
-            {section === 'studies_pdf' && (
-              <GroupStudiesPdfRedirectPanel
-                activeGroup={activeGroup}
-                allGroups={allGroups || groups}
-                draftConfig={draftConfig}
-                onChange={(updater) =>
-                  setDraftConfig((prev) => (prev ? updater(prev) : prev))
-                }
-                onFeedback={(fb) => setFeedback(fb)}
-              />
+            {/* SEÇÃO 3B (MESCLADA EM IA): ESTUDOS, PDFS & GUARDIÃO DE TÓPICO */}
+            {section === 'ai' && (
+              <div className="pt-4 border-t border-[var(--border)] space-y-3">
+                <div className="text-sm font-bold text-[var(--foreground)] flex items-center gap-2">
+                  <AnimatedIconsax name="book" size={16} className="text-[var(--accent)]" />
+                  <span>Estudos Interativos, Busca de PDFs &amp; Guardião de Tópico</span>
+                </div>
+                <GroupStudiesPdfRedirectPanel
+                  activeGroup={activeGroup}
+                  allGroups={allGroups || groups}
+                  draftConfig={draftConfig}
+                  onChange={(updater) =>
+                    setDraftConfig((prev) => (prev ? updater(prev) : prev))
+                  }
+                  onFeedback={(fb) => setFeedback(fb)}
+                />
+              </div>
             )}
 
             {/* SEÇÃO 10: MÓDULOS EXTRAS */}

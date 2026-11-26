@@ -26,7 +26,6 @@ import { logService } from '../audit/logService.js';
 import { realtimeHub } from '../audit/realtimeHub.js';
 import { webhookDispatcher } from '../audit/webhookDispatcher.js';
 import { workflowEngine } from '../automation/workflowEngine.js';
-import { crmService } from '../crm/crmService.js';
 import { omnichannelService } from '../omnichannel/omnichannelService.js';
 import { offerClonerService } from '../posts/offerClonerService.js';
 import { tenantService } from '../tenantService.js';
@@ -3066,15 +3065,6 @@ class WhatsAppSessionManager {
               })
               .catch(() => {});
 
-            void crmService
-              .recordIncomingLeadMessage({
-                tenantId: rt.tenantId,
-                contactJid: remoteJid,
-                phone: cleanJidDigits(remoteJid),
-                name: dmSenderName,
-              })
-              .catch(() => {});
-
             const opDm = await tenantService.isOperational(rt.tenantId).catch(() => ({ allowed: false }));
             if (opDm.allowed) {
               const tData = await tenantService.getById(rt.tenantId).catch(() => null);
@@ -3238,12 +3228,18 @@ class WhatsAppSessionManager {
 
         if (!isRealtimeNotify || !senderJid) continue;
 
-        const { content: unwrappedContent, text, contextInfo, mentionedJids } = extractBaileysMessageContent(msg.message);
+        const {
+          content: unwrappedContent,
+          text,
+          contextInfo,
+          mentionedJids,
+          interactiveButtonId,
+        } = extractBaileysMessageContent(msg.message);
         const normalizedMsg = unwrappedContent && unwrappedContent !== msg.message ? { ...msg, message: unwrappedContent } : msg;
 
         // Evita loop infinito com mensagens do próprio aparelho (fromMe: true),
-        // liberando comandos explícitos de emergência/diagnóstico/mini-app (!testaria, !panico, !botgeral, !bot, !menu, !menuadmin, !miniapp)
-        // e respostas numéricas quando o próprio aparelho possui sessão ativa no menu interativo.
+        // liberando comandos explícitos de emergência/diagnóstico/mini-app (!testaria, !panico, !botgeral, !bot, !menu, !menuadmin, !miniapp),
+        // cliques em botões nativos (interactiveButtonId) e respostas na sessão ativa do menu/play.
         const trimmedRaw = (text || '').trim();
         const isAllowedSelfCommand =
           /^[!/\.#](testaria|testia|diagnosticoia|panico|botgeral|desativargeral|retomargeral|desativarpanico|killswitch|bot|menu|menuadmin|adminmenu|miniapp|gestao|painel|play|ytmp3|ytmp4|baixar|musica|download|yt|tiktok|pdf|estudo|estudos|debate|emojigold|chuva)\b/i.test(
@@ -3251,8 +3247,10 @@ class WhatsAppSessionManager {
           );
         const isAllowedSelfMenuReply =
           Boolean(msg.key?.fromMe) &&
-          interactiveMenuService.hasActiveSession(rt.tenantId, remoteJid, senderJid) &&
-          interactiveMenuService.looksLikeMenuReply(trimmedRaw);
+          (Boolean(interactiveButtonId && interactiveButtonId.startsWith('nwa:')) ||
+            (interactiveMenuService.hasActiveSession(rt.tenantId, remoteJid, senderJid) &&
+              (interactiveMenuService.looksLikeMenuReply(trimmedRaw) ||
+                interactiveMenuService.hasPendingCapture(rt.tenantId, remoteJid, senderJid))));
         const isAllowedSelfPlayChoice =
           Boolean(msg.key?.fromMe) &&
           mediaDownloadService.hasPendingPlaySession(rt.tenantId, remoteJid, senderJid) &&
@@ -3660,7 +3658,7 @@ class WhatsAppSessionManager {
           .catch(() => false);
         if (hitEmojiGold) continue;
 
-        // 1c. Interceptacao do Mini-App Interativo (!menu — resposta numerica 0..9 / voltar / sair)
+        // 1c. Interceptacao do Mini-App Interativo (!menu — clique em botão nativo `↩`, captura 1-passo ou número 0..9)
         const handledMiniAppReply = await interactiveMenuService
           .tryHandleReply(
             {
@@ -3674,7 +3672,8 @@ class WhatsAppSessionManager {
               isAdmin,
               isOwner,
             },
-            text
+            text,
+            interactiveButtonId
           )
           .catch(() => false);
         if (handledMiniAppReply) continue;
@@ -4023,11 +4022,6 @@ class WhatsAppSessionManager {
 
         if (!shouldTriggerAi) continue;
 
-        // Respeita Handoff Humano do CRM (IA pausada temporariamente para este contato)
-        if (!isAdmin && !isOwner && (await crmService.isAiPausedForContact(rt.tenantId, senderJid))) {
-          continue;
-        }
-
         const cdKey = `${rt.tenantId}:${remoteJid}`;
         const lastAiAt = this.aiCooldownMap.get(cdKey) || 0;
         const cdMs = (group.config.aiCooldownSeconds || 4) * 1000;
@@ -4229,11 +4223,36 @@ export function extractBaileysMessageContent(rawMessage: any): {
   text: string;
   contextInfo: any;
   mentionedJids: string[];
+  interactiveButtonId: string | null;
 } {
   const content = unwrapBaileysMessageContent(rawMessage);
   if (!content || typeof content !== 'object') {
-    return { content: rawMessage, text: '', contextInfo: null, mentionedJids: [] };
+    return { content: rawMessage, text: '', contextInfo: null, mentionedJids: [], interactiveButtonId: null };
   }
+
+  let nativeFlowButtonId: string | null = null;
+  let nativeFlowDisplayText = '';
+  const nativeResp = content.interactiveResponseMessage?.nativeFlowResponseMessage;
+  if (nativeResp?.paramsJson) {
+    try {
+      const parsed = JSON.parse(String(nativeResp.paramsJson));
+      if (parsed?.id) nativeFlowButtonId = String(parsed.id).trim();
+      if (parsed?.display_text) nativeFlowDisplayText = String(parsed.display_text).trim();
+    } catch {}
+  }
+
+  const interactiveButtonId =
+    nativeFlowButtonId ||
+    (content.buttonsResponseMessage?.selectedButtonId
+      ? String(content.buttonsResponseMessage.selectedButtonId).trim()
+      : null) ||
+    (content.listResponseMessage?.singleSelectReply?.selectedRowId
+      ? String(content.listResponseMessage.singleSelectReply.selectedRowId).trim()
+      : null) ||
+    (content.templateButtonReplyMessage?.selectedId
+      ? String(content.templateButtonReplyMessage.selectedId).trim()
+      : null) ||
+    null;
 
   const text =
     content.conversation ||
@@ -4241,6 +4260,8 @@ export function extractBaileysMessageContent(rawMessage: any): {
     content.imageMessage?.caption ||
     content.videoMessage?.caption ||
     content.documentMessage?.caption ||
+    content.interactiveResponseMessage?.body?.text ||
+    nativeFlowDisplayText ||
     content.buttonsResponseMessage?.selectedDisplayText ||
     content.listResponseMessage?.title ||
     content.templateButtonReplyMessage?.selectedDisplayText ||
@@ -4253,6 +4274,7 @@ export function extractBaileysMessageContent(rawMessage: any): {
     content.documentMessage?.contextInfo ||
     content.audioMessage?.contextInfo ||
     content.stickerMessage?.contextInfo ||
+    content.interactiveResponseMessage?.contextInfo ||
     content.buttonsResponseMessage?.contextInfo ||
     content.listResponseMessage?.contextInfo ||
     content.templateButtonReplyMessage?.contextInfo ||
@@ -4263,7 +4285,7 @@ export function extractBaileysMessageContent(rawMessage: any): {
     ? contextInfo.mentionedJid.filter(Boolean)
     : [];
 
-  return { content, text: String(text || ''), contextInfo, mentionedJids };
+  return { content, text: String(text || ''), contextInfo, mentionedJids, interactiveButtonId };
 }
 
 export async function detectBotMentionOrReply(params: {

@@ -34,7 +34,6 @@ import blacklistRoutes from './routes/blacklist.routes.js';
 import commandsRoutes from './routes/commands.routes.js';
 import communityEngagementRoutes from './routes/communityEngagement.routes.js';
 import credentialsRoutes from './routes/credentials.routes.js';
-import crmRoutes from './routes/crm.routes.js';
 import gatewayRoutes from './routes/gateway.routes.js';
 import groupModulesRoutes, { publicGamesRouter } from './routes/groupModules.routes.js';
 import groupsRoutes from './routes/groups.routes.js';
@@ -179,7 +178,6 @@ export function createApp() {
   apiRouter.use('/mcp-assistant', mcpAssistantRoutes);
   apiRouter.use('/vip-club', vipClubRoutes);
   apiRouter.use('/growth-posts', growthPostsRoutes);
-  apiRouter.use('/crm', crmRoutes);
   apiRouter.use('/omnichannel', omnichannelRoutes);
   apiRouter.use('/nexus-mind', nexusMindRoutes);
   apiRouter.use('/engagement', communityEngagementRoutes);

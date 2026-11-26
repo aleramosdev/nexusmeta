@@ -1272,39 +1272,6 @@ CREATE TABLE IF NOT EXISTS offer_cloner_rules (
   INDEX idx_cloner_tenant (tenant_id, is_active)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Fase 14: CRM 360° de Membros, Funil Kanban & Handoff IA↔Humano
-CREATE TABLE IF NOT EXISTS crm_contacts (
-  id VARCHAR(64) PRIMARY KEY,
-  tenant_id VARCHAR(64) NOT NULL,
-  contact_jid VARCHAR(120) NOT NULL,
-  phone VARCHAR(40) NULL,
-  name VARCHAR(180) NULL,
-  stage ENUM('NEW', 'IN_PROGRESS', 'NEGOTIATING', 'VIP_CONVERTED', 'ARCHIVED') NOT NULL DEFAULT 'NEW',
-  assigned_user_id VARCHAR(64) NULL,
-  tags_json TEXT NULL,
-  notes LONGTEXT NULL,
-  ai_paused_until DATETIME NULL,
-  lifetime_value DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
-  interactions_count INT NOT NULL DEFAULT 0,
-  last_interaction_at DATETIME NULL,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  UNIQUE KEY uniq_crm_contact (tenant_id, contact_jid),
-  INDEX idx_crm_stage (tenant_id, stage, last_interaction_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
-CREATE TABLE IF NOT EXISTS crm_quick_replies (
-  id VARCHAR(64) PRIMARY KEY,
-  tenant_id VARCHAR(64) NOT NULL,
-  shortcut VARCHAR(60) NOT NULL,
-  title VARCHAR(140) NOT NULL,
-  message_text TEXT NOT NULL,
-  category VARCHAR(60) NOT NULL DEFAULT 'geral',
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE KEY uniq_crm_shortcut (tenant_id, shortcut),
-  INDEX idx_crm_qr_tenant (tenant_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
 -- Fase 15: Ponte Omnichannel (Telegram & Discord)
 CREATE TABLE IF NOT EXISTS omnichannel_channels (
   id VARCHAR(64) PRIMARY KEY,
