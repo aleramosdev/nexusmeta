@@ -183,6 +183,35 @@ export function rankGeminiChatModel(modelId: string): number {
   return 40;
 }
 
+export function mergeContinuationText(initialText: string, continuationText: string): string {
+  const base = String(initialText || '').trimEnd();
+  const extra = String(continuationText || '').trimStart();
+  if (!base) return extra;
+  if (!extra) return base;
+
+  // Remove eventual sobreposição caso o modelo repita as últimas palavras ao continuar
+  const maxOverlap = Math.min(base.length, extra.length, 160);
+  for (let len = maxOverlap; len >= 12; len--) {
+    if (base.slice(-len).toLowerCase() === extra.slice(0, len).toLowerCase()) {
+      return `${base}${extra.slice(len)}`.trim();
+    }
+  }
+
+  // Se o texto anterior terminou no meio de uma palavra/letra sem espaço e a continuação inicia com letra minúscula ou pontuação
+  const lastChar = base.slice(-1);
+  const firstChar = extra.charAt(0);
+  if (/^[,.;:!?)\]}]/.test(firstChar)) {
+    return `${base}${extra}`.trim();
+  }
+  if (/[a-zà-ÿ0-9]$/i.test(lastChar) && /^[a-zà-ÿ]/i.test(firstChar)) {
+    // Heurística segura: palavras cortadas tendem a continuar sem espaço se o final não for palavra completa curta óbvia;
+    // na dúvida entre palavras portuguesas, separa com espaço apenas se o último fragmento já tiver espaço ou pontuação antes.
+    const needsSpace = !/[-–—/(\[]$/.test(lastChar);
+    return needsSpace ? `${base} ${extra}`.trim() : `${base}${extra}`.trim();
+  }
+  return `${base}${/\n$/.test(base) ? '' : ' '}${extra}`.trim();
+}
+
 export function isIncompatibleModelArgError(err: unknown): boolean {
   const msg = String((err as any)?.message || err || '').toLowerCase();
   return (
@@ -616,7 +645,7 @@ class AiRouterService {
     }
   }
 
-  private async runWithTimeout<T>(promise: Promise<T>, ms = 16000): Promise<T> {
+  private async runWithTimeout<T>(promise: Promise<T>, ms = 26_000): Promise<T> {
     let timer: NodeJS.Timeout | undefined;
     try {
       return await Promise.race([
@@ -630,6 +659,11 @@ class AiRouterService {
     }
   }
 
+  private isTruncatedFinishReason(reason?: string): boolean {
+    const norm = String(reason || '').trim().toUpperCase();
+    return norm === 'MAX_TOKENS' || norm === 'LENGTH';
+  }
+
   private async executeGeminiCandidate(
     cand: ResolvedCandidate,
     input: AiExecutionInput
@@ -638,7 +672,8 @@ class AiRouterService {
     const toolsTriggered: string[] = [];
     const modelLower = cand.modelId.toLowerCase();
     const isGemma = modelLower.includes('gemma');
-    const timeoutMs = Math.max(3000, Math.min(30_000, Number(input.timeoutMs || 16_000)));
+    const defaultTimeout = input.fastProbe ? 12_000 : 26_000;
+    const timeoutMs = Math.max(3000, Math.min(45_000, Number(input.timeoutMs || defaultTimeout)));
     const normHistory = normalizeConversationHistory(input.history);
 
     const buildRequest = (opts: {
@@ -687,12 +722,17 @@ class AiRouterService {
 
       // Proteção anti-armadilha de Thinking Tokens:
       // Modelos Gemini 2.5 / 3.x / 4 consomem thinking tokens dentro de maxOutputTokens!
+      // Alocamos folga generosa para evitar respostas cortadas no meio da frase.
       if (opts.overrideMaxOutputTokens) {
-        config.maxOutputTokens = opts.overrideMaxOutputTokens;
+        config.maxOutputTokens = Math.min(8192, opts.overrideMaxOutputTokens);
       } else if (input.fastProbe) {
         config.maxOutputTokens = Math.max(256, input.maxOutputTokens || 256);
       } else if (input.maxOutputTokens) {
-        config.maxOutputTokens = !isGemma ? Math.max(512, input.maxOutputTokens) : input.maxOutputTokens;
+        config.maxOutputTokens = !isGemma
+          ? Math.min(8192, Math.max(2048, input.maxOutputTokens * 2))
+          : Math.min(8192, Math.max(1024, input.maxOutputTokens));
+      } else {
+        config.maxOutputTokens = 4096;
       }
 
       if (opts.disableThinking && !isGemma && !modelLower.includes('gemini-4')) {
@@ -823,13 +863,12 @@ class AiRouterService {
     let finishReason = String(response?.candidates?.[0]?.finishReason || '').trim() || undefined;
     let thoughtsTokens = Number(response?.usageMetadata?.thoughtsTokenCount || 0) || undefined;
 
-    // Auto-recuperação: se todos os tokens foram consumidos por thinking (finishReason=MAX_TOKENS e texto vazio),
-    // refaz automaticamente com teto alto de saída sem restrição de thinking!
-    if (!finalText && toolsTriggered.length === 0 && finishReason === 'MAX_TOKENS') {
+    // Auto-recuperação 1: todos os tokens foram consumidos por thinking (finishReason=MAX_TOKENS e texto vazio)
+    if (!finalText && toolsTriggered.length === 0 && this.isTruncatedFinishReason(finishReason)) {
       const boostedReq = buildRequest({
         degradedMode: isGemma,
         disableThinking: false,
-        overrideMaxOutputTokens: Math.max(2048, (input.maxOutputTokens || 512) * 4),
+        overrideMaxOutputTokens: Math.min(8192, Math.max(4096, (input.maxOutputTokens || 1024) * 4)),
       });
       const retryResp: any = await this.runWithTimeout(
         ai.models.generateContent({
@@ -843,6 +882,71 @@ class AiRouterService {
       finishReason = String(retryResp?.candidates?.[0]?.finishReason || '').trim() || finishReason;
       thoughtsTokens = Number(retryResp?.usageMetadata?.thoughtsTokenCount || 0) || thoughtsTokens;
       response = retryResp;
+    }
+
+    // Auto-recuperação 2 (anti-corte no meio da frase): resposta veio cortada por MAX_TOKENS
+    if (finalText && !input.fastProbe && this.isTruncatedFinishReason(finishReason)) {
+      if (input.requireJson) {
+        try {
+          const retryJsonReq = buildRequest({
+            degradedMode: isGemma,
+            disableThinking: false,
+            overrideMaxOutputTokens: 8192,
+          });
+          const retryJsonResp: any = await this.runWithTimeout(
+            ai.models.generateContent({
+              model: cand.modelId,
+              contents: retryJsonReq.contents,
+              config: retryJsonReq.config,
+            }),
+            timeoutMs
+          );
+          const fullJsonText = extractVisibleText(retryJsonResp);
+          if (fullJsonText) {
+            finalText = fullJsonText;
+            finishReason = String(retryJsonResp?.candidates?.[0]?.finishReason || '').trim() || finishReason;
+            response = retryJsonResp;
+          }
+        } catch {}
+      } else {
+        const contContents = [...contents];
+        for (let contRound = 0; contRound < 2 && this.isTruncatedFinishReason(finishReason); contRound++) {
+          try {
+            contContents.push({ role: 'model', parts: [{ text: finalText }] });
+            contContents.push({
+              role: 'user',
+              parts: [
+                {
+                  text: 'Continue exatamente de onde você parou, sem repetir o texto anterior, finalizando a resposta de forma natural e completa.',
+                },
+              ],
+            });
+            const contConfig: Record<string, any> = {
+              ...config,
+              maxOutputTokens: 4096,
+            };
+            delete contConfig.tools;
+            const contResp: any = await this.runWithTimeout(
+              ai.models.generateContent({
+                model: cand.modelId,
+                contents: contContents,
+                config: contConfig,
+              }),
+              timeoutMs
+            );
+            const extraText = extractVisibleText(contResp);
+            const nextReason = String(contResp?.candidates?.[0]?.finishReason || '').trim() || undefined;
+            if (!extraText) break;
+            finalText = mergeContinuationText(finalText, extraText);
+            finishReason = nextReason;
+            response = contResp;
+            // Atualiza o último turno de modelo no array de continuação para evitar duplicar em caso de 2ª rodada
+            contContents.length = contents.length;
+          } catch {
+            break;
+          }
+        }
+      }
     }
 
     if (!finalText && toolsTriggered.length === 0) {
@@ -878,7 +982,8 @@ class AiRouterService {
     if (!baseURL) {
       throw new Error(`Endpoint base ausente para provedor ${cand.provider}`);
     }
-    const timeoutMs = Math.max(3000, Math.min(30_000, Number(input.timeoutMs || 16_000)));
+    const defaultTimeout = input.fastProbe ? 12_000 : 26_000;
+    const timeoutMs = Math.max(3000, Math.min(45_000, Number(input.timeoutMs || defaultTimeout)));
 
     const defaultHeaders: Record<string, string> = {};
     if (cand.provider === 'openrouter') {
@@ -926,13 +1031,17 @@ class AiRouterService {
     }
 
     const toolsTriggered: string[] = [];
+    const effectiveMaxTokens = input.fastProbe
+      ? Math.max(128, input.maxOutputTokens || 256)
+      : input.maxOutputTokens
+      ? Math.min(8192, Math.max(1536, input.maxOutputTokens))
+      : 2048;
+
     const reqBase: any = {
       model: cand.modelId,
       messages,
       temperature: input.temperature ?? 0.35,
-      ...(input.maxOutputTokens
-        ? { max_tokens: input.fastProbe ? Math.max(128, input.maxOutputTokens) : input.maxOutputTokens }
-        : {}),
+      max_tokens: effectiveMaxTokens,
       ...(input.requireJson ? { response_format: { type: 'json_object' } } : {}),
     };
 
@@ -952,13 +1061,16 @@ class AiRouterService {
     try {
       completion = await this.runWithTimeout(client.chat.completions.create(reqBase), timeoutMs);
     } catch (err: any) {
-      // Alguns modelos gratuitos no OpenRouter/Groq nao aceitam tools ou response_format json_object
+      // Alguns modelos gratuitos no OpenRouter/Groq nao aceitam tools, response_format json_object ou max_tokens elevado
       const msg = String(err?.message || '').toLowerCase();
       if (hasTools && (msg.includes('tool') || msg.includes('function') || msg.includes('400'))) {
         delete reqBase.tools;
         completion = await this.runWithTimeout(client.chat.completions.create(reqBase), timeoutMs);
       } else if (input.requireJson && (msg.includes('response_format') || msg.includes('json_object'))) {
         delete reqBase.response_format;
+        completion = await this.runWithTimeout(client.chat.completions.create(reqBase), timeoutMs);
+      } else if (msg.includes('max_tokens') || msg.includes('max_completion_tokens')) {
+        delete reqBase.max_tokens;
         completion = await this.runWithTimeout(client.chat.completions.create(reqBase), timeoutMs);
       } else {
         throw err;
@@ -995,6 +1107,7 @@ class AiRouterService {
           model: cand.modelId,
           messages,
           temperature: input.temperature ?? 0.35,
+          max_tokens: effectiveMaxTokens,
         }),
         timeoutMs
       );
@@ -1002,7 +1115,61 @@ class AiRouterService {
       finishReason = String(nextComp?.choices?.[0]?.finish_reason || '').trim() || finishReason;
     }
 
-    const finalText = String(assistantMsg?.content || '').trim();
+    let finalText = String(assistantMsg?.content || '').trim();
+
+    // Auto-continuação anti-corte quando OpenAI/Groq/OpenRouter/DeepSeek/Mistral encerram com finish_reason="length"
+    if (finalText && !input.fastProbe && this.isTruncatedFinishReason(finishReason)) {
+      if (input.requireJson) {
+        try {
+          const retryComp = await this.runWithTimeout(
+            client.chat.completions.create({
+              model: cand.modelId,
+              messages,
+              temperature: input.temperature ?? 0.35,
+              max_tokens: 4096,
+              ...(reqBase.response_format ? { response_format: reqBase.response_format } : {}),
+            }),
+            timeoutMs
+          );
+          const fullJson = String(retryComp?.choices?.[0]?.message?.content || '').trim();
+          if (fullJson) {
+            finalText = fullJson;
+            finishReason = String(retryComp?.choices?.[0]?.finish_reason || '').trim() || finishReason;
+          }
+        } catch {}
+      } else {
+        for (let contRound = 0; contRound < 2 && this.isTruncatedFinishReason(finishReason); contRound++) {
+          try {
+            const contMessages = [
+              ...messages,
+              { role: 'assistant', content: finalText },
+              {
+                role: 'user',
+                content:
+                  'Continue exatamente de onde você parou, sem repetir o texto anterior, finalizando a resposta de forma natural e completa.',
+              },
+            ];
+            const contComp = await this.runWithTimeout(
+              client.chat.completions.create({
+                model: cand.modelId,
+                messages: contMessages,
+                temperature: input.temperature ?? 0.35,
+                max_tokens: 2048,
+              }),
+              timeoutMs
+            );
+            const extraText = String(contComp?.choices?.[0]?.message?.content || '').trim();
+            const nextReason = String(contComp?.choices?.[0]?.finish_reason || '').trim() || undefined;
+            if (!extraText) break;
+            finalText = mergeContinuationText(finalText, extraText);
+            finishReason = nextReason;
+          } catch {
+            break;
+          }
+        }
+      }
+    }
+
     if (!finalText && toolsTriggered.length === 0) {
       throw new Error(`Modelo "${cand.provider}/${cand.modelId}" retornou resposta vazia (finishReason=${finishReason || 'UNKNOWN'}).`);
     }
@@ -1019,7 +1186,8 @@ class AiRouterService {
     input: AiExecutionInput
   ): Promise<{ text: string; toolsTriggered: string[]; finishReason?: string }> {
     const AnthropicCtor = resolveDefaultSdkConstructor(Anthropic);
-    const timeoutMs = Math.max(3000, Math.min(30_000, Number(input.timeoutMs || 16_000)));
+    const defaultTimeout = input.fastProbe ? 12_000 : 26_000;
+    const timeoutMs = Math.max(3000, Math.min(45_000, Number(input.timeoutMs || defaultTimeout)));
     const client = new AnthropicCtor({ apiKey: cand.apiKey, timeout: timeoutMs, maxRetries: 0 });
 
     const messages: any[] = [];
@@ -1057,21 +1225,83 @@ class AiRouterService {
       messages.push({ role: 'user', content: combinedUserPrompt });
     }
 
+    const effectiveMaxTokens = input.fastProbe
+      ? Math.max(256, input.maxOutputTokens || 256)
+      : Math.min(8192, Math.max(2048, input.maxOutputTokens || 4096));
+
     const res: any = await this.runWithTimeout(
       client.messages.create({
         model: cand.modelId,
-        max_tokens: input.maxOutputTokens || 1024,
+        max_tokens: effectiveMaxTokens,
         ...(input.systemInstruction ? { system: input.systemInstruction } : {}),
         messages,
       }),
       timeoutMs
     );
 
-    const textParts = Array.isArray(res?.content)
-      ? res.content.filter((b: any) => b.type === 'text').map((b: any) => String(b.text || ''))
-      : [];
-    const finalText = textParts.join('\n').trim();
-    const finishReason = String(res?.stop_reason || '').trim() || undefined;
+    const extractAnthropicText = (r: any): string =>
+      Array.isArray(r?.content)
+        ? r.content
+            .filter((b: any) => b.type === 'text')
+            .map((b: any) => String(b.text || ''))
+            .join('\n')
+            .trim()
+        : '';
+
+    let finalText = extractAnthropicText(res);
+    let finishReason = String(res?.stop_reason || '').trim() || undefined;
+
+    if (finalText && !input.fastProbe && this.isTruncatedFinishReason(finishReason)) {
+      if (input.requireJson) {
+        try {
+          const retryRes: any = await this.runWithTimeout(
+            client.messages.create({
+              model: cand.modelId,
+              max_tokens: 6144,
+              ...(input.systemInstruction ? { system: input.systemInstruction } : {}),
+              messages,
+            }),
+            timeoutMs
+          );
+          const fullJson = extractAnthropicText(retryRes);
+          if (fullJson) {
+            finalText = fullJson;
+            finishReason = String(retryRes?.stop_reason || '').trim() || finishReason;
+          }
+        } catch {}
+      } else {
+        for (let contRound = 0; contRound < 2 && this.isTruncatedFinishReason(finishReason); contRound++) {
+          try {
+            const contMessages = [
+              ...messages,
+              { role: 'assistant', content: finalText },
+              {
+                role: 'user',
+                content:
+                  'Continue exatamente de onde você parou, sem repetir o texto anterior, finalizando a resposta de forma natural e completa.',
+              },
+            ];
+            const contRes: any = await this.runWithTimeout(
+              client.messages.create({
+                model: cand.modelId,
+                max_tokens: 3072,
+                ...(input.systemInstruction ? { system: input.systemInstruction } : {}),
+                messages: contMessages,
+              }),
+              timeoutMs
+            );
+            const extraText = extractAnthropicText(contRes);
+            const nextReason = String(contRes?.stop_reason || '').trim() || undefined;
+            if (!extraText) break;
+            finalText = mergeContinuationText(finalText, extraText);
+            finishReason = nextReason;
+          } catch {
+            break;
+          }
+        }
+      }
+    }
+
     if (!finalText) {
       throw new Error(`Modelo "anthropic/${cand.modelId}" retornou resposta vazia (stop_reason=${finishReason || 'UNKNOWN'}).`);
     }

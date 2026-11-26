@@ -327,7 +327,7 @@ export function createDefaultGroupConfig(): GroupConfig {
       memberTone: 'natural, acolhedor, objetivo e bem-humorado na medida certa',
       adminTone: 'executivo, direto, parceiro de staff e proativo em sugestões de gestão',
       memoryWindow: 14,
-      maxReplyChars: 650,
+      maxReplyChars: 1200,
       reactWithEmoji: false,
       antiLoopMaxReplies15s: 6,
     },

@@ -428,10 +428,13 @@ class NexusMindService {
 
     // 3. Se encontrou resposta na base de conhecimento RAG local
     if (ragSnippets && ragSnippets.trim().length > 20) {
-      const compact = ragSnippets
-        .replace(/^---.*?---\s*/gm, '')
-        .trim()
-        .slice(0, 480);
+      const cleanedRag = ragSnippets.replace(/^---.*?---\s*/gm, '').trim();
+      let compact = cleanedRag;
+      if (compact.length > 950) {
+        const sliced = compact.slice(0, 950);
+        const lastBoundary = Math.max(sliced.lastIndexOf('. '), sliced.lastIndexOf('\n'), sliced.lastIndexOf('! '), sliced.lastIndexOf('? '));
+        compact = lastBoundary > 300 ? sliced.slice(0, lastBoundary + 1).trim() : `${sliced.trim()}...`;
+      }
       return {
         replyText: params.isSenderAdmin
           ? `${callName}, puxei da base de conhecimento de *${params.groupName}*:\n${compact}`

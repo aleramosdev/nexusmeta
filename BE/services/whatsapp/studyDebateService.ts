@@ -191,7 +191,7 @@ class StudyDebateService {
           'Você é um curador de estudos e mediador de debates brilhante em Português do Brasil. Retorne apenas JSON válido.',
         requireJson: true,
         temperature: 0.75,
-        maxOutputTokens: 1100,
+        maxOutputTokens: 2200,
       });
 
       const raw = String(aiRes.text || '').trim();
@@ -401,7 +401,7 @@ class StudyDebateService {
         systemInstruction:
           'Você é o mediador de estudos do grupo: culto, empático, natural e objetivo. Jamais ensine rituais ou práticas perigosas; mantenha o debate enriquecedor.',
         temperature: 0.7,
-        maxOutputTokens: 450,
+        maxOutputTokens: 1200,
       });
       analysisReply = String(aiRes.text || '').trim();
     } catch {
@@ -528,7 +528,7 @@ class StudyDebateService {
             `Contribuições recebidas:\n${bullets}\n` +
             `Sintetize os principais aprendizados e agradeça aos participantes.`,
           temperature: 0.65,
-          maxOutputTokens: 350,
+          maxOutputTokens: 1000,
         });
         summary = String(aiRes.text || '').trim();
       } catch {}

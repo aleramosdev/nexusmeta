@@ -79,8 +79,8 @@ export function SecurityAndReportsPanel({
       onFeedback({
         type: 'ok',
         text: active
-          ? '🚨 Kill Switch Global ATIVADO! O bot foi pausado em todos os grupos.'
-          : '✅ Kill Switch Global DESATIVADO! O bot voltou a operar normalmente.',
+          ? 'Kill Switch Global ATIVADO! O bot foi pausado em todos os grupos.'
+          : 'Kill Switch Global DESATIVADO! O bot voltou a operar normalmente.',
       });
     } catch (err: any) {
       onFeedback({ type: 'err', text: err?.message || 'Erro ao alterar Kill Switch.' });
@@ -137,13 +137,14 @@ export function SecurityAndReportsPanel({
             </p>
           </div>
           <span
-            className={`px-3 py-1.5 rounded-full text-xs font-bold border ${
+            className={`px-3 py-1.5 rounded-full text-xs font-bold border inline-flex items-center gap-1.5 ${
               killSwitch.active
                 ? 'bg-rose-600 text-white border-rose-400 animate-pulse'
                 : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35'
             }`}
           >
-            {killSwitch.active ? '🚨 PAUSADO GLOBALMENTE' : '● OPERAÇÃO NORMAL'}
+            <AnimatedIconsax name={killSwitch.active ? 'danger' : 'tickCircle'} size={13} />
+            <span>{killSwitch.active ? 'PAUSADO GLOBALMENTE' : 'OPERAÇÃO NORMAL'}</span>
           </span>
         </div>
 
@@ -174,9 +175,10 @@ export function SecurityAndReportsPanel({
                 ].map((label) => (
                   <span
                     key={label}
-                    className="px-2 py-0.5 rounded-full bg-rose-950/60 border border-rose-400/30 text-rose-100 font-semibold"
+                    className="px-2 py-0.5 rounded-full bg-rose-950/60 border border-rose-400/30 text-rose-100 font-semibold inline-flex items-center gap-1"
                   >
-                    ❄️ {label}
+                    <AnimatedIconsax name="lock" size={10} />
+                    <span>{label}</span>
                   </span>
                 ))}
               </div>
@@ -202,13 +204,13 @@ export function SecurityAndReportsPanel({
                 className="!bg-rose-600/20 !border-rose-500/50 !text-rose-300 hover:!bg-rose-600/30"
               >
                 <AnimatedIconsax name="warning" size={15} />
-                <span>{killBusy ? 'Pausando...' : '🚨 Pausar Bot em TODOS os Grupos'}</span>
+                <span>{killBusy ? 'Pausando...' : 'Pausar Bot em TODOS os Grupos'}</span>
               </RippleButton>
             </>
           ) : (
             <RippleButton type="button" disabled={killBusy} onClick={() => handleSetKillSwitch(false)}>
               <AnimatedIconsax name="tickCircle" size={15} />
-              <span>{killBusy ? 'Retomando...' : '✅ Retomar Operação Global do Bot'}</span>
+              <span>{killBusy ? 'Retomando...' : 'Retomar Operação Global do Bot'}</span>
             </RippleButton>
           )}
         </div>

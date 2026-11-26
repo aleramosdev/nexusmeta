@@ -117,15 +117,18 @@ export function CommunitiesTreeView({
                 ) : (
                   <>
                     {[
-                      { title: '📢 Canal de Avisos / Comunidade Pai', items: announceGroups },
-                      { title: '🛡️ Grupo Staff / Equipe Admin', items: staffGroups },
-                      { title: '💬 Subgrupos da Comunidade', items: subGroups },
+                      { icon: 'notification' as const, title: 'Canal de Avisos / Comunidade Pai', items: announceGroups },
+                      { icon: 'shieldSecurity' as const, title: 'Grupo Staff / Equipe Admin', items: staffGroups },
+                      { icon: 'messages' as const, title: 'Subgrupos da Comunidade', items: subGroups },
                     ]
                       .filter((branch) => branch.items.length > 0)
                       .map((branch) => (
                         <div key={branch.title} className="space-y-1.5">
-                          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--muted)]">
-                            {branch.title} ({branch.items.length})
+                          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--muted)] flex items-center gap-1.5">
+                            <AnimatedIconsax name={branch.icon} size={13} className="text-[var(--accent)]" />
+                            <span>
+                              {branch.title} ({branch.items.length})
+                            </span>
                           </div>
                           <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
                             {branch.items.map((g) => (
@@ -171,9 +174,10 @@ export function CommunitiesTreeView({
                                     type="button"
                                     onClick={() => onOpenStudio(g)}
                                     title="Estúdio de Capa e Descrição IA"
-                                    className="px-2 py-1 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-[10px] font-semibold text-[var(--foreground)] hover:border-[var(--accent)] cursor-pointer"
+                                    className="px-2 py-1 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-[10px] font-semibold text-[var(--foreground)] hover:border-[var(--accent)] cursor-pointer inline-flex items-center gap-1"
                                   >
-                                    🎨 Estúdio
+                                    <AnimatedIconsax name="magic" size={12} />
+                                    <span>Estúdio</span>
                                   </button>
                                   <button
                                     type="button"

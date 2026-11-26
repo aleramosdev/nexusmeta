@@ -573,9 +573,10 @@ export function McpSetupHubTab({
                     reason: 'Retomado pelo Assistente MCP',
                   })
                 }
-                className="px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs font-bold hover:bg-emerald-500/30 cursor-pointer"
+                className="px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs font-bold hover:bg-emerald-500/30 cursor-pointer inline-flex items-center gap-1.5"
               >
-                ✅ Retomar Bot
+                <AnimatedIconsax name="tickCircle" size={13} />
+                <span>Retomar Bot</span>
               </button>
             </div>
           )}
@@ -828,7 +829,10 @@ export function McpSetupHubTab({
             {planWarnings.length > 0 && (
               <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-300 space-y-1">
                 {planWarnings.map((w, i) => (
-                  <div key={i}>⚠️ {w}</div>
+                  <div key={i} className="flex items-center gap-1.5">
+                    <AnimatedIconsax name="warning" size={13} className="text-amber-400 shrink-0" />
+                    <span>{w}</span>
+                  </div>
                 ))}
               </div>
             )}

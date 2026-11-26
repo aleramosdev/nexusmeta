@@ -131,7 +131,7 @@ class TopicRedirectService {
           ].join('\n\n'),
           requireJson: true,
           temperature: 0.15,
-          maxOutputTokens: 220,
+          maxOutputTokens: 600,
         });
         const match = String(aiRes.text || '').match(/\{[\s\S]*\}/);
         if (match) {

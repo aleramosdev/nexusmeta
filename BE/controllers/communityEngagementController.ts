@@ -5,7 +5,11 @@ import { groupsRepository } from '../repositories/groupsRepository.js';
 import { isSafePublicHttpUrl } from '../services/security/urlSafety.js';
 import { getGroupRecord } from '../services/whatsapp/groupHelper.js';
 import { emojiGoldService } from '../services/whatsapp/emojiGoldService.js';
-import { pdfFinderService } from '../services/whatsapp/pdfFinderService.js';
+import {
+  isGoogleDriveFolderUrl,
+  parsePdfIndexPayload,
+  pdfFinderService,
+} from '../services/whatsapp/pdfFinderService.js';
 import { sessionManager } from '../services/whatsapp/sessionManager.js';
 import { studyDebateService } from '../services/whatsapp/studyDebateService.js';
 
@@ -161,19 +165,26 @@ class CommunityEngagementController {
     const rows = await communityEngagementRepository.listPdfSources(tenantId);
     res.json({
       success: true,
-      sources: rows.map((r) => ({
-        id: r.id,
-        scopeType: r.scope_type,
-        scopeId: r.scope_id,
-        title: r.title,
-        url: r.url,
-        sourceKind: r.source_kind,
-        tags: parseJsonSafe<string[]>(r.tags_json, []),
-        indexedCount: parseJsonSafe<any[]>(r.indexed_items_json, []).length,
-        lastIndexedAt: r.last_indexed_at,
-        isActive: Boolean(r.is_active),
-        createdAt: r.created_at,
-      })),
+      sources: rows.map((r) => {
+        const idxPayload = parsePdfIndexPayload(r.indexed_items_json);
+        const isDriveFolder = isGoogleDriveFolderUrl(r.url);
+        return {
+          id: r.id,
+          scopeType: r.scope_type,
+          scopeId: r.scope_id,
+          title: r.title,
+          url: r.url,
+          sourceKind: isDriveFolder ? 'directory_page' : r.source_kind,
+          tags: parseJsonSafe<string[]>(r.tags_json, []),
+          indexedCount: idxPayload.items.length,
+          scannedFoldersCount: idxPayload.scannedFoldersCount,
+          pendingFoldersCount: idxPayload.pendingFolders.length,
+          isGoogleDrive: isDriveFolder || idxPayload.isGoogleDrive,
+          lastIndexedAt: r.last_indexed_at,
+          isActive: Boolean(r.is_active),
+          createdAt: r.created_at,
+        };
+      }),
     });
   }
 
@@ -183,25 +194,39 @@ class CommunityEngagementController {
     if (!isSafePublicHttpUrl(url)) {
       throw new ValidationError('URL bloqueada por segurança (use um endereço público HTTP/HTTPS válido).');
     }
+    const effectiveSourceKind = isGoogleDriveFolderUrl(url) ? 'directory_page' : sourceKind;
     const id = await communityEngagementRepository.createPdfSource({
       tenantId,
       scopeType,
       scopeId: scopeId || null,
       title,
       url,
-      sourceKind,
+      sourceKind: effectiveSourceKind,
       tags,
       isActive,
     });
     let indexedCount = 0;
-    if (sourceKind === 'directory_page') {
+    let scannedFoldersCount = 0;
+    let pendingFoldersCount = 0;
+    if (effectiveSourceKind === 'directory_page') {
       const created = await communityEngagementRepository.findPdfSourceById(tenantId, id);
       if (created) {
-        const items = await pdfFinderService.indexDirectorySource(created).catch(() => []);
-        indexedCount = items.length;
+        const detailed = await pdfFinderService
+          .indexDirectorySourceDetailed(created)
+          .catch(() => parsePdfIndexPayload(null));
+        indexedCount = detailed.items.length;
+        scannedFoldersCount = detailed.scannedFoldersCount;
+        pendingFoldersCount = detailed.pendingFolders.length;
       }
     }
-    res.json({ success: true, id, indexedCount });
+    res.json({
+      success: true,
+      id,
+      sourceKind: effectiveSourceKind,
+      indexedCount,
+      scannedFoldersCount,
+      pendingFoldersCount,
+    });
   }
 
   public async updatePdfSource(req: Request, res: Response): Promise<void> {
@@ -211,7 +236,12 @@ class CommunityEngagementController {
     if (req.body?.url && !isSafePublicHttpUrl(req.body.url)) {
       throw new ValidationError('URL bloqueada por segurança.');
     }
-    await communityEngagementRepository.updatePdfSource(tenantId, existing.id, req.body || {});
+    const patch = { ...(req.body || {}) };
+    const effectiveUrl = patch.url || existing.url;
+    if (isGoogleDriveFolderUrl(effectiveUrl)) {
+      patch.sourceKind = 'directory_page';
+    }
+    await communityEngagementRepository.updatePdfSource(tenantId, existing.id, patch);
     res.json({ success: true });
   }
 
@@ -227,8 +257,19 @@ class CommunityEngagementController {
     const tenantId = req.effectiveTenantId!;
     const existing = await communityEngagementRepository.findPdfSourceById(tenantId, String(req.params.id));
     if (!existing) throw new NotFoundError('Fonte de PDF não encontrada.');
-    const items = await pdfFinderService.indexDirectorySource(existing);
-    res.json({ success: true, indexedCount: items.length, sample: items.slice(0, 10) });
+    if (isGoogleDriveFolderUrl(existing.url) && existing.source_kind !== 'directory_page') {
+      await communityEngagementRepository
+        .updatePdfSource(tenantId, existing.id, { sourceKind: 'directory_page' })
+        .catch(() => {});
+    }
+    const detailed = await pdfFinderService.indexDirectorySourceDetailed(existing);
+    res.json({
+      success: true,
+      indexedCount: detailed.items.length,
+      scannedFoldersCount: detailed.scannedFoldersCount,
+      pendingFoldersCount: detailed.pendingFolders.length,
+      sample: detailed.items.slice(0, 12),
+    });
   }
 
   public async testPdfSearch(req: Request, res: Response): Promise<void> {

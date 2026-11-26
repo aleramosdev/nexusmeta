@@ -14,6 +14,9 @@ interface PdfSourceItem {
   sourceKind: 'direct_pdf' | 'directory_page';
   tags: string[];
   indexedCount: number;
+  scannedFoldersCount?: number;
+  pendingFoldersCount?: number;
+  isGoogleDrive?: boolean;
   lastIndexedAt: string | null;
   isActive: boolean;
 }
@@ -105,7 +108,16 @@ export function GroupStudiesPdfRedirectPanel({
   const [newPdfTags, setNewPdfTags] = useState('');
   const [pdfBusy, setPdfBusy] = useState(false);
   const [pdfTestQuery, setPdfTestQuery] = useState('');
-  const [pdfTestResult, setPdfTestResult] = useState<{ preset: number; web: number; topTitle?: string } | null>(null);
+  const [pdfTestResult, setPdfTestResult] = useState<{
+    preset: number;
+    web: number;
+    topTitle?: string;
+    topItems?: Array<{ title: string; sourceLabel: string; origin: string }>;
+  } | null>(null);
+
+  const isDriveFolderInput = /drive\.google\.com\/(?:drive\/(?:u\/\d+\/)?(?:mobile\/)?folders\/|(?:embeddedfolderview|folderview)\?)/i.test(
+    newPdfUrl
+  );
 
   const [newRuleTopic, setNewRuleTopic] = useState('');
   const [newRuleKeywords, setNewRuleKeywords] = useState('');
@@ -177,25 +189,37 @@ export function GroupStudiesPdfRedirectPanel({
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
-      const res = await apiFetch<{ indexedCount?: number }>('/api/engagement/pdf-sources', {
+      const res = await apiFetch<{
+        indexedCount?: number;
+        scannedFoldersCount?: number;
+        pendingFoldersCount?: number;
+        sourceKind?: 'direct_pdf' | 'directory_page';
+      }>('/api/engagement/pdf-sources', {
         method: 'POST',
         body: JSON.stringify({
           scopeType: newPdfScope,
           scopeId: newPdfScope === 'GROUP' ? activeGroup.groupJid : null,
           title: newPdfTitle.trim(),
           url: newPdfUrl.trim(),
-          sourceKind: newPdfKind,
+          sourceKind: isDriveFolderInput ? 'directory_page' : newPdfKind,
           tags,
         }),
       });
       setNewPdfTitle('');
       setNewPdfUrl('');
       setNewPdfTags('');
+      const effectiveKind = res.sourceKind || (isDriveFolderInput ? 'directory_page' : newPdfKind);
+      const folderDetail =
+        res.scannedFoldersCount && res.scannedFoldersCount > 0
+          ? ` em ${res.scannedFoldersCount} pasta(s)${
+              res.pendingFoldersCount ? ` (+${res.pendingFoldersCount} subpastas prontas sob demanda)` : ''
+            }`
+          : '';
       onFeedback({
         type: 'ok',
         text:
-          newPdfKind === 'directory_page'
-            ? `Acervo cadastrado! ${res.indexedCount || 0} link(s) de PDF indexados.`
+          effectiveKind === 'directory_page'
+            ? `Acervo cadastrado! ${res.indexedCount || 0} PDF(s) indexados${folderDetail}.`
             : 'Link pré-gravado de PDF adicionado ao acervo!',
       });
       await loadEngagementData();
@@ -222,11 +246,24 @@ export function GroupStudiesPdfRedirectPanel({
   const handleReindexPdfSource = async (id: string) => {
     setPdfBusy(true);
     try {
-      const res = await apiFetch<{ indexedCount?: number }>(`/api/engagement/pdf-sources/${id}/reindex`, {
+      const res = await apiFetch<{
+        indexedCount?: number;
+        scannedFoldersCount?: number;
+        pendingFoldersCount?: number;
+      }>(`/api/engagement/pdf-sources/${id}/reindex`, {
         method: 'POST',
       });
       await loadEngagementData();
-      onFeedback({ type: 'ok', text: `Acervo reindexado! ${res.indexedCount || 0} link(s) de PDF prontos para busca.` });
+      const folderDetail =
+        res.scannedFoldersCount && res.scannedFoldersCount > 0
+          ? ` em ${res.scannedFoldersCount} pasta(s)${
+              res.pendingFoldersCount ? ` (+${res.pendingFoldersCount} sob demanda)` : ''
+            }`
+          : '';
+      onFeedback({
+        type: 'ok',
+        text: `Acervo reindexado! ${res.indexedCount || 0} PDF(s) prontos para busca${folderDetail}.`,
+      });
     } catch (err: any) {
       onFeedback({ type: 'err', text: err?.message || 'Erro ao reindexar acervo de PDF.' });
     } finally {
@@ -260,11 +297,17 @@ export function GroupStudiesPdfRedirectPanel({
           allowWebSearch: pdfCfg.allowWebSearch,
         }),
       });
-      const top = res.presetMatches?.[0] || res.webMatches?.[0];
+      const combined = [...(res.presetMatches || []), ...(res.webMatches || [])];
+      const top = combined[0];
       setPdfTestResult({
         preset: res.presetMatches?.length || 0,
         web: res.webMatches?.length || 0,
         topTitle: top?.title,
+        topItems: combined.slice(0, 3).map((item) => ({
+          title: String(item.title || ''),
+          sourceLabel: String(item.sourceLabel || ''),
+          origin: String(item.origin || 'preset'),
+        })),
       });
     } catch (err: any) {
       onFeedback({ type: 'err', text: err?.message || 'Falha ao testar busca de PDF.' });
@@ -316,8 +359,9 @@ export function GroupStudiesPdfRedirectPanel({
       <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h4 className="text-sm font-bold text-[var(--foreground)]">
-              📚 Estudos Interativos &amp; Debates Guiados (!estudo)
+            <h4 className="text-sm font-bold text-[var(--foreground)] flex items-center gap-2">
+              <AnimatedIconsax name="book" size={16} className="text-emerald-400" />
+              <span>Estudos Interativos &amp; Debates Guiados (!estudo)</span>
             </h4>
             <p className="text-xs text-[var(--muted)]">
               O bot cria estudos do tema do grupo/comunidade, lança perguntas provocativas, analisa as respostas dos membros e entrega síntese final.
@@ -522,8 +566,11 @@ export function GroupStudiesPdfRedirectPanel({
 
         {activeStudy && (
           <div className="p-3 rounded-xl bg-[var(--surface)] border border-emerald-500/30 text-xs space-y-1">
-            <div className="font-bold text-emerald-400">
-              🟢 Estudo Ativo: {activeStudy.title} ({activeStudy.participants.length} participação(ões))
+            <div className="font-bold text-emerald-400 flex items-center gap-1.5">
+              <AnimatedIconsax name="tickCircle" size={14} className="text-emerald-400" />
+              <span>
+                Estudo Ativo: {activeStudy.title} ({activeStudy.participants.length} participação(ões))
+              </span>
             </div>
             <div className="text-[var(--muted)]">{activeStudy.questions.join(' • ')}</div>
           </div>
@@ -539,11 +586,12 @@ export function GroupStudiesPdfRedirectPanel({
       <div className="rounded-2xl border border-sky-500/30 bg-sky-500/5 p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h4 className="text-sm font-bold text-[var(--foreground)]">
-              📄 Buscador Automático de PDFs (!pdf e detecção natural no chat)
+            <h4 className="text-sm font-bold text-[var(--foreground)] flex items-center gap-2">
+              <AnimatedIconsax name="document" size={16} className="text-sky-400" />
+              <span>Buscador Automático de PDFs (!pdf e detecção natural no chat)</span>
             </h4>
             <p className="text-xs text-[var(--muted)]">
-              Busca primeiro nos seus links pré-gravados (PDFs diretos, Google Drive ou páginas de biblioteca). Se não achar, pesquisa na internet, baixa e envia o arquivo PDF!
+              Busca primeiro nos seus links pré-gravados (PDFs diretos, pastas/bibliotecas do Google Drive com subpastas e atalhos ou páginas de acervo). Se não achar, pesquisa na internet, baixa e envia o arquivo PDF!
             </p>
           </div>
           <AnimatedSwitch
@@ -602,19 +650,37 @@ export function GroupStudiesPdfRedirectPanel({
             <input
               type="text"
               value={newPdfUrl}
-              onChange={(e) => setNewPdfUrl(e.target.value)}
-              placeholder="https://... (link direto .pdf, Google Drive ou página com PDFs)"
+              onChange={(e) => {
+                const val = e.target.value;
+                setNewPdfUrl(val);
+                if (
+                  /drive\.google\.com\/(?:drive\/(?:u\/\d+\/)?(?:mobile\/)?folders\/|(?:embeddedfolderview|folderview)\?)/i.test(
+                    val
+                  )
+                ) {
+                  setNewPdfKind('directory_page');
+                }
+              }}
+              placeholder="https://... (PDF direto, Pasta/Biblioteca Google Drive com atalhos ou página)"
               className="nwa-input text-xs"
             />
           </div>
+          {isDriveFolderInput && (
+            <div className="flex items-center gap-1.5 text-[11px] text-sky-300 bg-sky-500/10 border border-sky-500/25 rounded-lg px-2.5 py-1.5">
+              <AnimatedIconsax name="folderOpen" size={14} className="text-sky-400" />
+              <span>
+                Pasta/Biblioteca do Google Drive detectada! Subpastas e atalhos para outras pastas serão indexados recursivamente (e subpastas extras são exploradas sob demanda nas buscas).
+              </span>
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <select
               value={newPdfKind}
               onChange={(e) => setNewPdfKind(e.target.value as any)}
               className="nwa-input text-xs"
             >
-              <option value="direct_pdf">Arquivo PDF Direto / Google Drive</option>
-              <option value="directory_page">Página / Biblioteca com vários PDFs</option>
+              <option value="direct_pdf">Arquivo PDF Direto / Link Único do Drive</option>
+              <option value="directory_page">Pasta Google Drive (subpastas e atalhos) / Biblioteca</option>
             </select>
             <select
               value={newPdfScope}
@@ -651,26 +717,47 @@ export function GroupStudiesPdfRedirectPanel({
             </div>
           </div>
           {pdfTestResult && (
-            <div className="text-[11px] text-emerald-300">
-              Resultado do teste: <strong>{pdfTestResult.preset}</strong> no acervo · <strong>{pdfTestResult.web}</strong> na internet
-              {pdfTestResult.topTitle ? ` · Melhor achado: "${pdfTestResult.topTitle}"` : ''}
+            <div className="space-y-1 text-[11px] text-emerald-300 bg-emerald-500/8 border border-emerald-500/25 rounded-lg p-2.5">
+              <div>
+                Resultado do teste: <strong>{pdfTestResult.preset}</strong> no acervo · <strong>{pdfTestResult.web}</strong> na internet
+              </div>
+              {pdfTestResult.topItems && pdfTestResult.topItems.length > 0 && (
+                <div className="space-y-0.5 text-[10px] text-[var(--foreground)]">
+                  {pdfTestResult.topItems.map((it, idx) => (
+                    <div key={idx} className="truncate">
+                      • <strong>{it.title}</strong> <span className="text-[var(--muted)]">({it.sourceLabel})</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
 
         {/* Lista de Links Pré-Gravados */}
         {pdfSources.length > 0 && (
-          <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+          <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
             {pdfSources.map((src) => (
               <div
                 key={src.id}
                 className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-xs"
               >
                 <div className="min-w-0">
-                  <div className="font-bold text-[var(--foreground)] truncate">
-                    {src.title}{' '}
-                    <span className="text-[10px] font-normal text-sky-400">
-                      ({src.scopeType === 'GLOBAL' ? 'Global' : 'Grupo'} · {src.sourceKind === 'directory_page' ? `${src.indexedCount} PDFs` : 'PDF direto'})
+                  <div className="font-bold text-[var(--foreground)] flex items-center gap-1.5 truncate">
+                    <AnimatedIconsax
+                      name={src.sourceKind === 'directory_page' ? 'folderOpen' : 'document'}
+                      size={14}
+                      className="text-sky-400 shrink-0"
+                    />
+                    <span className="truncate">{src.title}</span>
+                    <span className="text-[10px] font-normal text-sky-400 shrink-0">
+                      ({src.scopeType === 'GLOBAL' ? 'Global' : 'Grupo'} ·{' '}
+                      {src.sourceKind === 'directory_page'
+                        ? `${src.indexedCount} PDFs${
+                            src.scannedFoldersCount ? ` · ${src.scannedFoldersCount} pastas` : ''
+                          }${src.pendingFoldersCount ? ` (+${src.pendingFoldersCount} sob demanda)` : ''}`
+                        : 'PDF direto'}
+                      )
                     </span>
                   </div>
                   <div className="text-[11px] font-mono text-[var(--muted)] truncate">{src.url}</div>
@@ -705,8 +792,9 @@ export function GroupStudiesPdfRedirectPanel({
       <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h4 className="text-sm font-bold text-[var(--foreground)]">
-              🧭 Guardião de Tópico &amp; Direcionamento Educado (Sem Strike na 1ª Vez)
+            <h4 className="text-sm font-bold text-[var(--foreground)] flex items-center gap-2">
+              <AnimatedIconsax name="compass" size={16} className="text-amber-400" />
+              <span>Guardião de Tópico &amp; Direcionamento Educado (Sem Strike na 1ª Vez)</span>
             </h4>
             <p className="text-xs text-[var(--muted)]">
               Se alguém postar assunto de outro grupo aqui, o bot conversa educadamente e manda o link do local certo sem dar strike. Só aplica strike se persistir!

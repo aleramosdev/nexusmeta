@@ -472,8 +472,9 @@ export function AiRouterPanel({ vaultCredentials, isImpersonating, onFeedback }:
             }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="font-bold text-[var(--foreground)]">
-                🩺 Raio-X da IA — {diagnostics.summary}
+              <div className="font-bold text-[var(--foreground)] flex items-center gap-1.5">
+                <AnimatedIconsax name="activity" size={15} className="text-[var(--accent)]" />
+                <span>Raio-X da IA — {diagnostics.summary}</span>
               </div>
               <span className="text-[10px] font-mono text-[var(--muted)]">
                 {new Date(diagnostics.checkedAt).toLocaleTimeString('pt-BR')}
@@ -487,7 +488,10 @@ export function AiRouterPanel({ vaultCredentials, isImpersonating, onFeedback }:
                     key={i}
                     className="px-3 py-2 rounded-lg bg-rose-950/50 border border-rose-500/40 text-rose-200 flex flex-wrap items-center justify-between gap-2"
                   >
-                    <span>⚠️ {b}</span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <AnimatedIconsax name="warning" size={14} className="text-rose-300 shrink-0" />
+                      <span>{b}</span>
+                    </span>
                     {diagnostics.killSwitchActive && i === 0 && (
                       <button
                         type="button"

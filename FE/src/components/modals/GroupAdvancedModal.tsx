@@ -2043,15 +2043,18 @@ export function GroupAdvancedModal({
                           </span>
                         </div>
                         <span
-                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold inline-flex items-center gap-1 ${
                             wouldApprove
                               ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
                               : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
                           }`}
                         >
-                          {wouldApprove
-                            ? '✓ Seria APROVADA automaticamente (0 Tokens)'
-                            : '⏳ Incompleta — Aguardaria mais dados ou IA'}
+                          <AnimatedIconsax name={wouldApprove ? 'tickCircle' : 'clock'} size={12} />
+                          <span>
+                            {wouldApprove
+                              ? 'Seria APROVADA automaticamente (0 Tokens)'
+                              : 'Incompleta — Aguardaria mais dados ou IA'}
+                          </span>
                         </span>
                       </div>
                     );

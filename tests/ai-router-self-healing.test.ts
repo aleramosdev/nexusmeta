@@ -8,6 +8,7 @@ import {
 import {
   aiRouterService,
   GEMINI_STABLE_FALLBACK_MODELS,
+  mergeContinuationText,
   normalizeConversationHistory,
   rankGeminiChatModel,
 } from '../BE/services/ai/aiRouterService.js';
@@ -491,5 +492,79 @@ describe('AI Router Self-Healing 2026: Filtro TTS/404, Descoberta Dinâmica e Fa
     expect(direct1.isMentioned).toBe(true);
     expect(direct2.isMentioned).toBe(true);
     expect(unrelated.isMentioned).toBe(false);
+  });
+
+  it('mergeContinuationText e auto-continuação anti-corte completam respostas quando finishReason=MAX_TOKENS', async () => {
+    expect(
+      mergeContinuationText(
+        'A filosofia hermética baseia-se em sete princípios fundamentais',
+        'sete princípios fundamentais que explicam o universo de forma integrada.'
+      )
+    ).toBe('A filosofia hermética baseia-se em sete princípios fundamentais que explicam o universo de forma integrada.');
+
+    expect(
+      mergeContinuationText('Primeira parte da explicação', ', concluindo a frase completa.')
+    ).toBe('Primeira parte da explicação, concluindo a frase completa.');
+
+    let fetchCalls = 0;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      fetchCalls++;
+      if (fetchCalls === 1) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                finishReason: 'MAX_TOKENS',
+                content: {
+                  role: 'model',
+                  parts: [{ text: 'O estudo da simbologia antiga mostra como cada cultura' }],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                role: 'model',
+                parts: [{ text: 'preservou ensinamentos filosóficos através dos séculos.' }],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+
+    const out = await (aiRouterService as any).executeGeminiCandidate(
+      {
+        id: 'rt-cont',
+        priorityOrder: 1,
+        provider: 'gemini',
+        modelId: 'gemini-3.8-flash',
+        tier: 'free',
+        modalityScope: 'all',
+        customBaseUrl: null,
+        apiKey: 'AIzaContinuationTestKey123456',
+        keySource: 'tenant_byok',
+      },
+      {
+        tenantId: 'tenant-ai-heal',
+        prompt: 'Explique a simbologia antiga.',
+        maxOutputTokens: 600,
+      }
+    );
+
+    expect(fetchCalls).toBe(2);
+    expect(out.finishReason).toBe('STOP');
+    expect(out.text).toBe(
+      'O estudo da simbologia antiga mostra como cada cultura preservou ensinamentos filosóficos através dos séculos.'
+    );
+    fetchSpy.mockRestore();
   });
 });

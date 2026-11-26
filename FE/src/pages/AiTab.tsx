@@ -641,8 +641,9 @@ export function AiTab({
       {killSwitchState.active && (
         <div className="p-4 rounded-xl bg-rose-600/15 border border-rose-500/50 text-xs text-rose-200 flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-0.5">
-            <div className="font-bold text-rose-100">
-              🚨 BOTÃO DE PÂNICO GLOBAL ATIVO — A IA está bloqueada no WhatsApp!
+            <div className="font-bold text-rose-100 flex items-center gap-1.5">
+              <AnimatedIconsax name="danger" size={15} className="text-rose-300" />
+              <span>BOTÃO DE PÂNICO GLOBAL ATIVO — A IA está bloqueada no WhatsApp!</span>
             </div>
             <div className="text-[11px] text-rose-200/90">
               Enquanto o pânico estiver ligado, menções, comandos e respostas automáticas da IA nos grupos ficam congelados.
@@ -655,7 +656,8 @@ export function AiTab({
             onClick={handleResumeKillSwitchFromAi}
             className="!bg-rose-600 !border-rose-400 !text-white"
           >
-            <span>{resumingKillSwitch ? 'Retomando...' : '✅ Desligar Pânico e Retomar IA'}</span>
+            <AnimatedIconsax name="tickCircle" size={14} />
+            <span>{resumingKillSwitch ? 'Retomando...' : 'Desligar Pânico e Retomar IA'}</span>
           </RippleButton>
         </div>
       )}
@@ -950,14 +952,14 @@ export function AiTab({
                       onChange={(e) => setCustomStickerExpression(e.target.value)}
                       className="px-2.5 py-2 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-xs text-[var(--foreground)]"
                     >
-                      <option value="top">🔥 Top / Aprovado</option>
-                      <option value="feliz">😄 Feliz / Rindo</option>
-                      <option value="zueira">😜 Piscando / Zueira</option>
-                      <option value="pensativa">🤔 Pensativa</option>
-                      <option value="surpresa">😱 Surpresa / Choque</option>
-                      <option value="brava">😤 Brava / Regra</option>
-                      <option value="amor">😍 Amor / Carinho</option>
-                      <option value="triste">🥺 Triste</option>
+                      <option value="top">Top / Aprovado</option>
+                      <option value="feliz">Feliz / Rindo</option>
+                      <option value="zueira">Piscando / Zueira</option>
+                      <option value="pensativa">Pensativa</option>
+                      <option value="surpresa">Surpresa / Choque</option>
+                      <option value="brava">Brava / Regra</option>
+                      <option value="amor">Amor / Carinho</option>
+                      <option value="triste">Triste</option>
                     </select>
                     <input
                       type="text"
@@ -1058,13 +1060,19 @@ export function AiTab({
 
           <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
             <div className="space-y-1">
-              <div className="font-bold text-emerald-300">👥 Modo Conversa com Membros Comuns</div>
+              <div className="font-bold text-emerald-300 flex items-center gap-1.5">
+                <AnimatedIconsax name="people" size={14} className="text-emerald-300" />
+                <span>Modo Conversa com Membros Comuns</span>
+              </div>
               <p className="text-[11px] text-[var(--muted)] leading-relaxed">
                 A IA responde com empatia, respeito e naturalidade, orienta sobre regras, sugere <code>!menu</code> e nunca revela dados internos de administração ou configurações sensíveis.
               </p>
             </div>
             <div className="space-y-1">
-              <div className="font-bold text-cyan-300">🛡️ Modo Copiloto para Admins &amp; Donos</div>
+              <div className="font-bold text-cyan-300 flex items-center gap-1.5">
+                <AnimatedIconsax name="shieldSecurity" size={14} className="text-cyan-300" />
+                <span>Modo Copiloto para Admins &amp; Donos</span>
+              </div>
               <p className="text-[11px] text-[var(--muted)] leading-relaxed">
                 Quando um Admin ou Dono chama a IA, ela adota postura executiva e direta, sugerindo comandos rápidos (<code>!bot off</code>, <code>!fechar</code>, <code>!menuadmin</code>, <code>!resolver</code>) e protegida por Anti-Loop automático.
               </p>
@@ -1479,13 +1487,14 @@ export function AiTab({
                 </div>
                 {m.meta && (
                   <div
-                    className={`mt-1 px-2 py-0.5 rounded-md text-[10px] font-mono ${
+                    className={`mt-1 px-2 py-0.5 rounded-md text-[10px] font-mono inline-flex items-center gap-1 ${
                       m.isFallback
                         ? 'bg-amber-500/12 text-amber-300 border border-amber-500/30'
                         : 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/25'
                     }`}
                   >
-                    ⚡ {m.meta}
+                    <AnimatedIconsax name="flash" size={11} />
+                    <span>{m.meta}</span>
                   </div>
                 )}
                 {m.alert && (

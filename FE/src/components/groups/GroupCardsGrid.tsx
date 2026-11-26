@@ -142,8 +142,9 @@ export function GroupCardsGrid({
                 </select>
 
                 {g.isLocked && (
-                  <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold border bg-amber-500/15 text-amber-400 border-amber-500/30">
-                    🔒 Fechado
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold border bg-amber-500/15 text-amber-400 border-amber-500/30 inline-flex items-center gap-1">
+                    <AnimatedIconsax name="lock" size={11} />
+                    <span>Fechado</span>
                   </span>
                 )}
               </div>

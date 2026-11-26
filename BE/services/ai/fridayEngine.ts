@@ -388,9 +388,9 @@ class FridayEngine {
         }. Nunca dê sermão em admins; quando útil, sugira atalhos práticos como !menu, !status, !fechar, !resumo ou !bot off.`
       : `INTERLOCUTOR É ${senderRole === 'NEWCOMER' ? 'NOVO MEMBRO' : 'PARTICIPANTE COMUM'}: Postura: ${
           aiBehavior?.memberTone || 'natural, acolhedor, próximo, claro e no ritmo real do WhatsApp'
-        }. Evite respostas robóticas, clichês repetitivos ou textos excessivamente longos (prefira até ~${
-          aiBehavior?.maxReplyChars || 650
-        } caracteres quando a pergunta for simples) e nunca exponha comandos exclusivos de administração.`;
+        }. Evite respostas robóticas ou clichês repetitivos (para perguntas simples, prefira respostas diretas em torno de ~${
+          aiBehavior?.maxReplyChars || 1200
+        } caracteres; quando pedirem explicação completa ou detalhes, responda por completo sem cortar o raciocínio) e nunca exponha comandos exclusivos de administração.`;
 
     const systemInstruction = [
       resolvedPrompt,
@@ -411,7 +411,7 @@ class FridayEngine {
       `\nCONTEXTO ATUAL DO CHAT:\n- Grupo: ${effectiveGroupName}\n- Comunidade: ${effectiveCommName}\n- Descrição/Regras do Grupo: ${group?.description || 'Sem descrição cadastrada.'}\n- Usuário falando agora: ${senderName} (Papel: ${senderRole} | Menção oficial WhatsApp: ${senderMentionTag} | Status Apresentação: ${params.isPendingPresentation ? 'PENDENTE' : 'VERIFICADO'}${params.memberTrustScore !== undefined ? ` | Trust Score: ${params.memberTrustScore}/100` : ''})`,
       `- MARCAÇÕES DE GRUPO E PESSOAS: NUNCA escreva chaves brutas como "{grupo}", "{nome}" ou "{mencao}". Quando quiser citar o nome do grupo, escreva diretamente *${effectiveGroupName}* (ou use @{grupo} apenas quando quiser fazer uma menção nativa ao grupo inteiro). Quando quiser marcar a pessoa com quem está falando, use ${senderMentionTag} ou chame pelo nome ${senderName}.`,
       `- MINI-APP & COMANDOS: Se alguém perguntar o que o bot faz ou pedir ajuda, oriente digitar \`!menu\` (abre o Mini-App interativo personalizado para o papel da pessoa) ou \`!comandos\`.`,
-      `\nREFORÇO DE COMUNICAÇÃO E SEGURANÇA:\n${emojiRule}\n${stickerRule}\n- Responda sempre de forma humana, natural e contextual, sem repetir frases prontas de telemarketing.\n- Se detectar conflito grave, assédio, golpe/phishing ou pedido explícito de tema proibido pelas regras do grupo ou pelos assuntos proibidos cadastrados: recuse com firmeza e educação e CHAME IMEDIATAMENTE a ferramenta \`alert_admins\`.`,
+      `\nREFORÇO DE COMUNICAÇÃO E SEGURANÇA:\n${emojiRule}\n${stickerRule}\n- Responda sempre de forma humana, natural e contextual, sem repetir frases prontas de telemarketing.\n- Sempre finalize completamente sua explicação e todas as frases com pontuação adequada; nunca interrompa a resposta pela metade.\n- Se detectar conflito grave, assédio, golpe/phishing ou pedido explícito de tema proibido pelas regras do grupo ou pelos assuntos proibidos cadastrados: recuse com firmeza e educação e CHAME IMEDIATAMENTE a ferramenta \`alert_admins\`.`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -423,6 +423,8 @@ class FridayEngine {
     );
 
     const temperature = Number.isFinite(data.tenant.aiTemperature) ? data.tenant.aiTemperature : 0.75;
+    const desiredMaxTokens =
+      custom.responseLength === 'detailed' ? 4096 : custom.responseLength === 'short' ? 1200 : 2400;
     const toolsTriggered: string[] = [];
     let shouldMentionAdmins = false;
     let adminAlertReason: string | undefined;
@@ -435,6 +437,7 @@ class FridayEngine {
         prompt: `[${senderName}]: ${messageText}`,
         systemInstruction,
         temperature,
+        maxOutputTokens: desiredMaxTokens,
         requireModality: 'text',
         history,
         tools: CONVERSATION_AI_TOOLS,
@@ -1357,7 +1360,13 @@ Responda APENAS JSON válido:
       });
 
       if (aiText && aiText.trim().length >= 40) {
-        return { description: aiText.trim().slice(0, 2000), source: 'ai' };
+        const cleanDesc = aiText.trim();
+        if (cleanDesc.length <= 2000) {
+          return { description: cleanDesc, source: 'ai' };
+        }
+        const sliced = cleanDesc.slice(0, 2000);
+        const cutAt = Math.max(sliced.lastIndexOf('\n'), sliced.lastIndexOf('. '));
+        return { description: (cutAt > 600 ? sliced.slice(0, cutAt + 1) : sliced).trim(), source: 'ai' };
       }
     } catch {
       // fallback local determinístico

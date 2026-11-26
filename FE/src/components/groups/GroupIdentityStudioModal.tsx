@@ -131,24 +131,26 @@ export function GroupIdentityStudioModal({
           <button
             type="button"
             onClick={() => setStudioTab('image')}
-            className={`px-3.5 py-2 rounded-xl font-bold border transition cursor-pointer ${
+            className={`px-3.5 py-2 rounded-xl font-bold border transition cursor-pointer inline-flex items-center gap-1.5 ${
               studioTab === 'image'
                 ? 'bg-[var(--accent)] text-[var(--accent-foreground)] border-[var(--accent)]'
                 : 'bg-[var(--surface-secondary)] text-[var(--muted)] border-[var(--border)]'
             }`}
           >
-            🎨 Foto / Capa do Grupo (IA)
+            <AnimatedIconsax name="image" size={14} />
+            <span>Foto / Capa do Grupo (IA)</span>
           </button>
           <button
             type="button"
             onClick={() => setStudioTab('description')}
-            className={`px-3.5 py-2 rounded-xl font-bold border transition cursor-pointer ${
+            className={`px-3.5 py-2 rounded-xl font-bold border transition cursor-pointer inline-flex items-center gap-1.5 ${
               studioTab === 'description'
                 ? 'bg-[var(--accent)] text-[var(--accent-foreground)] border-[var(--accent)]'
                 : 'bg-[var(--surface-secondary)] text-[var(--muted)] border-[var(--border)]'
             }`}
           >
-            📝 Descrição &amp; Regras (IA / 0-Tokens)
+            <AnimatedIconsax name="document" size={14} />
+            <span>Descrição &amp; Regras (IA / 0-Tokens)</span>
           </button>
         </div>
 
@@ -223,8 +225,9 @@ export function GroupIdentityStudioModal({
                   <div className="font-bold text-[var(--foreground)]">Preview Circular (como aparece no WhatsApp)</div>
                   <div className="text-[var(--muted)]">Motor utilizado: <strong>{modelUsed}</strong></div>
                   {!group.botIsAdmin && (
-                    <div className="text-amber-400">
-                      ⚠️ O chip não é Admin neste grupo — você pode baixar a imagem e aplicar manualmente no celular.
+                    <div className="text-amber-400 flex items-center gap-1.5">
+                      <AnimatedIconsax name="warning" size={14} className="text-amber-400 shrink-0" />
+                      <span>O chip não é Admin neste grupo — você pode baixar a imagem e aplicar manualmente no celular.</span>
                     </div>
                   )}
                   <a

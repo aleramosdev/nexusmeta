@@ -13,12 +13,29 @@ import { sendQueue } from './sendQueue.js';
 export interface IndexedPdfItem {
   title: string;
   url: string;
+  folderPath?: string;
+  fileId?: string;
+}
+
+export interface IndexedDriveFolder {
+  id: string;
+  path: string;
+  depth: number;
+}
+
+export interface PdfSourceIndexPayload {
+  version: 2;
+  items: IndexedPdfItem[];
+  pendingFolders: IndexedDriveFolder[];
+  scannedFoldersCount: number;
+  isGoogleDrive: boolean;
 }
 
 export interface PdfSearchCandidate {
   title: string;
   url: string;
   sourceLabel: string;
+  folderPath?: string;
   origin: 'preset' | 'web';
   score: number;
 }
@@ -32,21 +49,64 @@ export interface PdfDownloadResult {
   fileName?: string;
   sizeMb?: string;
   buffer?: Buffer;
+  viewOnlyFallback?: {
+    title: string;
+    viewUrl: string;
+    sourceLabel: string;
+  };
   reason?: string;
 }
 
 const INDEX_TTL_MS = 6 * 3600_000; // 6 horas
+const BROWSER_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
+
+const NON_PDF_EXT_RE =
+  /\.(?:jpe?g|png|gif|webp|bmp|svg|ico|tiff?|mp3|wav|ogg|m4a|flac|aac|mp4|mov|avi|mkv|webm|wmv|flv|zip|rar|7z|tar|gz|bz2|xz|epub|mobi|azw3?|cbz|cbr|docx?|xlsx?|pptx?|odt|ods|odp|txt|rtf|csv|json|xml|html?|css|js|ts|exe|msi|apk|dmg|iso|psd|ai|cdr|sketch|fig|ttf|otf|woff2?|url|lnk|webloc|ini|nfo|md|log|bat|sh)$/i;
+
+export function extractGoogleDriveFolderId(rawUrl: string): string | null {
+  const trimmed = String(rawUrl || '').trim();
+  const folderPath = trimmed.match(/drive\.google\.com\/drive\/(?:u\/\d+\/)?(?:mobile\/)?folders\/([A-Za-z0-9_-]{10,})/i);
+  if (folderPath?.[1]) return folderPath[1];
+  const embedView = trimmed.match(/drive\.google\.com\/(?:embeddedfolderview|folderview)\?[^#]*\bid=([A-Za-z0-9_-]{10,})/i);
+  if (embedView?.[1]) return embedView[1];
+  return null;
+}
+
+export function isGoogleDriveFolderUrl(rawUrl: string): boolean {
+  return Boolean(extractGoogleDriveFolderId(rawUrl));
+}
+
+export function extractGoogleDriveFileId(rawUrl: string): string | null {
+  const trimmed = String(rawUrl || '').trim();
+  const driveFileMatch = trimmed.match(/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]{10,})/i);
+  if (driveFileMatch?.[1]) return driveFileMatch[1];
+  const driveOpenMatch = trimmed.match(
+    /(?:drive\.google\.com\/(?:open|uc)|drive\.usercontent\.google\.com\/download)\?[^#]*\bid=([A-Za-z0-9_-]{10,})/i
+  );
+  if (driveOpenMatch?.[1]) return driveOpenMatch[1];
+  return null;
+}
 
 export function normalizeDownloadablePdfUrl(rawUrl: string): string {
   const trimmed = String(rawUrl || '').trim();
-  // Converte link compartilhável do Google Drive em link de download direto (suporta arquivos grandes sem tela HTML de confirmação)
-  const driveFileMatch = trimmed.match(/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]{10,})/i);
-  if (driveFileMatch?.[1]) {
-    return `https://drive.usercontent.google.com/download?id=${driveFileMatch[1]}&export=download&confirm=t`;
+  // Converte link compartilhável do Google Drive em link de download direto (suporta arquivos grandes)
+  const driveFileId = extractGoogleDriveFileId(trimmed);
+  if (driveFileId) {
+    return `https://drive.usercontent.google.com/download?id=${driveFileId}&export=download&confirm=t`;
   }
-  const driveOpenMatch = trimmed.match(/drive\.google\.com\/(?:open|uc)\?[^#]*id=([A-Za-z0-9_-]{10,})/i);
-  if (driveOpenMatch?.[1]) {
-    return `https://drive.usercontent.google.com/download?id=${driveOpenMatch[1]}&export=download&confirm=t`;
+  // Converte Google Docs / Slides / Sheets para exportação nativa em PDF
+  const gDocMatch = trimmed.match(/docs\.google\.com\/document\/d\/([A-Za-z0-9_-]{10,})/i);
+  if (gDocMatch?.[1]) {
+    return `https://docs.google.com/document/d/${gDocMatch[1]}/export?format=pdf`;
+  }
+  const gSlideMatch = trimmed.match(/docs\.google\.com\/presentation\/d\/([A-Za-z0-9_-]{10,})/i);
+  if (gSlideMatch?.[1]) {
+    return `https://docs.google.com/presentation/d/${gSlideMatch[1]}/export/pdf`;
+  }
+  const gSheetMatch = trimmed.match(/docs\.google\.com\/spreadsheets\/d\/([A-Za-z0-9_-]{10,})/i);
+  if (gSheetMatch?.[1]) {
+    return `https://docs.google.com/spreadsheets/d/${gSheetMatch[1]}/export?format=pdf`;
   }
   // Converte GitHub blob em raw download
   const ghBlobMatch = trimmed.match(/^https?:\/\/github\.com\/([^/]+\/[^/]+)\/blob\/(.+\.pdf)$/i);
@@ -66,9 +126,46 @@ export function normalizeDownloadablePdfUrl(rawUrl: string): string {
 
 export function isValidPdfBuffer(buf: Buffer): boolean {
   if (!Buffer.isBuffer(buf) || buf.length < 128) return false;
-  // Assinatura mágica %PDF- dentro dos primeiros 16 bytes
-  const head = buf.subarray(0, 16).toString('latin1');
+  // Assinatura mágica %PDF- dentro dos primeiros 64 bytes (alguns geradores inserem BOM/espaços)
+  const head = buf.subarray(0, 64).toString('latin1');
   return head.includes('%PDF-');
+}
+
+export function parsePdfIndexPayload(raw: string | null | undefined): PdfSourceIndexPayload {
+  const empty: PdfSourceIndexPayload = {
+    version: 2,
+    items: [],
+    pendingFolders: [],
+    scannedFoldersCount: 0,
+    isGoogleDrive: false,
+  };
+  if (!raw) return empty;
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return {
+        version: 2,
+        items: parsed.filter((x) => x && typeof x.url === 'string' && typeof x.title === 'string'),
+        pendingFolders: [],
+        scannedFoldersCount: 0,
+        isGoogleDrive: false,
+      };
+    }
+    if (parsed && typeof parsed === 'object') {
+      return {
+        version: 2,
+        items: Array.isArray(parsed.items)
+          ? parsed.items.filter((x: any) => x && typeof x.url === 'string' && typeof x.title === 'string')
+          : [],
+        pendingFolders: Array.isArray(parsed.pendingFolders)
+          ? parsed.pendingFolders.filter((f: any) => f && typeof f.id === 'string')
+          : [],
+        scannedFoldersCount: Number(parsed.scannedFoldersCount || 0),
+        isGoogleDrive: Boolean(parsed.isGoogleDrive),
+      };
+    }
+  } catch {}
+  return empty;
 }
 
 function sanitizePdfFilename(title: string): string {
@@ -85,14 +182,302 @@ function sanitizePdfFilename(title: string): string {
 
 function decodeHtmlEntities(raw: string): string {
   return String(raw || '')
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const n = Number(dec);
+      return Number.isFinite(n) ? String.fromCodePoint(n) : '';
+    })
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => {
+      const n = parseInt(hex, 16);
+      return Number.isFinite(n) ? String.fromCodePoint(n) : '';
+    })
     .replace(/&amp;/g, '&')
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
+    .replace(/&apos;/g, "'")
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ')
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function cleanDriveTitle(raw: string): string {
+  return decodeHtmlEntities(raw)
+    .replace(/\s*[·\-–]\s*(?:vers[aã]o|version)\s*\d+\s*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeSearchText(raw: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[_\-./\\|()[\]{}]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractSearchTokens(query: string): string[] {
+  const base = tokenizePtBr(query);
+  if (base.length > 0) return base;
+  return normalizeSearchText(query)
+    .split(/\s+/)
+    .filter((w) => w.length >= 2);
+}
+
+/**
+ * Decodifica uma string JS entre aspas simples com escapes \xNN, \uNNNN, \', \\ (usada em window['_DRIVE_ivd']).
+ */
+function decodeJsSingleQuotedString(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch !== '\\' || i + 1 >= raw.length) {
+      out += ch;
+      continue;
+    }
+    const next = raw[i + 1];
+    if (next === 'x' && i + 3 < raw.length) {
+      const code = parseInt(raw.slice(i + 2, i + 4), 16);
+      if (Number.isFinite(code)) {
+        out += String.fromCharCode(code);
+        i += 3;
+        continue;
+      }
+    } else if (next === 'u' && i + 5 < raw.length) {
+      const code = parseInt(raw.slice(i + 2, i + 6), 16);
+      if (Number.isFinite(code)) {
+        out += String.fromCharCode(code);
+        i += 5;
+        continue;
+      }
+    } else if (next === 'n') {
+      out += '\n';
+      i += 1;
+      continue;
+    } else if (next === 'r') {
+      out += '\r';
+      i += 1;
+      continue;
+    } else if (next === 't') {
+      out += '\t';
+      i += 1;
+      continue;
+    } else if (next === '\\' || next === "'" || next === '"' || next === '/') {
+      out += next;
+      i += 1;
+      continue;
+    }
+    out += next;
+    i += 1;
+  }
+  return out;
+}
+
+export interface ParsedDriveEntries {
+  folders: Array<{ id: string; title: string }>;
+  pdfs: Array<{ id: string; title: string; url: string }>;
+  isExplicitlyEmpty: boolean;
+}
+
+/**
+ * Faz parse do HTML de `https://drive.google.com/embeddedfolderview?id=<ID>#list`.
+ * O Google Drive já resolve automaticamente ATALHOS (shortcuts) para o ID real da pasta/arquivo destino!
+ */
+export function parseGoogleDriveEmbeddedHtml(html: string): ParsedDriveEntries {
+  const folders: Array<{ id: string; title: string }> = [];
+  const pdfs: Array<{ id: string; title: string; url: string }> = [];
+  const seenFolders = new Set<string>();
+  const seenFiles = new Set<string>();
+
+  const isExplicitlyEmpty = /flip-empty-folder|esta pasta est[aá] vazia|this folder is empty/i.test(html);
+
+  const entryParts = html.split(/<div\s+class="flip-entry"[^>]*>/i);
+  for (let idx = 1; idx < entryParts.length; idx++) {
+    const chunk = entryParts[idx].slice(0, 4000);
+    const hrefMatch = chunk.match(/<a\s+[^>]*href="([^"]+)"/i) || chunk.match(/<a\s+[^>]*href='([^']+)'/i);
+    if (!hrefMatch?.[1]) continue;
+    const href = decodeHtmlEntities(hrefMatch[1]);
+
+    const titleMatch = chunk.match(/<div\s+class="flip-entry-title"[^>]*>([\s\S]*?)<\/div>/i);
+    const title = cleanDriveTitle(titleMatch?.[1] || '');
+    if (!title) continue;
+
+    // 1. Subpasta ou Atalho para Pasta
+    const folderId = extractGoogleDriveFolderId(href);
+    if (folderId) {
+      if (!seenFolders.has(folderId)) {
+        seenFolders.add(folderId);
+        folders.push({ id: folderId, title });
+      }
+      continue;
+    }
+
+    // 2. Google Docs dentro da pasta (exportável como PDF)
+    const gDocMatch = href.match(/docs\.google\.com\/document\/d\/([A-Za-z0-9_-]{10,})/i);
+    if (gDocMatch?.[1]) {
+      const id = gDocMatch[1];
+      if (!seenFiles.has(id)) {
+        seenFiles.add(id);
+        pdfs.push({
+          id,
+          title,
+          url: `https://docs.google.com/document/d/${id}/export?format=pdf`,
+        });
+      }
+      continue;
+    }
+
+    // 3. Arquivo PDF ou Atalho para PDF
+    const fileId = extractGoogleDriveFileId(href);
+    if (fileId) {
+      const hasPdfIcon = /pdf(?:_list|_icon)?\.png|icon_\d+_pdf/i.test(chunk);
+      const hasPdfExt = /\.pdf$/i.test(title);
+      const isClearlyNonPdf = !hasPdfExt && !hasPdfIcon && NON_PDF_EXT_RE.test(title);
+      if (isClearlyNonPdf) continue;
+
+      if (!seenFiles.has(fileId)) {
+        seenFiles.add(fileId);
+        pdfs.push({
+          id: fileId,
+          title,
+          url: `https://drive.usercontent.google.com/download?id=${fileId}&export=download&confirm=t`,
+        });
+      }
+    }
+  }
+
+  return { folders, pdfs, isExplicitlyEmpty };
+}
+
+/**
+ * Fallback: extrai pastas, atalhos (shortcuts) e PDFs de `window['_DRIVE_ivd']` na página padrão do Drive.
+ */
+export function parseGoogleDriveIvdHtml(html: string): ParsedDriveEntries {
+  const folders: Array<{ id: string; title: string }> = [];
+  const pdfs: Array<{ id: string; title: string; url: string }> = [];
+  const seenFolders = new Set<string>();
+  const seenFiles = new Set<string>();
+
+  const ivdMatch = html.match(/window\['_DRIVE_ivd'\]\s*=\s*'((?:\\.|[^'\\])*)'/);
+  if (!ivdMatch?.[1]) {
+    return { folders, pdfs, isExplicitlyEmpty: false };
+  }
+
+  let parsed: any;
+  try {
+    const decoded = decodeJsSingleQuotedString(ivdMatch[1]);
+    parsed = JSON.parse(decoded);
+  } catch {
+    return { folders, pdfs, isExplicitlyEmpty: false };
+  }
+
+  const rows = Array.isArray(parsed?.[0]) ? parsed[0] : [];
+
+  // Localiza metadado de destino [targetId, ..., targetMime] em linhas de atalho (application/vnd.google-apps.shortcut)
+  const findShortcutTarget = (node: any, depth = 0): { targetId: string; targetMime: string } | null => {
+    if (!Array.isArray(node) || depth > 5) return null;
+    if (
+      typeof node[0] === 'string' &&
+      /^[A-Za-z0-9_-]{12,}$/.test(node[0]) &&
+      node.some((el) => typeof el === 'string' && el.startsWith('application/'))
+    ) {
+      const mime = node.find((el) => typeof el === 'string' && el.startsWith('application/'));
+      if (mime && mime !== 'application/vnd.google-apps.shortcut') {
+        return { targetId: node[0], targetMime: mime };
+      }
+    }
+    for (const child of node) {
+      if (Array.isArray(child)) {
+        const hit = findShortcutTarget(child, depth + 1);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+
+  for (const row of rows) {
+    if (!Array.isArray(row) || row.length < 4) continue;
+    let itemId = typeof row[0] === 'string' ? row[0].trim() : '';
+    const title = cleanDriveTitle(typeof row[2] === 'string' ? row[2] : '');
+    let mime = typeof row[3] === 'string' ? row[3].trim() : '';
+    if (!itemId || !title) continue;
+
+    if (mime === 'application/vnd.google-apps.shortcut') {
+      const target = findShortcutTarget(row.slice(4));
+      if (!target) continue;
+      itemId = target.targetId;
+      mime = target.targetMime;
+    }
+
+    if (mime === 'application/vnd.google-apps.folder') {
+      if (!seenFolders.has(itemId)) {
+        seenFolders.add(itemId);
+        folders.push({ id: itemId, title });
+      }
+    } else if (mime === 'application/pdf' || /\.pdf$/i.test(title)) {
+      if (!seenFiles.has(itemId)) {
+        seenFiles.add(itemId);
+        pdfs.push({
+          id: itemId,
+          title,
+          url: `https://drive.usercontent.google.com/download?id=${itemId}&export=download&confirm=t`,
+        });
+      }
+    } else if (mime === 'application/vnd.google-apps.document') {
+      if (!seenFiles.has(itemId)) {
+        seenFiles.add(itemId);
+        pdfs.push({
+          id: itemId,
+          title,
+          url: `https://docs.google.com/document/d/${itemId}/export?format=pdf`,
+        });
+      }
+    }
+  }
+
+  return { folders, pdfs, isExplicitlyEmpty: rows.length === 0 };
+}
+
+/**
+ * Extrai a URL real de confirmação quando o Google Drive retorna tela HTML de aviso de verificação de vírus (arquivos grandes).
+ */
+export function extractGoogleDriveConfirmUrl(html: string, currentUrl: string): string | null {
+  const text = String(html || '');
+  // 1. Formulário moderno de drive.usercontent.google.com (<form id="download-form" action="..." method="get">)
+  const formMatch = text.match(/<form[^>]+action=["']([^"']+)["'][^>]*>([\s\S]*?)<\/form>/i);
+  if (formMatch?.[1] && /download/i.test(formMatch[1])) {
+    try {
+      const actionUrl = new URL(decodeHtmlEntities(formMatch[1]), currentUrl);
+      const inputRe = /<input[^>]+type=["']hidden["'][^>]*>/gi;
+      let inp: RegExpExecArray | null;
+      let addedParams = 0;
+      while ((inp = inputRe.exec(formMatch[2])) !== null) {
+        const nameMatch = inp[0].match(/name=["']([^"']+)["']/i);
+        const valMatch = inp[0].match(/value=["']([^"']*)["']/i);
+        if (nameMatch?.[1]) {
+          actionUrl.searchParams.set(decodeHtmlEntities(nameMatch[1]), decodeHtmlEntities(valMatch?.[1] || ''));
+          addedParams++;
+        }
+      }
+      if (addedParams > 0 && isSafePublicHttpUrl(actionUrl.toString())) {
+        return actionUrl.toString();
+      }
+    } catch {}
+  }
+
+  // 2. Link legado /uc?export=download&confirm=...
+  const linkMatch = text.match(/href=["']([^"']*export=download[^"']*confirm=[^"']+)["']/i);
+  if (linkMatch?.[1]) {
+    try {
+      const resolved = new URL(decodeHtmlEntities(linkMatch[1]), currentUrl).toString();
+      if (isSafePublicHttpUrl(resolved)) return resolved;
+    } catch {}
+  }
+
+  return null;
 }
 
 class PdfFinderService {
@@ -110,7 +495,6 @@ class PdfFinderService {
       /(?:algu[eé]m\s+(?:tem|possui|consegue|manda|envia|sabe|pode)|voc[eê]s?\s+t[eê]m|quem\s+tem|cad[eê]|procuro|preciso|quero|pode\s+(?:mandar|enviar|passar)|manda|envia|baixa|baixar|achar|encontrar|consegue|tem\s+(?:o|a|um|uma|em|esse|essa|pdf))/i;
     if (!intentRe.test(raw)) return null;
 
-    // Remove frases introdutórias para isolar o nome real do livro/material
     let query = raw
       .replace(/\b(?:por favor|pfv|pf|obrigad[oa]|galera|pessoal|gente|amigos|bot|oi|ol[aá])\b/gi, ' ')
       .replace(
@@ -126,26 +510,230 @@ class PdfFinderService {
     return query.slice(0, 120);
   }
 
-  public async indexDirectorySource(source: PdfLibrarySourceRow): Promise<IndexedPdfItem[]> {
-    const cleanUrl = String(source.url || '').trim();
-    if (!isSafePublicHttpUrl(cleanUrl)) return [];
+  /**
+   * Lê uma única pasta do Google Drive (via embeddedfolderview com fallback _DRIVE_ivd).
+   * Resolve automaticamente atalhos de pastas e PDFs compartilhados.
+   */
+  public async fetchGoogleDriveFolderEntries(folderId: string): Promise<ParsedDriveEntries> {
+    const embedUrl = `https://drive.google.com/embeddedfolderview?id=${encodeURIComponent(folderId)}#list`;
+    try {
+      const res = await resilientFetch(
+        'gdrive-embed-folder',
+        embedUrl,
+        {
+          headers: {
+            'User-Agent': BROWSER_USER_AGENT,
+            Accept: 'text/html,application/xhtml+xml;q=0.9',
+            'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8',
+          },
+        },
+        { timeoutMs: 8_500, retries: 0 }
+      );
+      if (res.ok) {
+        const html = await res.text();
+        const parsed = parseGoogleDriveEmbeddedHtml(html);
+        if (parsed.folders.length > 0 || parsed.pdfs.length > 0 || parsed.isExplicitlyEmpty) {
+          return parsed;
+        }
+      }
+    } catch {}
 
+    // Fallback para página padrão do Drive (_DRIVE_ivd)
+    try {
+      const folderUrl = `https://drive.google.com/drive/folders/${encodeURIComponent(folderId)}`;
+      const res = await resilientFetch(
+        'gdrive-ivd-folder',
+        folderUrl,
+        {
+          headers: {
+            'User-Agent': BROWSER_USER_AGENT,
+            Accept: 'text/html,application/xhtml+xml;q=0.9',
+            'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8',
+          },
+        },
+        { timeoutMs: 9_000, retries: 0 }
+      );
+      if (res.ok) {
+        const html = await res.text();
+        return parseGoogleDriveIvdHtml(html);
+      }
+    } catch {}
+
+    return { folders: [], pdfs: [], isExplicitlyEmpty: false };
+  }
+
+  /**
+   * Varredura BFS concorrente em pastas/subpastas/atalhos do Google Drive com proteção contra ciclos e limite de tempo.
+   * Qualquer subpasta ainda não visitada ao fim do orçamento é retornada em `pendingFolders` para busca sob demanda!
+   */
+  public async crawlGoogleDriveFolder(
+    rootFolderId: string,
+    opts?: {
+      rootTitle?: string;
+      maxDepth?: number;
+      maxFolders?: number;
+      maxItems?: number;
+      timeBudgetMs?: number;
+      concurrency?: number;
+      initialQueue?: IndexedDriveFolder[];
+      existingItems?: IndexedPdfItem[];
+      alreadyVisitedIds?: Set<string>;
+    }
+  ): Promise<PdfSourceIndexPayload> {
+    const maxDepth = Math.max(1, Math.min(8, opts?.maxDepth ?? 5));
+    const maxFolders = Math.max(1, Math.min(400, opts?.maxFolders ?? 120));
+    const maxItems = Math.max(50, Math.min(6000, opts?.maxItems ?? 3500));
+    const timeBudgetMs = Math.max(2000, Math.min(35_000, opts?.timeBudgetMs ?? 15_000));
+    const concurrency = Math.max(1, Math.min(8, opts?.concurrency ?? 6));
+
+    const startedAt = Date.now();
+    const visited = new Set<string>(opts?.alreadyVisitedIds || []);
+    const itemsByKey = new Map<string, IndexedPdfItem>();
+    for (const item of opts?.existingItems || []) {
+      const key = item.fileId || item.url;
+      if (key) itemsByKey.set(key, item);
+    }
+
+    const queue: IndexedDriveFolder[] = opts?.initialQueue
+      ? [...opts.initialQueue]
+      : [{ id: rootFolderId, path: opts?.rootTitle || '', depth: 0 }];
+
+    const queuedIds = new Set<string>(queue.map((q) => q.id));
+    let scannedFoldersCount = 0;
+
+    const shouldStop = () =>
+      Date.now() - startedAt >= timeBudgetMs ||
+      scannedFoldersCount >= maxFolders ||
+      itemsByKey.size >= maxItems;
+
+    const worker = async () => {
+      while (!shouldStop()) {
+        const next = queue.shift();
+        if (!next) break;
+        if (visited.has(next.id)) continue;
+        visited.add(next.id);
+        scannedFoldersCount++;
+
+        const entries = await this.fetchGoogleDriveFolderEntries(next.id);
+
+        for (const pdf of entries.pdfs) {
+          if (itemsByKey.size >= maxItems) break;
+          if (!itemsByKey.has(pdf.id)) {
+            itemsByKey.set(pdf.id, {
+              title: pdf.title.slice(0, 180),
+              url: pdf.url,
+              fileId: pdf.id,
+              folderPath: next.path ? next.path.slice(0, 180) : undefined,
+            });
+          }
+        }
+
+        if (next.depth < maxDepth) {
+          for (const sub of entries.folders) {
+            if (visited.has(sub.id) || queuedIds.has(sub.id)) continue;
+            if (queue.length >= 1500) break;
+            queuedIds.add(sub.id);
+            const subPath = next.path ? `${next.path} › ${sub.title}` : sub.title;
+            queue.push({
+              id: sub.id,
+              path: subPath.slice(0, 220),
+              depth: next.depth + 1,
+            });
+          }
+        }
+      }
+    };
+
+    // Primeiro processa a pasta raiz (ou o topo da fila) para popular os filhos antes de abrir os 6 workers em paralelo
+    if (queue.length === 1 && !shouldStop()) {
+      const first = queue.shift()!;
+      if (!visited.has(first.id)) {
+        visited.add(first.id);
+        scannedFoldersCount++;
+        const entries = await this.fetchGoogleDriveFolderEntries(first.id);
+        for (const pdf of entries.pdfs) {
+          if (!itemsByKey.has(pdf.id)) {
+            itemsByKey.set(pdf.id, {
+              title: pdf.title.slice(0, 180),
+              url: pdf.url,
+              fileId: pdf.id,
+              folderPath: first.path ? first.path.slice(0, 180) : undefined,
+            });
+          }
+        }
+        if (first.depth < maxDepth) {
+          for (const sub of entries.folders) {
+            if (visited.has(sub.id) || queuedIds.has(sub.id)) continue;
+            queuedIds.add(sub.id);
+            const subPath = first.path ? `${first.path} › ${sub.title}` : sub.title;
+            queue.push({
+              id: sub.id,
+              path: subPath.slice(0, 220),
+              depth: first.depth + 1,
+            });
+          }
+        }
+      }
+    }
+
+    if (queue.length > 0 && !shouldStop()) {
+      const workers = Array.from({ length: Math.min(concurrency, queue.length) }, () => worker());
+      await Promise.all(workers);
+    }
+
+    // Preserva subpastas restantes ainda não visitadas (até 1500) para busca sob demanda
+    const pendingFolders = queue.filter((f) => !visited.has(f.id)).slice(0, 1500);
+
+    return {
+      version: 2,
+      items: Array.from(itemsByKey.values()),
+      pendingFolders,
+      scannedFoldersCount,
+      isGoogleDrive: true,
+    };
+  }
+
+  public async indexDirectorySourceDetailed(source: PdfLibrarySourceRow): Promise<PdfSourceIndexPayload> {
+    const cleanUrl = String(source.url || '').trim();
+    if (!isSafePublicHttpUrl(cleanUrl)) {
+      return parsePdfIndexPayload(null);
+    }
+
+    // Caso 1: Pasta / Biblioteca do Google Drive (com subpastas e atalhos recursivos!)
+    const driveFolderId = extractGoogleDriveFolderId(cleanUrl);
+    if (driveFolderId) {
+      const payload = await this.crawlGoogleDriveFolder(driveFolderId, {
+        rootTitle: '',
+        maxDepth: 5,
+        maxFolders: 120,
+        maxItems: 3500,
+        timeBudgetMs: 15_000,
+        concurrency: 6,
+      });
+      await communityEngagementRepository
+        .updatePdfSourceIndex(source.tenant_id, source.id, JSON.stringify(payload))
+        .catch(() => {});
+      return payload;
+    }
+
+    // Caso 2: Página HTML comum / índice de biblioteca (também segue pastas Google Drive linkadas dentro da página!)
     try {
       const res = await resilientFetch(
         'pdf-dir-index',
         cleanUrl,
         {
           headers: {
-            'User-Agent': 'Mozilla/5.0 (compatible; NexusWABot/2.0)',
+            'User-Agent': BROWSER_USER_AGENT,
             Accept: 'text/html,application/xhtml+xml,application/json;q=0.9',
           },
         },
         { timeoutMs: 12_000, retries: 0 }
       );
-      if (!res.ok) return [];
-      const body = (await res.text()).slice(0, 350_000);
+      if (!res.ok) return parsePdfIndexPayload(null);
+      const body = (await res.text()).slice(0, 450_000);
       const base = new URL(cleanUrl);
       const found = new Map<string, IndexedPdfItem>();
+      const linkedDriveFolders = new Map<string, string>();
 
       const anchorRe = /<a\s+[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
       let match: RegExpExecArray | null;
@@ -159,28 +747,122 @@ class PdfFinderService {
         } catch {
           continue;
         }
+        if (!isSafePublicHttpUrl(absUrl)) continue;
+
+        const linkedFolderId = extractGoogleDriveFolderId(absUrl);
+        if (linkedFolderId) {
+          if (!linkedDriveFolders.has(linkedFolderId)) {
+            linkedDriveFolders.set(linkedFolderId, label || 'Google Drive');
+          }
+          continue;
+        }
+
         const looksPdf =
           /\.pdf(?:\?|#|$)/i.test(absUrl) ||
           /drive\.google\.com\/file\/d\//i.test(absUrl) ||
+          /docs\.google\.com\/document\/d\//i.test(absUrl) ||
           /\bpdf\b/i.test(label);
-        if (!looksPdf || !isSafePublicHttpUrl(absUrl)) continue;
+        if (!looksPdf) continue;
+
         const normalized = normalizeDownloadablePdfUrl(absUrl);
         const fallbackName = decodeURIComponent(absUrl.split('/').pop() || 'arquivo.pdf').replace(/\?.*$/, '');
         found.set(normalized, {
           title: (label && label.length >= 3 ? label : fallbackName).slice(0, 180),
           url: normalized,
+          fileId: extractGoogleDriveFileId(absUrl) || undefined,
         });
-        if (found.size >= 250) break;
+        if (found.size >= 400) break;
       }
 
-      const items = Array.from(found.values());
+      let pendingFolders: IndexedDriveFolder[] = [];
+      let scannedFoldersCount = 0;
+
+      // Se a página HTML linkava para pastas do Google Drive, faz crawl automático delas também!
+      if (linkedDriveFolders.size > 0) {
+        const initialQueue: IndexedDriveFolder[] = Array.from(linkedDriveFolders.entries())
+          .slice(0, 20)
+          .map(([id, label]) => ({ id, path: label, depth: 0 }));
+        const crawled = await this.crawlGoogleDriveFolder(initialQueue[0].id, {
+          initialQueue,
+          existingItems: Array.from(found.values()),
+          maxDepth: 4,
+          maxFolders: 60,
+          maxItems: 2500,
+          timeBudgetMs: 11_000,
+          concurrency: 5,
+        });
+        for (const item of crawled.items) {
+          found.set(item.fileId || item.url, item);
+        }
+        pendingFolders = crawled.pendingFolders;
+        scannedFoldersCount = crawled.scannedFoldersCount;
+      }
+
+      const payload: PdfSourceIndexPayload = {
+        version: 2,
+        items: Array.from(found.values()),
+        pendingFolders,
+        scannedFoldersCount,
+        isGoogleDrive: linkedDriveFolders.size > 0,
+      };
       await communityEngagementRepository
-        .updatePdfSourceIndex(source.tenant_id, source.id, JSON.stringify(items))
+        .updatePdfSourceIndex(source.tenant_id, source.id, JSON.stringify(payload))
         .catch(() => {});
-      return items;
+      return payload;
     } catch {
-      return [];
+      return parsePdfIndexPayload(null);
     }
+  }
+
+  public async indexDirectorySource(source: PdfLibrarySourceRow): Promise<IndexedPdfItem[]> {
+    const detailed = await this.indexDirectorySourceDetailed(source);
+    return detailed.items;
+  }
+
+  private scorePdfCandidate(params: {
+    qTokens: string[];
+    normQuery: string;
+    title: string;
+    folderPath?: string;
+    sourceTitle: string;
+    tags: string[];
+    url: string;
+    isGroupScoped: boolean;
+  }): number {
+    const titleNorm = normalizeSearchText(params.title);
+    const folderNorm = normalizeSearchText(params.folderPath || '');
+    const haystack = `${params.title} ${params.folderPath || ''} ${params.sourceTitle} ${params.tags.join(' ')}`;
+
+    let score = scoreChunkRelevance(params.qTokens, haystack, params.isGroupScoped);
+    let baseScore = score - (params.isGroupScoped ? 1.5 : 0);
+
+    // Bônus forte para correspondência direta de frase ou palavra exata no título do PDF
+    if (params.normQuery.length >= 2) {
+      if (titleNorm === params.normQuery || titleNorm === `${params.normQuery} pdf`) {
+        baseScore += 10.0;
+        score += 10.0;
+      } else if (titleNorm.includes(params.normQuery)) {
+        baseScore += 5.5;
+        score += 5.5;
+      } else if (folderNorm && folderNorm.includes(params.normQuery)) {
+        baseScore += 2.5;
+        score += 2.5;
+      }
+    }
+
+    // Bônus adicional por fração de tokens presentes especificamente no título do arquivo
+    let titleTokenHits = 0;
+    for (const tok of params.qTokens) {
+      if (titleNorm.includes(tok)) titleTokenHits++;
+    }
+    if (titleTokenHits > 0) {
+      const ratio = titleTokenHits / Math.max(1, params.qTokens.length);
+      const bonus = titleTokenHits * 1.4 + ratio * 2.0;
+      baseScore += bonus;
+      score += bonus;
+    }
+
+    return baseScore >= 1.8 ? score : 0;
   }
 
   public async searchPresetSources(params: {
@@ -194,8 +876,9 @@ class PdfFinderService {
       .catch(() => []);
     if (!sources.length) return [];
 
-    const qTokens = tokenizePtBr(params.query);
-    if (!qTokens.length) return [];
+    const qTokens = extractSearchTokens(params.query);
+    const normQuery = normalizeSearchText(params.query);
+    if (!qTokens.length && normQuery.length < 2) return [];
 
     const candidates: PdfSearchCandidate[] = [];
 
@@ -206,54 +889,161 @@ class PdfFinderService {
         if (Array.isArray(parsed)) tags = parsed.map(String);
       } catch {}
 
-      if (src.source_kind === 'direct_pdf') {
-        const haystack = `${src.title} ${tags.join(' ')} ${src.url}`;
-        const score = scoreChunkRelevance(qTokens, haystack, src.scope_type === 'GROUP');
-        // Exige aderência real além do bônus de escopo
-        const baseScore = score - (src.scope_type === 'GROUP' ? 1.5 : 0);
-        if (baseScore >= 2.0) {
+      const isDriveFolder = isGoogleDriveFolderUrl(src.url);
+      const effectiveKind = isDriveFolder ? 'directory_page' : src.source_kind;
+
+      if (effectiveKind === 'direct_pdf') {
+        const score = this.scorePdfCandidate({
+          qTokens,
+          normQuery,
+          title: src.title,
+          sourceTitle: src.title,
+          tags,
+          url: src.url,
+          isGroupScoped: src.scope_type === 'GROUP',
+        });
+        if (score > 0) {
           candidates.push({
             title: src.title,
             url: normalizeDownloadablePdfUrl(src.url),
             sourceLabel: `Acervo do Grupo (${src.title})`,
             origin: 'preset',
-            score: score + 5, // prioridade sobre internet
+            score: score + 5,
           });
         }
         continue;
       }
 
-      // Página / Diretório com múltiplos PDFs
-      let items: IndexedPdfItem[] = [];
+      // Página / Biblioteca / Pasta do Google Drive com múltiplos PDFs e subpastas
       const lastIdxMs = src.last_indexed_at ? new Date(src.last_indexed_at).getTime() : 0;
-      const isFresh = lastIdxMs > 0 && Date.now() - lastIdxMs < INDEX_TTL_MS && src.indexed_items_json;
+      const isFresh = lastIdxMs > 0 && Date.now() - lastIdxMs < INDEX_TTL_MS && Boolean(src.indexed_items_json);
+      let payload: PdfSourceIndexPayload;
       if (isFresh) {
-        try {
-          const parsed = JSON.parse(src.indexed_items_json || '[]');
-          if (Array.isArray(parsed)) items = parsed;
-        } catch {}
+        payload = parsePdfIndexPayload(src.indexed_items_json);
+        // Se foi salvo antes como vazio por causa do parser antigo de Drive, reindexa agora!
+        if (payload.items.length === 0 && payload.pendingFolders.length === 0 && isDriveFolder) {
+          payload = await this.indexDirectorySourceDetailed(src);
+        }
       } else {
-        items = await this.indexDirectorySource(src);
+        payload = await this.indexDirectorySourceDetailed(src);
       }
 
-      for (const item of items) {
-        const haystack = `${item.title} ${src.title} ${tags.join(' ')} ${item.url}`;
-        const score = scoreChunkRelevance(qTokens, haystack, src.scope_type === 'GROUP');
-        const baseScore = score - (src.scope_type === 'GROUP' ? 1.5 : 0);
-        if (baseScore >= 2.0) {
-          candidates.push({
-            title: item.title,
-            url: normalizeDownloadablePdfUrl(item.url),
-            sourceLabel: `Acervo (${src.title})`,
-            origin: 'preset',
-            score: score + 4,
+      // Busca sob demanda em subpastas pendentes cujo nome combine com a busca (ex: biblioteca com 400+ subpastas!)
+      if (payload.pendingFolders.length > 0) {
+        const scoredFolders = payload.pendingFolders
+          .map((folder) => {
+            const fNorm = normalizeSearchText(folder.path);
+            let fScore = scoreChunkRelevance(qTokens, folder.path, false);
+            if (normQuery.length >= 2 && fNorm.includes(normQuery)) fScore += 5;
+            return { folder, fScore };
+          })
+          .filter((x) => x.fScore >= 1.8)
+          .sort((a, b) => b.fScore - a.fScore);
+
+        const matchingTargetFolders = scoredFolders.slice(0, 10).map((x) => x.folder);
+        if (matchingTargetFolders.length > 0) {
+          const targetIds = new Set(matchingTargetFolders.map((f) => f.id));
+          const remainingBefore = payload.pendingFolders.filter((f) => !targetIds.has(f.id));
+          const drilled = await this.crawlGoogleDriveFolder(matchingTargetFolders[0].id, {
+            initialQueue: matchingTargetFolders,
+            existingItems: payload.items,
+            maxDepth: Math.max(...matchingTargetFolders.map((f) => f.depth)) + 2,
+            maxFolders: 16,
+            maxItems: 4500,
+            timeBudgetMs: 6_000,
+            concurrency: 5,
           });
+          const mergedPendingMap = new Map<string, IndexedDriveFolder>();
+          for (const f of [...drilled.pendingFolders, ...remainingBefore]) {
+            if (!targetIds.has(f.id) && !mergedPendingMap.has(f.id)) {
+              mergedPendingMap.set(f.id, f);
+            }
+          }
+          payload = {
+            version: 2,
+            items: drilled.items,
+            pendingFolders: Array.from(mergedPendingMap.values()).slice(0, 1500),
+            scannedFoldersCount: payload.scannedFoldersCount + drilled.scannedFoldersCount,
+            isGoogleDrive: true,
+          };
+          await communityEngagementRepository
+            .updatePdfSourceIndex(src.tenant_id, src.id, JSON.stringify(payload))
+            .catch(() => {});
         }
+      }
+
+      let foundInThisSource = 0;
+      const collectFromPayload = (p: PdfSourceIndexPayload) => {
+        for (const item of p.items) {
+          const score = this.scorePdfCandidate({
+            qTokens,
+            normQuery,
+            title: item.title,
+            folderPath: item.folderPath,
+            sourceTitle: src.title,
+            tags,
+            url: item.url,
+            isGroupScoped: src.scope_type === 'GROUP',
+          });
+          if (score > 0) {
+            foundInThisSource++;
+            candidates.push({
+              title: item.title,
+              url: normalizeDownloadablePdfUrl(item.url),
+              folderPath: item.folderPath,
+              sourceLabel: item.folderPath ? `Acervo (${src.title} › ${item.folderPath})` : `Acervo (${src.title})`,
+              origin: 'preset',
+              score: score + 4,
+            });
+          }
+        }
+      };
+
+      collectFromPayload(payload);
+
+      // Se ainda não achou nada nesta biblioteca e ainda há subpastas não exploradas, avança 1 lote progressivamente!
+      if (foundInThisSource === 0 && payload.pendingFolders.length > 0) {
+        const batch = payload.pendingFolders.slice(0, 12);
+        const batchIds = new Set(batch.map((f) => f.id));
+        const rest = payload.pendingFolders.slice(12);
+        const expanded = await this.crawlGoogleDriveFolder(batch[0].id, {
+          initialQueue: batch,
+          existingItems: payload.items,
+          maxDepth: 5,
+          maxFolders: 16,
+          maxItems: 4500,
+          timeBudgetMs: 4_500,
+          concurrency: 5,
+        });
+        const mergedPendingMap = new Map<string, IndexedDriveFolder>();
+        for (const f of [...expanded.pendingFolders, ...rest]) {
+          if (!batchIds.has(f.id) && !mergedPendingMap.has(f.id)) {
+            mergedPendingMap.set(f.id, f);
+          }
+        }
+        payload = {
+          version: 2,
+          items: expanded.items,
+          pendingFolders: Array.from(mergedPendingMap.values()).slice(0, 1500),
+          scannedFoldersCount: payload.scannedFoldersCount + expanded.scannedFoldersCount,
+          isGoogleDrive: true,
+        };
+        await communityEngagementRepository
+          .updatePdfSourceIndex(src.tenant_id, src.id, JSON.stringify(payload))
+          .catch(() => {});
+        collectFromPayload(payload);
       }
     }
 
-    candidates.sort((a, b) => b.score - a.score);
-    return candidates.slice(0, 6);
+    // Deduplica candidatos pela URL mantendo o maior score
+    const deduped = new Map<string, PdfSearchCandidate>();
+    for (const c of candidates) {
+      const prev = deduped.get(c.url);
+      if (!prev || c.score > prev.score) deduped.set(c.url, c);
+    }
+
+    const sorted = Array.from(deduped.values()).sort((a, b) => b.score - a.score);
+    return sorted.slice(0, 8);
   }
 
   public async searchInternetForPdf(query: string): Promise<PdfSearchCandidate[]> {
@@ -270,7 +1060,6 @@ class PdfFinderService {
       candidates.push({ title: title.slice(0, 160) || clean, url: normalized, sourceLabel, origin: 'web', score });
     };
 
-    // Executa os 3 motores abertos em paralelo para resposta rápida (~3x mais veloz)
     const searchDdg = async () => {
       const ddgUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(`${clean} filetype:pdf`)}`;
       const res = await resilientFetch(
@@ -278,8 +1067,7 @@ class PdfFinderService {
         ddgUrl,
         {
           headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            'User-Agent': BROWSER_USER_AGENT,
             Accept: 'text/html',
           },
         },
@@ -381,11 +1169,14 @@ class PdfFinderService {
   public async downloadAndVerifyPdf(
     rawUrl: string,
     maxFileSizeMb = 25
-  ): Promise<{ ok: true; buffer: Buffer; finalUrl: string } | { ok: false; reason: string }> {
+  ): Promise<
+    | { ok: true; buffer: Buffer; finalUrl: string }
+    | { ok: false; reason: string; viewOnly?: boolean; viewUrl?: string }
+  > {
     const maxBytes = Math.max(1, Math.min(50, Number(maxFileSizeMb || 25))) * 1024 * 1024;
     let currentUrl = normalizeDownloadablePdfUrl(rawUrl);
 
-    for (let hop = 0; hop < 4; hop++) {
+    for (let hop = 0; hop < 6; hop++) {
       if (!isSafePublicHttpUrl(currentUrl)) {
         return { ok: false, reason: 'URL bloqueada por segurança anti-SSRF.' };
       }
@@ -396,9 +1187,8 @@ class PdfFinderService {
         {
           redirect: 'manual',
           headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-            Accept: 'application/pdf,application/octet-stream,*/*;q=0.8',
+            'User-Agent': BROWSER_USER_AGENT,
+            Accept: 'application/pdf,application/octet-stream,text/html;q=0.7,*/*;q=0.5',
           },
         },
         { timeoutMs: 25_000, retries: 0 }
@@ -430,10 +1220,35 @@ class PdfFinderService {
       if (buf.length > maxBytes) {
         return { ok: false, reason: `PDF baixado excedeu ${maxFileSizeMb} MB.` };
       }
-      if (!isValidPdfBuffer(buf)) {
-        return { ok: false, reason: 'O link retornou uma página/arquivo que não é um PDF válido.' };
+
+      if (isValidPdfBuffer(buf)) {
+        return { ok: true, buffer: buf, finalUrl: currentUrl };
       }
-      return { ok: true, buffer: buf, finalUrl: currentUrl };
+
+      // Trata página intersticial HTML do Google Drive (aviso de vírus ou modo somente leitura)
+      const contentType = String(res.headers.get('content-type') || '').toLowerCase();
+      if (
+        (contentType.includes('text/html') || buf.subarray(0, 256).toString('utf8').includes('<html')) &&
+        /(?:drive\.google\.com|googleusercontent\.com)/i.test(currentUrl)
+      ) {
+        const html = buf.toString('utf8');
+        if (/permission to download|can&#39;t download file|n[aã]o deu permiss[aã]o para fazer o download/i.test(html)) {
+          const fid = extractGoogleDriveFileId(rawUrl) || extractGoogleDriveFileId(currentUrl);
+          return {
+            ok: false,
+            viewOnly: true,
+            viewUrl: fid ? `https://drive.google.com/file/d/${fid}/view` : rawUrl,
+            reason: 'O dono deste arquivo no Google Drive restringiu o download direto (modo somente leitura).',
+          };
+        }
+        const confirmedUrl = extractGoogleDriveConfirmUrl(html, currentUrl);
+        if (confirmedUrl && confirmedUrl !== currentUrl) {
+          currentUrl = confirmedUrl;
+          continue;
+        }
+      }
+
+      return { ok: false, reason: 'O link retornou uma página/arquivo que não é um PDF válido.' };
     }
 
     return { ok: false, reason: 'Excesso de redirecionamentos ao baixar o PDF.' };
@@ -453,13 +1268,15 @@ class PdfFinderService {
     }
     const maxMb = Math.max(1, Math.min(50, Number(params.maxFileSizeMb || 25)));
 
-    // Etapa 1: Links pré-gravados do admin
+    // Etapa 1: Links pré-gravados do admin (incluindo pastas/subpastas/atalhos do Google Drive!)
     const presetCandidates = await this.searchPresetSources({
       tenantId: params.tenantId,
       groupJid: params.groupJid,
       communityId: params.communityId,
       query: cleanQuery,
     });
+
+    let firstViewOnly: { title: string; viewUrl: string; sourceLabel: string } | undefined;
 
     for (const cand of presetCandidates) {
       const dl = await this.downloadAndVerifyPdf(cand.url, maxMb);
@@ -475,10 +1292,24 @@ class PdfFinderService {
           buffer: dl.buffer,
         };
       }
+      if (dl.viewOnly && dl.viewUrl && !firstViewOnly) {
+        firstViewOnly = {
+          title: cand.title,
+          viewUrl: dl.viewUrl,
+          sourceLabel: cand.sourceLabel,
+        };
+      }
     }
 
     // Etapa 2: Busca global na internet (se habilitada)
     if (params.allowWebSearch === false) {
+      if (firstViewOnly) {
+        return {
+          found: false,
+          viewOnlyFallback: firstViewOnly,
+          reason: `Encontrei *"${firstViewOnly.title}"* no acervo *${firstViewOnly.sourceLabel}*, mas o proprietário da pasta no Google Drive bloqueou downloads (modo somente leitura).`,
+        };
+      }
       return {
         found: false,
         reason: 'Não encontrei esse PDF nos links pré-gravados do acervo (e a busca na internet está desativada).',
@@ -500,6 +1331,14 @@ class PdfFinderService {
           buffer: dl.buffer,
         };
       }
+    }
+
+    if (firstViewOnly) {
+      return {
+        found: false,
+        viewOnlyFallback: firstViewOnly,
+        reason: `Encontrei *"${firstViewOnly.title}"* no acervo *${firstViewOnly.sourceLabel}*, mas o proprietário no Google Drive bloqueou o download direto (modo somente leitura).`,
+      };
     }
 
     return {
@@ -602,6 +1441,28 @@ class PdfFinderService {
           details: { query, fileName: result.fileName, sizeMb: result.sizeMb, url: result.url },
         })
         .catch(() => {});
+      return true;
+    }
+
+    if (result.viewOnlyFallback) {
+      await sock.sendMessage(group.groupJid, { react: { text: '📖', key: msg?.key } }).catch(() => {});
+      const viewMsg =
+        `📖 Encontrei *"${result.viewOnlyFallback.title}"* no acervo *${result.viewOnlyFallback.sourceLabel}*, ` +
+        `mas o proprietário dessa pasta no Google Drive bloqueou o download direto (modo somente leitura).\n\n` +
+        `🔗 *Abrir para leitura no Drive:* ${result.viewOnlyFallback.viewUrl}`;
+      if (isCommand) {
+        await sendQueue.editOrSendText(instanceId, sock, group.groupJid, viewMsg, {
+          editKey: statusKey,
+          quoted: statusKey ? undefined : msg,
+          tenantId,
+        });
+      } else {
+        await sendQueue.sendHumanizedText(instanceId, sock, group.groupJid, viewMsg, {
+          quoted: msg,
+          simulateTyping: false,
+          tenantId,
+        });
+      }
       return true;
     }
 

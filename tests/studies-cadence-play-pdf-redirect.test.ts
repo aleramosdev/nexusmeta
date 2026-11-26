@@ -17,8 +17,13 @@ import { emojiGoldService, isTimeInsideWindow } from '../BE/services/whatsapp/em
 import type { GroupRecord } from '../BE/services/whatsapp/groupHelper.js';
 import { mediaDownloadService } from '../BE/services/whatsapp/mediaDownloadService.js';
 import {
+  extractGoogleDriveConfirmUrl,
+  extractGoogleDriveFolderId,
+  isGoogleDriveFolderUrl,
   isValidPdfBuffer,
   normalizeDownloadablePdfUrl,
+  parseGoogleDriveEmbeddedHtml,
+  parseGoogleDriveIvdHtml,
   pdfFinderService,
 } from '../BE/services/whatsapp/pdfFinderService.js';
 import { sendQueue } from '../BE/services/whatsapp/sendQueue.js';
@@ -564,5 +569,118 @@ describe('Plano v5 — Estudos Interativos, Cadência Anti-Repetição, !play MP
     expect(incRes.status).toBe(200);
     expect(incRes.body.incidents).toHaveLength(3);
     expect(incRes.body.incidents.filter((i: any) => i.strikeApplied)).toHaveLength(1);
+  });
+
+  it('6. Google Drive Biblioteca: detecta pastas/atalhos, indexa subpastas recursivas, busca sob demanda e resolve confirm HTML', async () => {
+    const driveRootUrl = 'https://drive.google.com/drive/folders/14bKjOaFo1IAph_uwIdhP1gSLK6PAfcIV?usp=sharing';
+    expect(isGoogleDriveFolderUrl(driveRootUrl)).toBe(true);
+    expect(extractGoogleDriveFolderId(driveRootUrl)).toBe('14bKjOaFo1IAph_uwIdhP1gSLK6PAfcIV');
+
+    // Testa parser embeddedfolderview (atalhos já resolvidos + filtro de não-PDFs + remoção de "· versão 1")
+    const embedRootHtml = `
+      <div class="flip-entry" id="entry-a"><div class="flip-entry-info">
+        <a href="https://drive.google.com/drive/folders/FolderTarget111111111">
+          <div class="flip-entry-title">Biblioteca das Sombras</div>
+        </a>
+      </div></div>
+      <div class="flip-entry" id="entry-b"><div class="flip-entry-info">
+        <a href="https://drive.google.com/drive/folders/FolderTarot222222222">
+          <div class="flip-entry-title">Acervo de Tarot</div>
+        </a>
+      </div></div>`;
+    const parsedRoot = parseGoogleDriveEmbeddedHtml(embedRootHtml);
+    expect(parsedRoot.folders).toHaveLength(2);
+    expect(parsedRoot.folders[0]).toEqual({ id: 'FolderTarget111111111', title: 'Biblioteca das Sombras' });
+
+    const embedChildHtml = `
+      <div class="flip-entry" id="entry-pdf1"><div class="flip-entry-info">
+        <a href="https://drive.google.com/file/d/PdfFileIdA1111111111/view?usp=drive_web">
+          <img src="https://ssl.gstatic.com/docs/doclist/images/icon_10_pdf_list.png" />
+          <div class="flip-entry-title">O Caibalion Completo.pdf · versão 1</div>
+        </a>
+      </div></div>
+      <div class="flip-entry" id="entry-img"><div class="flip-entry-info">
+        <a href="https://drive.google.com/file/d/ImgFileIdB2222222222/view">
+          <div class="flip-entry-title">capa_bonita.jpg</div>
+        </a>
+      </div></div>`;
+    const parsedChild = parseGoogleDriveEmbeddedHtml(embedChildHtml);
+    expect(parsedChild.pdfs).toHaveLength(1);
+    expect(parsedChild.pdfs[0].title).toBe('O Caibalion Completo.pdf');
+    expect(parsedChild.pdfs[0].url).toContain('drive.usercontent.google.com/download?id=PdfFileIdA1111111111');
+
+    // Testa parser fallback _DRIVE_ivd com atalho (application/vnd.google-apps.shortcut)
+    const ivdPayload = JSON.stringify([
+      [
+        ['ShortcutId001', ['Root'], 'Atalho Grimorios', 'application/vnd.google-apps.shortcut', null, ['RealFolderId999999', null, 'application/vnd.google-apps.folder']],
+        ['PdfDirect002222', ['Root'], 'Tratado Hermetico.pdf', 'application/pdf'],
+      ],
+    ]);
+    const ivdHtml = `<script>window['_DRIVE_ivd'] = '${ivdPayload.replace(/'/g, "\\'")}';</script>`;
+    const parsedIvd = parseGoogleDriveIvdHtml(ivdHtml);
+    expect(parsedIvd.folders).toEqual([{ id: 'RealFolderId999999', title: 'Atalho Grimorios' }]);
+    expect(parsedIvd.pdfs[0]?.id).toBe('PdfDirect002222');
+
+    // Testa extração de confirmação HTML de antivírus do Google Drive
+    const confirmHtml = `<html><body><form id="download-form" action="https://drive.usercontent.google.com/download" method="get">
+      <input type="hidden" name="id" value="BigPdfId1234567890">
+      <input type="hidden" name="export" value="download">
+      <input type="hidden" name="confirm" value="t">
+      <input type="hidden" name="uuid" value="abc-uuid-999">
+    </form></body></html>`;
+    const confirmUrl = extractGoogleDriveConfirmUrl(
+      confirmHtml,
+      'https://drive.usercontent.google.com/download?id=BigPdfId1234567890&export=download'
+    );
+    expect(confirmUrl).toContain('uuid=abc-uuid-999');
+    expect(confirmUrl).toContain('confirm=t');
+
+    // Testa cadastro via API: mesmo enviando sourceKind='direct_pdf', Drive folder vira 'directory_page' e indexa recursivamente!
+    const embedTarotHtml = `
+      <div class="flip-entry" id="entry-tarot"><div class="flip-entry-info">
+        <a href="https://drive.google.com/file/d/TarotPdfId333333333/view">
+          <div class="flip-entry-title">Guia Pratico de Tarot de Marselha.pdf</div>
+        </a>
+      </div></div>`;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: any) => {
+      const url = String(input);
+      if (url.includes('14bKjOaFo1IAph_uwIdhP1gSLK6PAfcIV')) {
+        return new Response(embedRootHtml, { status: 200, headers: { 'Content-Type': 'text/html' } });
+      }
+      if (url.includes('FolderTarget111111111')) {
+        return new Response(embedChildHtml, { status: 200, headers: { 'Content-Type': 'text/html' } });
+      }
+      if (url.includes('FolderTarot222222222')) {
+        return new Response(embedTarotHtml, { status: 200, headers: { 'Content-Type': 'text/html' } });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const createRes = await request(app)
+      .post('/api/engagement/pdf-sources')
+      .set('Authorization', authHeader)
+      .send({
+        scopeType: 'GLOBAL',
+        title: 'BIBLIO TECA Drive',
+        url: driveRootUrl,
+        sourceKind: 'direct_pdf',
+        tags: ['biblioteca', 'ocultismo', 'tarot'],
+      });
+
+    expect(createRes.status).toBe(200);
+    expect(createRes.body.sourceKind).toBe('directory_page');
+    expect(createRes.body.indexedCount).toBe(2);
+    expect(createRes.body.scannedFoldersCount).toBe(3);
+
+    // Busca via endpoint test-search deve encontrar "Tarot de Marselha" dentro da subpasta de atalho!
+    const testRes = await request(app)
+      .post('/api/engagement/pdf-sources/test-search')
+      .set('Authorization', authHeader)
+      .send({ groupId: studyGroupId, query: 'tarot marselha', allowWebSearch: false });
+
+    expect(testRes.status).toBe(200);
+    expect(testRes.body.presetMatches.length).toBeGreaterThanOrEqual(1);
+    expect(testRes.body.presetMatches[0].title).toContain('Tarot de Marselha');
+    expect(testRes.body.presetMatches[0].sourceLabel).toContain('Acervo de Tarot');
   });
 });
