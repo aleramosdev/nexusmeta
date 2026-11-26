@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import { flushSync } from 'react-dom';
 import {
   apiFetch,
+  attemptAccessTokenRefresh,
   buildLogsStreamUrl,
   getImpersonateTenantId,
   getStoredToken,
@@ -50,6 +51,8 @@ interface AuthContextValue {
   impersonateTenant: (tenantId: string | null) => Promise<void>;
   realtimeLogs: AuditLogEntry[];
   setRealtimeLogs: React.Dispatch<React.SetStateAction<AuditLogEntry[]>>;
+  clearRealtimeLogs: () => void;
+  sseStatus: 'connected' | 'reconnecting' | 'offline';
   unreadNotificationCount: number;
   markAllNotificationsRead: () => void;
   latestNotificationEvent: { entry: AuditLogEntry; seq: number } | null;
@@ -93,6 +96,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const [realtimeLogs, setRealtimeLogs] = useState<AuditLogEntry[]>([]);
+  const [sseStatus, setSseStatus] = useState<'connected' | 'reconnecting' | 'offline'>('offline');
   const [unreadNotificationCount, setUnreadNotificationCount] = useState(0);
   const [latestNotificationEvent, setLatestNotificationEvent] = useState<{
     entry: AuditLogEntry;
@@ -100,6 +104,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   } | null>(null);
   const notificationSeqRef = useRef(0);
   const markAllNotificationsRead = useCallback(() => {
+    setUnreadNotificationCount(0);
+  }, []);
+  const clearRealtimeLogs = useCallback(() => {
+    setRealtimeLogs([]);
     setUnreadNotificationCount(0);
   }, []);
   const [lastInstanceEvent, setLastInstanceEvent] = useState<WhatsAppInstance | null>(null);
@@ -241,19 +249,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!user) {
       esRef.current?.close();
       esRef.current = null;
+      setSseStatus('offline');
       return;
     }
 
-    const url = buildLogsStreamUrl();
-    if (!url) return;
-
-    const es = new EventSource(url);
-    esRef.current = es;
+    let cancelled = false;
+    let retryAttempt = 0;
+    let reconnectTimer: number | null = null;
+    let proactiveRefreshTimer: number | null = null;
 
     // Hidrata notificações recentes no sino ao carregar sessão (sem disparar toasts retroativos)
-    apiFetch<{ logs?: AuditLogEntry[] }>('/api/logs?limit=25')
+    apiFetch<{ logs?: AuditLogEntry[] }>('/api/logs?limit=30')
       .then((res) => {
-        if (Array.isArray(res?.logs) && res.logs.length > 0) {
+        if (!cancelled && Array.isArray(res?.logs) && res.logs.length > 0) {
           setRealtimeLogs((prev) => {
             const seen = new Set(prev.map((p) => p.id));
             const merged = [...prev, ...res.logs!.filter((l) => !seen.has(l.id))];
@@ -263,63 +271,137 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       })
       .catch(() => {});
 
-    es.addEventListener('audit_log', (ev) => {
-      try {
-        const entry = JSON.parse((ev as MessageEvent).data) as AuditLogEntry;
-        setRealtimeLogs((prev) => [entry, ...prev.filter((p) => p.id !== entry.id)].slice(0, 200));
-        setUnreadNotificationCount((c) => Math.min(999, c + 1));
-        notificationSeqRef.current += 1;
-        setLatestNotificationEvent({ entry, seq: notificationSeqRef.current });
-      } catch {}
-    });
+    const clearTimers = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (proactiveRefreshTimer !== null) {
+        window.clearTimeout(proactiveRefreshTimer);
+        proactiveRefreshTimer = null;
+      }
+    };
 
-    es.addEventListener('instance_update', (ev) => {
-      try {
-        const inst = JSON.parse((ev as MessageEvent).data) as WhatsAppInstance;
-        setLastInstanceEvent(inst);
-      } catch {}
-    });
+    const connectStream = () => {
+      if (cancelled) return;
+      esRef.current?.close();
+      esRef.current = null;
 
-    es.addEventListener('multi_chip_sync', (ev) => {
-      try {
-        const prog = JSON.parse((ev as MessageEvent).data) as MultiChipSyncProgress;
-        setMultiChipProgress(prog);
-      } catch {}
-    });
+      const url = buildLogsStreamUrl();
+      if (!url) {
+        setSseStatus('offline');
+        return;
+      }
 
-    es.addEventListener('groups_synced', () => {
-      setGroupsSyncedTick((n) => n + 1);
-    });
+      const es = new EventSource(url);
+      esRef.current = es;
 
-    es.addEventListener('review_required', () => {
-      setReviewsTick((n) => n + 1);
-      setPendingReviewCount((c) => c + 1);
-    });
+      const markConnected = () => {
+        if (cancelled) return;
+        retryAttempt = 0;
+        setSseStatus('connected');
+      };
 
-    es.addEventListener('review_resolved', () => {
-      setReviewsTick((n) => n + 1);
-      setPendingReviewCount((c) => Math.max(0, c - 1));
-    });
+      es.onopen = markConnected;
+      es.addEventListener('connected', markConnected);
 
-    es.addEventListener('workflow_executed', () => {
-      setWorkflowsTick((n) => n + 1);
-    });
+      es.addEventListener('audit_log', (ev) => {
+        try {
+          const entry = JSON.parse((ev as MessageEvent).data) as AuditLogEntry;
+          setRealtimeLogs((prev) => [entry, ...prev.filter((p) => p.id !== entry.id)].slice(0, 200));
+          setUnreadNotificationCount((c) => Math.min(999, c + 1));
+          notificationSeqRef.current += 1;
+          setLatestNotificationEvent({ entry, seq: notificationSeqRef.current });
+        } catch {}
+      });
 
-    es.addEventListener('webhook_delivery', () => {
-      setWebhooksTick((n) => n + 1);
-    });
+      es.addEventListener('instance_update', (ev) => {
+        try {
+          const inst = JSON.parse((ev as MessageEvent).data) as WhatsAppInstance;
+          setLastInstanceEvent(inst);
+        } catch {}
+      });
 
-    es.addEventListener('kill_switch_changed', (ev) => {
-      try {
-        const detail = JSON.parse((ev as MessageEvent).data);
-        if (detail && typeof detail.active === 'boolean') {
-          window.dispatchEvent(new CustomEvent('nexuswa:killswitch-changed', { detail }));
+      es.addEventListener('multi_chip_sync', (ev) => {
+        try {
+          const prog = JSON.parse((ev as MessageEvent).data) as MultiChipSyncProgress;
+          setMultiChipProgress(prog);
+        } catch {}
+      });
+
+      es.addEventListener('groups_synced', () => {
+        setGroupsSyncedTick((n) => n + 1);
+      });
+
+      es.addEventListener('review_required', () => {
+        setReviewsTick((n) => n + 1);
+        setPendingReviewCount((c) => c + 1);
+      });
+
+      es.addEventListener('review_resolved', () => {
+        setReviewsTick((n) => n + 1);
+        setPendingReviewCount((c) => Math.max(0, c - 1));
+      });
+
+      es.addEventListener('workflow_executed', () => {
+        setWorkflowsTick((n) => n + 1);
+      });
+
+      es.addEventListener('webhook_delivery', () => {
+        setWebhooksTick((n) => n + 1);
+      });
+
+      es.addEventListener('kill_switch_changed', (ev) => {
+        try {
+          const detail = JSON.parse((ev as MessageEvent).data);
+          if (detail && typeof detail.active === 'boolean') {
+            window.dispatchEvent(new CustomEvent('nexuswa:killswitch-changed', { detail }));
+          }
+        } catch {}
+      });
+
+      // Rotação proativa do JWT antes dos 15 min para evitar queda HTTP 401 no stream SSE!
+      if (proactiveRefreshTimer !== null) window.clearTimeout(proactiveRefreshTimer);
+      proactiveRefreshTimer = window.setTimeout(async () => {
+        if (cancelled) return;
+        const fresh = await attemptAccessTokenRefresh();
+        if (!cancelled && fresh) {
+          connectStream();
         }
-      } catch {}
-    });
+      }, 12 * 60_000);
+
+      es.onerror = () => {
+        if (cancelled) return;
+        es.close();
+        if (esRef.current === es) esRef.current = null;
+        setSseStatus('reconnecting');
+        const delayMs = Math.min(15_000, 1500 * Math.pow(2, retryAttempt));
+        retryAttempt = Math.min(retryAttempt + 1, 5);
+        if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+        reconnectTimer = window.setTimeout(async () => {
+          if (cancelled) return;
+          // Renova o token JWT via cookie HttpOnly antes de reconectar (elimina loop 401!)
+          await attemptAccessTokenRefresh().catch(() => null);
+          if (!cancelled) connectStream();
+        }, delayMs);
+      };
+    };
+
+    const handleOnline = async () => {
+      if (cancelled) return;
+      retryAttempt = 0;
+      await attemptAccessTokenRefresh().catch(() => null);
+      if (!cancelled) connectStream();
+    };
+    window.addEventListener('online', handleOnline);
+
+    connectStream();
 
     return () => {
-      es.close();
+      cancelled = true;
+      clearTimers();
+      window.removeEventListener('online', handleOnline);
+      esRef.current?.close();
       esRef.current = null;
     };
   }, [user, effectiveTenantId]);
@@ -429,6 +511,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         impersonateTenant,
         realtimeLogs,
         setRealtimeLogs,
+        clearRealtimeLogs,
+        sseStatus,
         unreadNotificationCount,
         markAllNotificationsRead,
         latestNotificationEvent,

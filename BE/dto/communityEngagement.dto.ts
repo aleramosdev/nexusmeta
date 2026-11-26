@@ -47,3 +47,16 @@ export const testPdfSearchBodyDto = z.object({
   query: z.string().trim().min(2).max(160),
   allowWebSearch: z.boolean().optional().default(true),
 });
+
+export const pdfCatalogItemsQueryDto = z.object({
+  q: z.string().trim().max(160).optional().default(''),
+  page: z.coerce.number().int().min(1).max(500).optional().default(1),
+  limit: z.coerce.number().int().min(5).max(100).optional().default(24),
+});
+
+export const sendPdfToGroupBodyDto = z.object({
+  groupId: uuidStringDto,
+  url: z.string().trim().url('Link do PDF inválido.').max(1500),
+  title: z.string().trim().min(1).max(240),
+  sourceLabel: z.string().trim().max(180).optional().default('Biblioteca NexusWA'),
+});

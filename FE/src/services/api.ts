@@ -27,7 +27,7 @@ export function setImpersonateTenantId(tenantId: string | null): void {
 
 let refreshInFlight: Promise<string | null> | null = null;
 
-async function attemptAccessTokenRefresh(): Promise<string | null> {
+export async function attemptAccessTokenRefresh(): Promise<string | null> {
   if (refreshInFlight) return refreshInFlight;
 
   refreshInFlight = (async () => {

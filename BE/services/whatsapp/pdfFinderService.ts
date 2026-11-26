@@ -49,6 +49,7 @@ export interface PdfDownloadResult {
   fileName?: string;
   sizeMb?: string;
   buffer?: Buffer;
+  relatedCandidates?: Array<{ title: string; sourceLabel: string }>;
   viewOnlyFallback?: {
     title: string;
     viewUrl: string;
@@ -57,7 +58,31 @@ export interface PdfDownloadResult {
   reason?: string;
 }
 
-const INDEX_TTL_MS = 6 * 3600_000; // 6 horas
+export interface PdfIndexJobStatus {
+  sourceId: string;
+  running: boolean;
+  scannedFolders: number;
+  pendingFolders: number;
+  indexedCount: number;
+  percent: number;
+  startedAt: string;
+  updatedAt: string;
+  finishedAt: string | null;
+  lastError?: string | null;
+}
+
+export interface PdfCatalogPageResult {
+  items: IndexedPdfItem[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  scannedFoldersCount: number;
+  pendingFoldersCount: number;
+  indexingJob: PdfIndexJobStatus | null;
+}
+
+const INDEX_TTL_MS = 24 * 3600_000; // 24 horas (reindexação profunda em background preserva tudo)
 const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
 
@@ -211,12 +236,47 @@ function cleanDriveTitle(raw: string): string {
 
 function normalizeSearchText(raw: string): string {
   return String(raw || '')
+    // Separa CamelCase e letras/dígitos ("ManualDeErvas2024" -> "Manual De Ervas 2024")
+    .replace(/([a-zà-öø-ÿ])([A-ZÀ-ÖØ-Þ])/g, '$1 $2')
+    .replace(/([A-Za-zÀ-ÖØ-öø-ÿ])(\d)/g, '$1 $2')
+    .replace(/(\d)([A-Za-zÀ-ÖØ-öø-ÿ])/g, '$1 $2')
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[_\-./\\|()[\]{}]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/**
+ * Distância de Damerau-Levenshtein com saída antecipada (tolerância a erros de digitação PT-BR como "ciprano" -> "cipriano").
+ */
+function damerauLevenshteinDistance(a: string, b: string, maxDist = 2): number {
+  const lenA = a.length;
+  const lenB = b.length;
+  if (Math.abs(lenA - lenB) > maxDist) return maxDist + 1;
+  if (a === b) return 0;
+  if (lenA === 0) return lenB;
+  if (lenB === 0) return lenA;
+
+  const dp: number[][] = Array.from({ length: lenA + 1 }, () => new Array(lenB + 1).fill(0));
+  for (let i = 0; i <= lenA; i++) dp[i][0] = i;
+  for (let j = 0; j <= lenB; j++) dp[0][j] = j;
+
+  for (let i = 1; i <= lenA; i++) {
+    let rowMin = maxDist + 1;
+    for (let j = 1; j <= lenB; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let val = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        val = Math.min(val, dp[i - 2][j - 2] + 1);
+      }
+      dp[i][j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+  }
+  return dp[lenA][lenB];
 }
 
 function extractSearchTokens(query: string): string[] {
@@ -315,7 +375,7 @@ export function parseGoogleDriveEmbeddedHtml(html: string): ParsedDriveEntries {
       continue;
     }
 
-    // 2. Google Docs dentro da pasta (exportável como PDF)
+    // 2. Google Docs / Slides / Sheets dentro da pasta (exportáveis como PDF)
     const gDocMatch = href.match(/docs\.google\.com\/document\/d\/([A-Za-z0-9_-]{10,})/i);
     if (gDocMatch?.[1]) {
       const id = gDocMatch[1];
@@ -325,6 +385,32 @@ export function parseGoogleDriveEmbeddedHtml(html: string): ParsedDriveEntries {
           id,
           title,
           url: `https://docs.google.com/document/d/${id}/export?format=pdf`,
+        });
+      }
+      continue;
+    }
+    const gSlideMatch = href.match(/docs\.google\.com\/presentation\/d\/([A-Za-z0-9_-]{10,})/i);
+    if (gSlideMatch?.[1]) {
+      const id = gSlideMatch[1];
+      if (!seenFiles.has(id)) {
+        seenFiles.add(id);
+        pdfs.push({
+          id,
+          title,
+          url: `https://docs.google.com/presentation/d/${id}/export/pdf`,
+        });
+      }
+      continue;
+    }
+    const gSheetMatch = href.match(/docs\.google\.com\/spreadsheets\/d\/([A-Za-z0-9_-]{10,})/i);
+    if (gSheetMatch?.[1]) {
+      const id = gSheetMatch[1];
+      if (!seenFiles.has(id)) {
+        seenFiles.add(id);
+        pdfs.push({
+          id,
+          title,
+          url: `https://docs.google.com/spreadsheets/d/${id}/export?format=pdf`,
         });
       }
       continue;
@@ -435,6 +521,24 @@ export function parseGoogleDriveIvdHtml(html: string): ParsedDriveEntries {
           url: `https://docs.google.com/document/d/${itemId}/export?format=pdf`,
         });
       }
+    } else if (mime === 'application/vnd.google-apps.presentation') {
+      if (!seenFiles.has(itemId)) {
+        seenFiles.add(itemId);
+        pdfs.push({
+          id: itemId,
+          title,
+          url: `https://docs.google.com/presentation/d/${itemId}/export/pdf`,
+        });
+      }
+    } else if (mime === 'application/vnd.google-apps.spreadsheet') {
+      if (!seenFiles.has(itemId)) {
+        seenFiles.add(itemId);
+        pdfs.push({
+          id: itemId,
+          title,
+          url: `https://docs.google.com/spreadsheets/d/${itemId}/export?format=pdf`,
+        });
+      }
     }
   }
 
@@ -482,26 +586,35 @@ export function extractGoogleDriveConfirmUrl(html: string, currentUrl: string): 
 
 class PdfFinderService {
   private readonly cooldownByUser = new Map<string, number>();
+  private readonly activeIndexJobs = new Map<string, PdfIndexJobStatus>();
+
+  public getIndexingStatus(sourceId: string): PdfIndexJobStatus | null {
+    return this.activeIndexJobs.get(sourceId) || null;
+  }
 
   /**
-   * Detecta pedidos naturais de PDF em Português (ex: "alguém tem o pdf do livro X?", "cadê a apostila Y em pdf?").
+   * Detecta pedidos naturais de PDF em Português (ex: "alguém tem o pdf do livro X?", "cadê a apostila Y em pdf?", "alguém tem o livro X pra baixar?").
    */
   public detectNaturalPdfRequest(text: string): string | null {
     const raw = String(text || '').trim();
     if (raw.length < 10 || raw.length > 260 || /^[!/\.#]/.test(raw)) return null;
-    if (!/\bpdf\b/i.test(raw)) return null;
+    const mentionsPdf = /\bpdf\b/i.test(raw);
+    const mentionsBookDownload =
+      /\b(?:livro|apostila|ebook|e-book|grim[oó]rio|manual)\b/i.test(raw) &&
+      /\b(?:algu[eé]m\s+tem|quem\s+tem|voc[eê]s?\s+t[eê]m|baixar|download|manda|envia|passa)\b/i.test(raw);
+    if (!mentionsPdf && !mentionsBookDownload) return null;
 
     const intentRe =
-      /(?:algu[eé]m\s+(?:tem|possui|consegue|manda|envia|sabe|pode)|voc[eê]s?\s+t[eê]m|quem\s+tem|cad[eê]|procuro|preciso|quero|pode\s+(?:mandar|enviar|passar)|manda|envia|baixa|baixar|achar|encontrar|consegue|tem\s+(?:o|a|um|uma|em|esse|essa|pdf))/i;
+      /(?:algu[eé]m\s+(?:tem|possui|consegue|manda|envia|sabe|pode)|voc[eê]s?\s+t[eê]m|quem\s+tem|cad[eê]|procuro|preciso|quero|pode\s+(?:mandar|enviar|passar)|manda|envia|baixa|baixar|achar|encontrar|consegue|tem\s+(?:o|a|um|uma|em|esse|essa|pdf|livro|apostila))/i;
     if (!intentRe.test(raw)) return null;
 
     let query = raw
       .replace(/\b(?:por favor|pfv|pf|obrigad[oa]|galera|pessoal|gente|amigos|bot|oi|ol[aá])\b/gi, ' ')
       .replace(
-        /\b(?:algu[eé]m|quem|voc[eê]s?|tem|possui|consegue|sabe|onde|achar|encontrar|baixar|baixa|pode|poderia|passa|passar|manda|mandar|envia|enviar|preciso|procuro|quero|cad[eê]|dispon[ií]vel|para\s+download|em\s+pdf|no\s+pdf|de\s+pdf|o\s+pdf|a\s+pdf|um\s+pdf|pdf)\b/gi,
+        /\b(?:algu[eé]m|quem|voc[eê]s?|tem|possui|consegue|sabe|onde|achar|encontrar|baixar|baixa|download|pra|para|pode|poderia|passa|passar|manda|mandar|envia|enviar|preciso|procuro|quero|cad[eê]|dispon[ií]vel|para\s+download|em\s+pdf|no\s+pdf|de\s+pdf|o\s+pdf|a\s+pdf|um\s+pdf|pdf|ebook|e-book)\b/gi,
         ' '
       )
-      .replace(/^(?:\s*(?:d[eoas]|sobre|do\s+livro|da\s+apostila|o\s+livro|a\s+apostila)\s+)+/i, '')
+      .replace(/^(?:\s*(?:d[eoas]|sobre|do\s+livro|da\s+apostila|o\s+livro|a\s+apostila|livro|apostila)\s+)+/i, '')
       .replace(/[?!.,;:()[\]"']+/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
@@ -580,10 +693,10 @@ class PdfFinderService {
       alreadyVisitedIds?: Set<string>;
     }
   ): Promise<PdfSourceIndexPayload> {
-    const maxDepth = Math.max(1, Math.min(8, opts?.maxDepth ?? 5));
-    const maxFolders = Math.max(1, Math.min(400, opts?.maxFolders ?? 120));
-    const maxItems = Math.max(50, Math.min(6000, opts?.maxItems ?? 3500));
-    const timeBudgetMs = Math.max(2000, Math.min(35_000, opts?.timeBudgetMs ?? 15_000));
+    const maxDepth = Math.max(1, Math.min(8, opts?.maxDepth ?? 6));
+    const maxFolders = Math.max(1, Math.min(1500, opts?.maxFolders ?? 120));
+    const maxItems = Math.max(50, Math.min(25000, opts?.maxItems ?? 5000));
+    const timeBudgetMs = Math.max(2000, Math.min(45_000, opts?.timeBudgetMs ?? 15_000));
     const concurrency = Math.max(1, Math.min(8, opts?.concurrency ?? 6));
 
     const startedAt = Date.now();
@@ -819,7 +932,200 @@ class PdfFinderService {
     return detailed.items;
   }
 
-  private scorePdfCandidate(params: {
+  /**
+   * Motor de Indexação Profunda em Segundo Plano:
+   * Continua varrendo todas as subpastas pendentes do Google Drive em lotes com checkpoint no banco a cada ciclo,
+   * permitindo indexar acervos gigantes (até 1.500 subpastas e 25.000 PDFs, profundidade 8) sem travar a API!
+   */
+  public startBackgroundDeepIndex(
+    source: PdfLibrarySourceRow,
+    opts?: { resume?: boolean; maxTotalFolders?: number; maxTotalItems?: number }
+  ): PdfIndexJobStatus {
+    const existingJob = this.activeIndexJobs.get(source.id);
+    if (existingJob?.running) {
+      return existingJob;
+    }
+
+    const initialPayload = parsePdfIndexPayload(source.indexed_items_json);
+    const nowIso = new Date().toISOString();
+    const totalEst = Math.max(1, initialPayload.scannedFoldersCount + initialPayload.pendingFolders.length);
+    const job: PdfIndexJobStatus = {
+      sourceId: source.id,
+      running: true,
+      scannedFolders: initialPayload.scannedFoldersCount,
+      pendingFolders: initialPayload.pendingFolders.length,
+      indexedCount: initialPayload.items.length,
+      percent: Math.min(99, Math.round((initialPayload.scannedFoldersCount / totalEst) * 100)),
+      startedAt: nowIso,
+      updatedAt: nowIso,
+      finishedAt: null,
+      lastError: null,
+    };
+    this.activeIndexJobs.set(source.id, job);
+
+    const maxTotalFolders = Math.max(100, Math.min(1500, opts?.maxTotalFolders ?? 1500));
+    const maxTotalItems = Math.max(500, Math.min(25000, opts?.maxTotalItems ?? 25000));
+
+    void (async () => {
+      try {
+        const freshRow =
+          (await communityEngagementRepository.findPdfSourceById(source.tenant_id, source.id).catch(() => null)) ||
+          source;
+        let payload = parsePdfIndexPayload(freshRow.indexed_items_json);
+
+        // Se não for retomada ou não houver fila pendente, faz um crawl raiz inicial
+        if (!opts?.resume || (payload.pendingFolders.length === 0 && payload.items.length === 0)) {
+          payload = await this.indexDirectorySourceDetailed(freshRow);
+        }
+
+        const visitedIds = new Set<string>();
+        const rootId = extractGoogleDriveFolderId(freshRow.url);
+        if (rootId) visitedIds.add(rootId);
+
+        let safetyLoops = 0;
+        while (
+          payload.pendingFolders.length > 0 &&
+          payload.scannedFoldersCount < maxTotalFolders &&
+          payload.items.length < maxTotalItems &&
+          safetyLoops < 45
+        ) {
+          safetyLoops++;
+          const batch = payload.pendingFolders.slice(0, 40);
+          const rest = payload.pendingFolders.slice(40);
+          for (const f of batch) visitedIds.add(f.id);
+
+          const crawled = await this.crawlGoogleDriveFolder(batch[0].id, {
+            initialQueue: batch,
+            existingItems: payload.items,
+            alreadyVisitedIds: new Set(Array.from(visitedIds).filter((id) => !batch.some((b) => b.id === id))),
+            maxDepth: 8,
+            maxFolders: 45,
+            maxItems: maxTotalItems,
+            timeBudgetMs: 14_000,
+            concurrency: 6,
+          });
+
+          const mergedPendingMap = new Map<string, IndexedDriveFolder>();
+          for (const f of [...crawled.pendingFolders, ...rest]) {
+            if (!visitedIds.has(f.id) && !mergedPendingMap.has(f.id)) {
+              mergedPendingMap.set(f.id, f);
+            }
+          }
+
+          payload = {
+            version: 2,
+            items: crawled.items,
+            pendingFolders: Array.from(mergedPendingMap.values()).slice(0, 2000),
+            scannedFoldersCount: payload.scannedFoldersCount + crawled.scannedFoldersCount,
+            isGoogleDrive: true,
+          };
+
+          await communityEngagementRepository
+            .updatePdfSourceIndex(freshRow.tenant_id, freshRow.id, JSON.stringify(payload))
+            .catch(() => {});
+
+          const denom = Math.max(1, payload.scannedFoldersCount + payload.pendingFolders.length);
+          job.scannedFolders = payload.scannedFoldersCount;
+          job.pendingFolders = payload.pendingFolders.length;
+          job.indexedCount = payload.items.length;
+          job.percent = payload.pendingFolders.length === 0 ? 100 : Math.min(99, Math.round((payload.scannedFoldersCount / denom) * 100));
+          job.updatedAt = new Date().toISOString();
+
+          // Pequena pausa entre lotes para manter CPU/rede do servidor respirando suavemente
+          await new Promise((r) => setTimeout(r, 250));
+        }
+
+        job.running = false;
+        job.scannedFolders = payload.scannedFoldersCount;
+        job.pendingFolders = payload.pendingFolders.length;
+        job.indexedCount = payload.items.length;
+        job.percent = payload.pendingFolders.length === 0 ? 100 : Math.min(99, Math.round((payload.scannedFoldersCount / Math.max(1, payload.scannedFoldersCount + payload.pendingFolders.length)) * 100));
+        job.updatedAt = new Date().toISOString();
+        job.finishedAt = job.updatedAt;
+      } catch (err: any) {
+        job.running = false;
+        job.lastError = err?.message || 'Erro durante indexação profunda.';
+        job.updatedAt = new Date().toISOString();
+        job.finishedAt = job.updatedAt;
+      }
+    })();
+
+    return job;
+  }
+
+  /**
+   * Ao iniciar o servidor, retoma automaticamente qualquer biblioteca do Google Drive que ainda tenha subpastas pendentes.
+   */
+  public async resumeIncompleteDriveSourcesOnStartup(): Promise<number> {
+    const sources = await communityEngagementRepository.listAllActiveDirectoryPdfSources(40).catch(() => []);
+    let resumed = 0;
+    for (const src of sources) {
+      if (!isGoogleDriveFolderUrl(src.url)) continue;
+      const payload = parsePdfIndexPayload(src.indexed_items_json);
+      if (payload.pendingFolders.length > 0 || (payload.items.length === 0 && !src.last_indexed_at)) {
+        this.startBackgroundDeepIndex(src, { resume: true });
+        resumed++;
+        if (resumed >= 3) break; // evita sobrecarga simultânea no boot
+      }
+    }
+    return resumed;
+  }
+
+  /**
+   * Explorador paginado e pesquisável do catálogo de uma fonte de PDFs (para o Painel Web).
+   */
+  public listIndexedItems(
+    source: PdfLibrarySourceRow,
+    opts?: { q?: string; page?: number; limit?: number }
+  ): PdfCatalogPageResult {
+    const payload = parsePdfIndexPayload(source.indexed_items_json);
+    const page = Math.max(1, Number(opts?.page || 1));
+    const limit = Math.max(5, Math.min(100, Number(opts?.limit || 24)));
+    const q = String(opts?.q || '').trim();
+
+    let filtered: IndexedPdfItem[];
+    if (!q) {
+      filtered = payload.items;
+    } else {
+      const qTokens = extractSearchTokens(q);
+      const normQuery = normalizeSearchText(q);
+      filtered = payload.items
+        .map((item) => ({
+          item,
+          score: this.scorePdfCandidate({
+            qTokens,
+            normQuery,
+            title: item.title,
+            folderPath: item.folderPath,
+            sourceTitle: source.title,
+            tags: [],
+            url: item.url,
+            isGroupScoped: false,
+          }),
+        }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .map((x) => x.item);
+    }
+
+    const total = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const safePage = Math.min(page, totalPages);
+    const start = (safePage - 1) * limit;
+
+    return {
+      items: filtered.slice(start, start + limit),
+      total,
+      page: safePage,
+      limit,
+      totalPages,
+      scannedFoldersCount: payload.scannedFoldersCount,
+      pendingFoldersCount: payload.pendingFolders.length,
+      indexingJob: this.getIndexingStatus(source.id),
+    };
+  }
+
+  public scorePdfCandidate(params: {
     qTokens: string[];
     normQuery: string;
     title: string;
@@ -831,7 +1137,9 @@ class PdfFinderService {
   }): number {
     const titleNorm = normalizeSearchText(params.title);
     const folderNorm = normalizeSearchText(params.folderPath || '');
-    const haystack = `${params.title} ${params.folderPath || ''} ${params.sourceTitle} ${params.tags.join(' ')}`;
+    const titleWords = titleNorm.split(/\s+/).filter((w) => w.length >= 2);
+    const folderWords = folderNorm ? folderNorm.split(/\s+/).filter((w) => w.length >= 2) : [];
+    const haystack = `${titleNorm} ${folderNorm} ${normalizeSearchText(params.sourceTitle)} ${params.tags.map(normalizeSearchText).join(' ')}`;
 
     let score = scoreChunkRelevance(params.qTokens, haystack, params.isGroupScoped);
     let baseScore = score - (params.isGroupScoped ? 1.5 : 0);
@@ -850,10 +1158,23 @@ class PdfFinderService {
       }
     }
 
-    // Bônus adicional por fração de tokens presentes especificamente no título do arquivo
+    // Bônus por correspondência exata, prefixo ou erro de digitação (fuzzy Damerau-Levenshtein) nos tokens do título/pasta
     let titleTokenHits = 0;
+    let fuzzyHits = 0;
     for (const tok of params.qTokens) {
-      if (titleNorm.includes(tok)) titleTokenHits++;
+      if (titleNorm.includes(tok)) {
+        titleTokenHits++;
+        continue;
+      }
+      if (tok.length >= 4) {
+        const maxDist = tok.length >= 7 ? 2 : 1;
+        const matchedWord =
+          titleWords.some((w) => w.startsWith(tok) || damerauLevenshteinDistance(tok, w, maxDist) <= maxDist) ||
+          folderWords.some((w) => w.startsWith(tok) || damerauLevenshteinDistance(tok, w, maxDist) <= maxDist);
+        if (matchedWord) {
+          fuzzyHits++;
+        }
+      }
     }
     if (titleTokenHits > 0) {
       const ratio = titleTokenHits / Math.max(1, params.qTokens.length);
@@ -861,8 +1182,14 @@ class PdfFinderService {
       baseScore += bonus;
       score += bonus;
     }
+    if (fuzzyHits > 0) {
+      const ratio = (titleTokenHits + fuzzyHits) / Math.max(1, params.qTokens.length);
+      const bonus = fuzzyHits * 1.15 + ratio * 1.4;
+      baseScore += bonus;
+      score += bonus;
+    }
 
-    return baseScore >= 1.8 ? score : 0;
+    return baseScore >= 1.65 ? score : 0;
   }
 
   public async searchPresetSources(params: {
@@ -1208,6 +1535,12 @@ class PdfFinderService {
       }
 
       if (!res.ok) {
+        // Fallback automático do Google Drive: se drive.usercontent retornar 403/429/5xx, tenta endpoint legado /uc
+        const fallbackDriveId = extractGoogleDriveFileId(rawUrl) || extractGoogleDriveFileId(currentUrl);
+        if (fallbackDriveId && /drive\.usercontent\.google\.com/i.test(currentUrl)) {
+          currentUrl = `https://drive.google.com/uc?export=download&confirm=t&id=${fallbackDriveId}`;
+          continue;
+        }
         return { ok: false, reason: `Servidor retornou HTTP ${res.status}.` };
       }
 
@@ -1278,9 +1611,14 @@ class PdfFinderService {
 
     let firstViewOnly: { title: string; viewUrl: string; sourceLabel: string } | undefined;
 
-    for (const cand of presetCandidates) {
+    for (let i = 0; i < presetCandidates.length; i++) {
+      const cand = presetCandidates[i];
       const dl = await this.downloadAndVerifyPdf(cand.url, maxMb);
       if (dl.ok) {
+        const relatedCandidates = presetCandidates
+          .filter((other) => other.url !== cand.url)
+          .slice(0, 3)
+          .map((other) => ({ title: other.title, sourceLabel: other.sourceLabel }));
         return {
           found: true,
           origin: 'preset',
@@ -1290,6 +1628,7 @@ class PdfFinderService {
           fileName: sanitizePdfFilename(cand.title),
           sizeMb: (dl.buffer.length / (1024 * 1024)).toFixed(2),
           buffer: dl.buffer,
+          relatedCandidates,
         };
       }
       if (dl.viewOnly && dl.viewUrl && !firstViewOnly) {
@@ -1373,12 +1712,12 @@ class PdfFinderService {
     await sock.sendMessage(group.groupJid, { react: { text: '🔎', key: msg?.key } }).catch(() => {});
     let statusKey: any = null;
     if (isCommand) {
-      const statusSent = await sendQueue.sendHumanizedText(
+      const statusSent = await sendQueue.editOrSendText(
         instanceId,
         sock,
         group.groupJid,
         `🔎 Buscando o PDF *"${query}"* primeiro no acervo pré-gravado e depois na internet... aguarde!`,
-        { quoted: msg, simulateTyping: false, splitLongMessages: false, tenantId }
+        { quoted: msg, reuseChatAnchor: true, trackAsChatAnchor: true, tenantId }
       );
       statusKey = statusSent?.key || null;
     }
@@ -1415,13 +1754,19 @@ class PdfFinderService {
       );
 
       if (statusKey?.id) {
+        const relatedBlock =
+          result.relatedCandidates && result.relatedCandidates.length > 0
+            ? `\n\n📚 *Outros títulos parecidos no acervo:*\n` +
+              result.relatedCandidates.map((r) => `• ${r.title}`).join('\n') +
+              `\n_Peça qualquer um com \`!pdf nome do livro\`._`
+            : '';
         await sendQueue
           .editOrSendText(
             instanceId,
             sock,
             group.groupJid,
-            `✅ PDF enviado: *${result.title}* (${result.sizeMb} MB · ${result.sourceLabel})`,
-            { editKey: statusKey, tenantId }
+            `✅ PDF enviado: *${result.title}* (${result.sizeMb} MB · ${result.sourceLabel})${relatedBlock}`,
+            { editKey: statusKey, trackAsChatAnchor: true, tenantId }
           )
           .catch(() => {});
       }

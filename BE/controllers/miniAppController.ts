@@ -5,12 +5,14 @@ import { communityEngagementRepository } from '../repositories/communityEngageme
 import { groupsRepository } from '../repositories/groupsRepository.js';
 import { reportsRepository } from '../repositories/reportsRepository.js';
 import { STICKER_MODEL_CATALOG } from '../services/ai/aiAvatarService.js';
+import { fridayEngine } from '../services/ai/fridayEngine.js';
 import { logService } from '../services/audit/logService.js';
 import {
   miniAppTokenService,
   sanitizeMiniAppTokenInput,
   type MiniAppSessionClaims,
 } from '../services/security/miniAppTokenService.js';
+import { isSafePublicHttpUrl } from '../services/security/urlSafety.js';
 import { botSafetyGuardService } from '../services/whatsapp/botSafetyGuardService.js';
 import {
   getGroupRecord,
@@ -21,6 +23,7 @@ import {
 } from '../services/whatsapp/groupHelper.js';
 import { renderMiniAppErrorHtml, renderMiniAppPageHtml } from '../services/whatsapp/miniAppHtmlRenderer.js';
 import { moderationEngine } from '../services/whatsapp/moderationEngine.js';
+import { parsePdfIndexPayload, pdfFinderService } from '../services/whatsapp/pdfFinderService.js';
 import { reportsService } from '../services/whatsapp/reportsService.js';
 import { sendQueue } from '../services/whatsapp/sendQueue.js';
 import { sessionManager } from '../services/whatsapp/sessionManager.js';
@@ -73,10 +76,11 @@ class MiniAppController {
   }
 
   public async renderMiniAppPage(req: Request, res: Response): Promise<void> {
-    const token = sanitizeMiniAppTokenInput(req.params.token || '');
+    const rawToken = sanitizeMiniAppTokenInput(req.params.token || '');
+    const resolvedToken = miniAppTokenService.resolveTokenFromCodeOrToken(rawToken);
     let claims: MiniAppSessionClaims;
     try {
-      claims = miniAppTokenService.verifyMiniAppToken(token);
+      claims = miniAppTokenService.verifyMiniAppToken(resolvedToken || rawToken);
     } catch (err: any) {
       res
         .status(401)
@@ -94,7 +98,7 @@ class MiniAppController {
       return;
     }
 
-    const html = renderMiniAppPageHtml(token, claims);
+    const html = renderMiniAppPageHtml(resolvedToken || rawToken, claims);
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     res.send(html);
@@ -160,8 +164,30 @@ class MiniAppController {
     } catch {}
     const config = mergeGroupConfig(cfgRaw);
 
+    const [pdfSources, activeStudyRow] = await Promise.all([
+      communityEngagementRepository
+        .listApplicablePdfSources(claims.tenantId, row.group_jid, row.community_id || null)
+        .catch(() => []),
+      communityEngagementRepository.findActiveStudy(claims.tenantId, row.group_jid).catch(() => null),
+    ]);
+
+    const totalIndexedPdfs = pdfSources.reduce((acc, s) => {
+      if (s.source_kind === 'direct_pdf') return acc + 1;
+      return acc + parsePdfIndexPayload(s.indexed_items_json).items.length;
+    }, 0);
+    const botOnline = Boolean(
+      sessionManager.resolveSocketForGroup(claims.tenantId, row.group_jid, row.assigned_instance_id)
+    );
+    const activeStudy = activeStudyRow
+      ? { id: activeStudyRow.id, title: activeStudyRow.title, theme: activeStudyRow.theme }
+      : null;
+    const pdfStats = {
+      sourcesCount: pdfSources.length,
+      totalIndexedPdfs,
+    };
+
     if (claims.role === 'ADMIN') {
-      const [openReports, killState, pendingRows, activeMutes, logsResult, activeStudyRow] = await Promise.all([
+      const [openReports, killState, pendingRows, activeMutes, logsResult] = await Promise.all([
         reportsRepository
           .listReports({ tenantId: claims.tenantId, groupJid: row.group_jid, status: 'OPEN', limit: 25 })
           .catch(() => []),
@@ -173,9 +199,6 @@ class MiniAppController {
         auditRepository
           .queryAuditLogs({ tenantId: claims.tenantId, groupJid: row.group_jid, limit: 12 })
           .catch(() => ({ rows: [], total: 0 })),
-        communityEngagementRepository
-          .findActiveStudy(claims.tenantId, row.group_jid)
-          .catch(() => null),
       ]);
 
       const pendingPresentations = (Array.isArray(pendingRows) ? pendingRows : [])
@@ -205,6 +228,7 @@ class MiniAppController {
         success: true,
         role: 'ADMIN',
         isOwner: claims.isOwner,
+        botOnline,
         expiresAt: claims.exp ? new Date(claims.exp * 1000).toISOString() : null,
         globalKillSwitchActive: Boolean(killState.active),
         group: {
@@ -245,9 +269,8 @@ class MiniAppController {
             ),
           },
         },
-        activeStudy: activeStudyRow
-          ? { id: activeStudyRow.id, title: activeStudyRow.title, theme: activeStudyRow.theme }
-          : null,
+        activeStudy,
+        pdfStats,
         openReports,
         pendingPresentations,
         activeMutes,
@@ -265,12 +288,17 @@ class MiniAppController {
     res.json({
       success: true,
       role: 'MEMBER',
+      botOnline,
       expiresAt: claims.exp ? new Date(claims.exp * 1000).toISOString() : null,
       group: {
         id: row.id,
         name: row.name,
         description: row.description || '',
+        aiEnabled: Boolean(config.aiEnabled),
+        pdfEnabled: config.pdfAssistant?.enabled !== false,
       },
+      activeStudy,
+      pdfStats,
       member: {
         name: claims.senderName,
         messageCount: stats.messageCount,
@@ -624,6 +652,42 @@ class MiniAppController {
       }
       extraResponse = { inviteUrl: rotated.inviteUrl };
       message = 'Novo link gerado! O convite anterior foi invalidado.';
+    } else if (action === 'search_pdfs') {
+      const q = String(req.body?.query || '').trim();
+      if (q.length < 2) throw new ValidationError('Digite pelo menos 2 caracteres para buscar PDFs.');
+      const allowWeb = cfg.pdfAssistant?.allowWebSearch !== false;
+      const presetMatches = await pdfFinderService.searchPresetSources({
+        tenantId: claims.tenantId,
+        groupJid: row.group_jid,
+        communityId: row.community_id || null,
+        query: q,
+      });
+      const webMatches =
+        allowWeb && presetMatches.length < 3 ? await pdfFinderService.searchInternetForPdf(q).catch(() => []) : [];
+      extraResponse = { presetMatches, webMatches };
+      message = `Encontrado(s) ${presetMatches.length} no acervo e ${webMatches.length} na web.`;
+    } else if (action === 'send_pdf_to_group') {
+      const delivered = await this.deliverPdfToWhatsAppGroup({
+        claims,
+        row,
+        cfg,
+        pdfUrl: String(req.body?.pdfUrl || ''),
+        pdfTitle: String(req.body?.pdfTitle || 'Documento'),
+        pdfSourceLabel: String(req.body?.pdfSourceLabel || 'Acervo Mini-App'),
+      });
+      extraResponse = delivered.extra;
+      message = delivered.message;
+    } else if (action === 'ask_ai') {
+      const aiReply = await this.handleAskAi({
+        claims,
+        row,
+        prompt: String(req.body?.prompt || ''),
+        postToGroup: Boolean(req.body?.postToGroup),
+      });
+      extraResponse = { answer: aiReply.answer, postedToGroup: aiReply.postedToGroup };
+      message = aiReply.postedToGroup
+        ? 'Resposta da IA gerada e enviada no grupo!'
+        : 'Resposta da IA gerada com sucesso!';
     }
 
     await logService
@@ -643,24 +707,191 @@ class MiniAppController {
     res.json({ success: true, message, ...extraResponse });
   }
 
+  private async deliverPdfToWhatsAppGroup(params: {
+    claims: MiniAppSessionClaims;
+    row: any;
+    cfg: ReturnType<typeof mergeGroupConfig>;
+    pdfUrl: string;
+    pdfTitle: string;
+    pdfSourceLabel: string;
+  }): Promise<{ message: string; extra: Record<string, any> }> {
+    const { claims, row, cfg, pdfUrl, pdfTitle, pdfSourceLabel } = params;
+    const cleanUrl = pdfUrl.trim();
+    if (!cleanUrl || !isSafePublicHttpUrl(cleanUrl)) {
+      throw new ValidationError('Link do PDF inválido ou bloqueado por segurança.');
+    }
+    const conn = sessionManager.resolveSocketForGroup(claims.tenantId, row.group_jid, row.assigned_instance_id);
+    if (!conn?.sock) {
+      throw new ValidationError('Nenhum chip conectado ao WhatsApp para enviar o PDF neste momento.');
+    }
+    const maxMb = Math.max(5, Math.min(50, Number(cfg.pdfAssistant?.maxFileSizeMb || 25)));
+    const dl = await pdfFinderService.downloadAndVerifyPdf(cleanUrl, maxMb);
+    if (!dl.ok) {
+      if (dl.viewOnly && dl.viewUrl) {
+        await sendQueue.sendHumanizedText(
+          conn.instanceId,
+          conn.sock,
+          row.group_jid,
+          `📖 *${pdfTitle}*\n_${pdfSourceLabel}_\n\n🔗 *Abrir para leitura:* ${dl.viewUrl}\n_(Solicitado via Mini-App por ${claims.senderName})_`,
+          { simulateTyping: false, tenantId: claims.tenantId }
+        );
+        return {
+          message: 'Este arquivo é somente leitura no Drive — enviei o link de leitura no grupo!',
+          extra: { viewOnly: true, viewUrl: dl.viewUrl },
+        };
+      }
+      throw new ValidationError(dl.reason || 'Não foi possível baixar este arquivo como PDF válido.');
+    }
+    const safeFileName = `${pdfTitle.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 75) || 'documento'}.pdf`;
+    const sizeMb = (dl.buffer.length / (1024 * 1024)).toFixed(2);
+    await sendQueue.enqueue(
+      conn.instanceId,
+      async () => {
+        await conn.sock.sendMessage(row.group_jid, {
+          document: dl.buffer,
+          mimetype: 'application/pdf',
+          fileName: safeFileName,
+          caption: `📄 *${pdfTitle}*\n📦 Tamanho: *${sizeMb} MB*\n📚 Origem: *${pdfSourceLabel}*\n📱 _Enviado via Mini-App por ${claims.senderName}_`,
+        });
+      },
+      { tenantId: claims.tenantId }
+    );
+    return {
+      message: `PDF "${pdfTitle}" (${sizeMb} MB) enviado no grupo do WhatsApp!`,
+      extra: { sizeMb, fileName: safeFileName },
+    };
+  }
+
+  private async handleAskAi(params: {
+    claims: MiniAppSessionClaims;
+    row: any;
+    prompt: string;
+    postToGroup: boolean;
+  }): Promise<{ answer: string; postedToGroup: boolean }> {
+    const cleanPrompt = params.prompt.trim();
+    if (cleanPrompt.length < 2) {
+      throw new ValidationError('Digite sua pergunta para a IA antes de enviar.');
+    }
+    const group = await getGroupRecord(params.claims.tenantId, params.row.group_jid);
+    if (!group) throw new NotFoundError('Grupo não encontrado.');
+    const conn = sessionManager.resolveSocketForGroup(
+      params.claims.tenantId,
+      params.row.group_jid,
+      params.row.assigned_instance_id
+    );
+    const aiRes = await fridayEngine
+      .processConversation({
+        tenantId: params.claims.tenantId,
+        instanceId: conn?.instanceId || params.row.assigned_instance_id || 'miniapp',
+        group,
+        groupJid: params.row.group_jid,
+        senderJid: params.claims.senderJid,
+        senderName: params.claims.senderName,
+        messageText: cleanPrompt,
+        senderRole: params.claims.isOwner ? 'OWNER' : params.claims.role === 'ADMIN' ? 'ADMIN' : 'MEMBER',
+      })
+      .catch(() => null);
+    const answer = aiRes?.replyText || 'Não consegui consultar a IA agora. Tente novamente em alguns segundos.';
+    let postedToGroup = false;
+    if (params.postToGroup && conn?.sock) {
+      await sendQueue.sendHumanizedText(
+        conn.instanceId,
+        conn.sock,
+        params.row.group_jid,
+        `🤖 *IA via Mini-App* _(pergunta de ${params.claims.senderName})_\n❓ _${cleanPrompt.slice(0, 180)}_\n\n${answer}`,
+        { simulateTyping: false, tenantId: params.claims.tenantId }
+      );
+      postedToGroup = true;
+    }
+    return { answer, postedToGroup };
+  }
+
   public async executeMemberAction(req: Request, res: Response): Promise<void> {
     const claims = extractMiniAppClaims(req);
     const row = await groupsRepository.findGroupById(claims.tenantId, claims.groupId);
     if (!row) throw new NotFoundError('Grupo não encontrado.');
 
-    if (req.body?.action === 'submit_report') {
+    let cfgRaw: any = {};
+    try {
+      cfgRaw = JSON.parse(row.config_json || '{}');
+    } catch {}
+    const cfg = mergeGroupConfig(cfgRaw);
+    const action = String(req.body?.action || '');
+
+    if (action === 'submit_report') {
+      const reason = String(req.body?.reason || '').trim();
+      if (reason.length < 3) throw new ValidationError('Descreva o motivo com pelo menos 3 caracteres.');
       const report = await reportsRepository.createReport({
         tenantId: claims.tenantId,
         groupJid: row.group_jid,
         groupName: row.name,
         reporterJid: claims.senderJid,
         reporterName: claims.senderName,
-        reason: String(req.body.reason || '').trim(),
+        reason,
       });
       res.json({
         success: true,
         ticketCode: report.ticketCode,
         message: `Denúncia registrada (${report.ticketCode}) e enviada à equipe do grupo.`,
+      });
+      return;
+    }
+
+    if (action === 'search_pdfs') {
+      if (cfg.pdfAssistant?.enabled === false) {
+        throw new ForbiddenError('O buscador de PDFs está desativado neste grupo.');
+      }
+      const q = String(req.body?.query || '').trim();
+      if (q.length < 2) throw new ValidationError('Digite pelo menos 2 caracteres para buscar PDFs.');
+      const allowWeb = cfg.pdfAssistant?.allowWebSearch !== false;
+      const presetMatches = await pdfFinderService.searchPresetSources({
+        tenantId: claims.tenantId,
+        groupJid: row.group_jid,
+        communityId: row.community_id || null,
+        query: q,
+      });
+      const webMatches =
+        allowWeb && presetMatches.length < 3 ? await pdfFinderService.searchInternetForPdf(q).catch(() => []) : [];
+      res.json({
+        success: true,
+        presetMatches,
+        webMatches,
+        message: `Encontrado(s) ${presetMatches.length} no acervo e ${webMatches.length} na web.`,
+      });
+      return;
+    }
+
+    if (action === 'send_pdf_to_group') {
+      if (cfg.pdfAssistant?.enabled === false) {
+        throw new ForbiddenError('O buscador de PDFs está desativado neste grupo.');
+      }
+      const delivered = await this.deliverPdfToWhatsAppGroup({
+        claims,
+        row,
+        cfg,
+        pdfUrl: String(req.body?.pdfUrl || ''),
+        pdfTitle: String(req.body?.pdfTitle || 'Documento'),
+        pdfSourceLabel: String(req.body?.pdfSourceLabel || 'Acervo Mini-App'),
+      });
+      res.json({ success: true, message: delivered.message, ...delivered.extra });
+      return;
+    }
+
+    if (action === 'ask_ai') {
+      if (!cfg.aiEnabled) {
+        throw new ForbiddenError('A Inteligência Artificial está desativada neste grupo no momento.');
+      }
+      const aiReply = await this.handleAskAi({
+        claims,
+        row,
+        prompt: String(req.body?.prompt || ''),
+        postToGroup: Boolean(req.body?.postToGroup),
+      });
+      res.json({
+        success: true,
+        answer: aiReply.answer,
+        postedToGroup: aiReply.postedToGroup,
+        message: aiReply.postedToGroup ? 'Resposta enviada no grupo!' : 'Resposta gerada!',
       });
       return;
     }

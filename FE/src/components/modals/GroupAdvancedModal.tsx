@@ -988,13 +988,13 @@ export function GroupAdvancedModal({
                             ...draftConfig.miniApp,
                             enabled: v,
                             allowAdminWebLink: draftConfig.miniApp?.allowAdminWebLink !== false,
-                            allowMemberWebLink: Boolean(draftConfig.miniApp?.allowMemberWebLink),
+                            allowMemberWebLink: draftConfig.miniApp?.allowMemberWebLink !== false,
                             sessionTimeoutSeconds: draftConfig.miniApp?.sessionTimeoutSeconds || 180,
-                            menuStyle: draftConfig.miniApp?.menuStyle || 'native_buttons',
+                            menuStyle: draftConfig.miniApp?.menuStyle || 'clean_card',
                           },
                         })
                       }
-                      label="Menu Interativo com Botões (!menu)"
+                      label="Menu Interativo (!menu / !miniapp)"
                     />
                     <AnimatedSwitch
                       checked={draftConfig.miniApp?.allowAdminWebLink !== false}
@@ -1005,16 +1005,16 @@ export function GroupAdvancedModal({
                             ...draftConfig.miniApp,
                             enabled: draftConfig.miniApp?.enabled !== false,
                             allowAdminWebLink: v,
-                            allowMemberWebLink: Boolean(draftConfig.miniApp?.allowMemberWebLink),
+                            allowMemberWebLink: draftConfig.miniApp?.allowMemberWebLink !== false,
                             sessionTimeoutSeconds: draftConfig.miniApp?.sessionTimeoutSeconds || 180,
-                            menuStyle: draftConfig.miniApp?.menuStyle || 'native_buttons',
+                            menuStyle: draftConfig.miniApp?.menuStyle || 'clean_card',
                           },
                         })
                       }
                       label="Link Web Mini-App p/ Admins"
                     />
                     <AnimatedSwitch
-                      checked={Boolean(draftConfig.miniApp?.allowMemberWebLink)}
+                      checked={draftConfig.miniApp?.allowMemberWebLink !== false}
                       onCheckedChange={(v) =>
                         setDraftConfig({
                           ...draftConfig,
@@ -1024,7 +1024,7 @@ export function GroupAdvancedModal({
                             allowAdminWebLink: draftConfig.miniApp?.allowAdminWebLink !== false,
                             allowMemberWebLink: v,
                             sessionTimeoutSeconds: draftConfig.miniApp?.sessionTimeoutSeconds || 180,
-                            menuStyle: draftConfig.miniApp?.menuStyle || 'native_buttons',
+                            menuStyle: draftConfig.miniApp?.menuStyle || 'clean_card',
                           },
                         })
                       }
@@ -1077,32 +1077,32 @@ export function GroupAdvancedModal({
                         <span>Aparência do Menu Interativo no WhatsApp (!menu / !menuadmin)</span>
                       </div>
                       <p className="text-[11px] text-[var(--muted)] leading-relaxed">
-                        Quando alguém digita <code>!menu</code> no grupo, o bot envia um cartão organizado com 3 botões de resposta rápida (igual a contas oficiais no WhatsApp), já conectado à IA, busca de PDFs, Estudos e downloads de música/vídeo.
+                        Quando alguém digita <code>!menu</code> no grupo, o bot envia ou <b>edita no lugar</b> o painel interativo (sem poluir o chat), já conectado à IA, busca de PDFs, Estudos, downloads e link curto <code>!miniapp</code>.
                       </p>
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                         {(
                           [
                             {
-                              id: 'native_buttons' as const,
-                              title: 'Cartão + 3 Botões',
+                              id: 'clean_card' as const,
+                              title: 'Cartão Editável',
                               badge: 'Recomendado',
-                              desc: 'Botões clicáveis estilo conta comercial com fallback automático.',
+                              desc: '100% compatível. Edita a própria mensagem no lugar via números (1, 2, 3) sem poluir o grupo.',
                             },
                             {
                               id: 'poll_menu' as const,
                               title: 'Enquete Nativa',
-                              badge: '100% Celulares',
-                              desc: 'Cartão + enquete nativa clicável (iOS, Android e Web).',
+                              badge: '100% Clicável',
+                              desc: 'Enquete nativa clicável do WhatsApp (funciona no iOS, Android e Web) com leitura de voto em tempo real.',
                             },
                             {
-                              id: 'clean_card' as const,
-                              title: 'Cartão Editável',
-                              badge: 'Zero Poluição',
-                              desc: 'Edita a própria mensagem no lugar via números (1, 2, 3).',
+                              id: 'native_buttons' as const,
+                              title: 'Botões API',
+                              badge: 'Experimental',
+                              desc: 'Botões rápidos via protocolMessage (algumas versões do WhatsApp ocultam em grupos).',
                             },
                           ] as const
                         ).map((opt) => {
-                          const selected = (draftConfig.miniApp?.menuStyle || 'native_buttons') === opt.id;
+                          const selected = (draftConfig.miniApp?.menuStyle || 'clean_card') === opt.id;
                           return (
                             <button
                               key={opt.id}
@@ -1114,7 +1114,7 @@ export function GroupAdvancedModal({
                                     ...draftConfig.miniApp,
                                     enabled: draftConfig.miniApp?.enabled !== false,
                                     allowAdminWebLink: draftConfig.miniApp?.allowAdminWebLink !== false,
-                                    allowMemberWebLink: Boolean(draftConfig.miniApp?.allowMemberWebLink),
+                                    allowMemberWebLink: draftConfig.miniApp?.allowMemberWebLink !== false,
                                     sessionTimeoutSeconds: draftConfig.miniApp?.sessionTimeoutSeconds || 180,
                                     menuStyle: opt.id,
                                   },
@@ -1151,14 +1151,14 @@ export function GroupAdvancedModal({
                                 ...draftConfig.miniApp,
                                 enabled: draftConfig.miniApp?.enabled !== false,
                                 allowAdminWebLink: draftConfig.miniApp?.allowAdminWebLink !== false,
-                                allowMemberWebLink: Boolean(draftConfig.miniApp?.allowMemberWebLink),
+                                allowMemberWebLink: draftConfig.miniApp?.allowMemberWebLink !== false,
                                 sessionTimeoutSeconds: draftConfig.miniApp?.sessionTimeoutSeconds || 180,
-                                menuStyle: draftConfig.miniApp?.menuStyle || 'native_buttons',
+                                menuStyle: draftConfig.miniApp?.menuStyle || 'clean_card',
                                 welcomeCardSubtitle: e.target.value,
                               },
                             })
                           }
-                          placeholder="Ex: Toque em um botão abaixo para falar com a IA, buscar PDFs ou baixar músicas."
+                          placeholder="Ex: Responda 1, 2 ou 3 (ou use !miniapp) para falar com a IA, buscar PDFs ou baixar músicas."
                           className="nwa-input"
                         />
                       </div>
@@ -1173,11 +1173,11 @@ export function GroupAdvancedModal({
                             <span>Prévia no WhatsApp</span>
                           </div>
                           <span className="text-[10px] text-[var(--muted)]">
-                            {(draftConfig.miniApp?.menuStyle || 'native_buttons') === 'poll_menu'
+                            {(draftConfig.miniApp?.menuStyle || 'clean_card') === 'poll_menu'
                               ? 'Enquete Nativa'
-                              : (draftConfig.miniApp?.menuStyle || 'native_buttons') === 'clean_card'
-                                ? 'Cartão Editável'
-                                : '3 Botões Rápidos'}
+                              : (draftConfig.miniApp?.menuStyle || 'clean_card') === 'native_buttons'
+                                ? 'Botões API'
+                                : 'Cartão Editável'}
                           </span>
                         </div>
                         <div className="p-3.5 space-y-2 text-[11px] leading-relaxed text-[var(--foreground)]">

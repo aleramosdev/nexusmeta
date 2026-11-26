@@ -1,10 +1,24 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { apiFetch } from '@/services/api';
 import { RippleButton } from '@/components/animate-ui/buttons/AnimatedButtons';
 import { AnimatedCard, PageHeader } from '@/components/animate-ui/components/AnimatedPrimitives';
 import { AnimatedIconsax } from '@/components/icons/AnimatedIconsax';
 import { SectionGuideBanner } from '@/components/SectionGuideBanner';
 import type { AppTab, DeepNavigationTarget, WhatsAppGroup } from '@/types';
+
+interface PdfIndexJobStatus {
+  sourceId: string;
+  running: boolean;
+  scannedFolders: number;
+  pendingFolders: number;
+  indexedCount: number;
+  percent: number;
+  startedAt: string;
+  updatedAt: string;
+  finishedAt: string | null;
+  lastError?: string | null;
+}
 
 interface PdfSourceItem {
   id: string;
@@ -18,8 +32,16 @@ interface PdfSourceItem {
   scannedFoldersCount?: number;
   pendingFoldersCount?: number;
   isGoogleDrive?: boolean;
+  indexingJob?: PdfIndexJobStatus | null;
   lastIndexedAt: string | null;
   isActive: boolean;
+}
+
+interface CatalogPdfItem {
+  title: string;
+  url: string;
+  folderPath?: string;
+  fileId?: string;
 }
 
 interface StudyItem {
@@ -81,6 +103,17 @@ export function LibraryStudiesTab({
   const [studyOverrideTheme, setStudyOverrideTheme] = useState('');
   const [studyBusy, setStudyBusy] = useState(false);
 
+  // Explorador do Catálogo de PDFs + Envio em 1 clique no WhatsApp
+  const [sendTargetGroupId, setSendTargetGroupId] = useState('');
+  const [sendingUrl, setSendingUrl] = useState<string | null>(null);
+  const [explorerSource, setExplorerSource] = useState<PdfSourceItem | null>(null);
+  const [explorerQuery, setExplorerQuery] = useState('');
+  const [explorerPage, setExplorerPage] = useState(1);
+  const [explorerTotal, setExplorerTotal] = useState(0);
+  const [explorerTotalPages, setExplorerTotalPages] = useState(1);
+  const [explorerItems, setExplorerItems] = useState<CatalogPdfItem[]>([]);
+  const [explorerLoading, setExplorerLoading] = useState(false);
+
   const isDriveFolderUrl = /drive\.google\.com\/(?:drive\/(?:u\/\d+\/)?(?:mobile\/)?folders\/|(?:embeddedfolderview|folderview)\?)/i.test(
     newUrl
   );
@@ -108,8 +141,100 @@ export function LibraryStudiesTab({
       if (!newGroupJid && grpList.length > 0) {
         setNewGroupJid(grpList[0].groupJid);
       }
+      if (!sendTargetGroupId && grpList.length > 0) {
+        const preferred = grpList.find((g) => g.botIsAdmin) || grpList[0];
+        setSendTargetGroupId(preferred.id);
+      }
     } finally {
       setLoading(false);
+    }
+  };
+
+  const hasRunningIndexJob = useMemo(
+    () => pdfSources.some((s) => Boolean(s.indexingJob?.running)),
+    [pdfSources]
+  );
+
+  // Auto-polling suave a cada 4s enquanto alguma biblioteca gigante está indexando em segundo plano
+  useEffect(() => {
+    if (!hasRunningIndexJob) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const pRes = await apiFetch<{ sources: PdfSourceItem[] }>('/api/engagement/pdf-sources');
+        setPdfSources(pRes.sources || []);
+      } catch {}
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [hasRunningIndexJob]);
+
+  const loadCatalogPage = useCallback(async (sourceId: string, q: string, page: number) => {
+    setExplorerLoading(true);
+    try {
+      const qs = new URLSearchParams({ q, page: String(page), limit: '24' });
+      const res = await apiFetch<{
+        items: CatalogPdfItem[];
+        total: number;
+        page: number;
+        totalPages: number;
+      }>(`/api/engagement/pdf-sources/${sourceId}/items?${qs.toString()}`);
+      setExplorerItems(res.items || []);
+      setExplorerTotal(res.total || 0);
+      setExplorerPage(res.page || 1);
+      setExplorerTotalPages(res.totalPages || 1);
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err?.message || 'Erro ao carregar catálogo de PDFs.' });
+    } finally {
+      setExplorerLoading(false);
+    }
+  }, []);
+
+  const handleOpenExplorer = (src: PdfSourceItem) => {
+    setExplorerSource(src);
+    setExplorerQuery('');
+    setExplorerPage(1);
+    void loadCatalogPage(src.id, '', 1);
+  };
+
+  const handleContinueIndexing = async (id: string) => {
+    setPdfBusy(true);
+    setFeedback(null);
+    try {
+      await apiFetch(`/api/engagement/pdf-sources/${id}/continue`, { method: 'POST' });
+      setFeedback({
+        type: 'ok',
+        text: 'Indexação profunda em segundo plano iniciada! A barra de progresso vai atualizar automaticamente.',
+      });
+      await loadBase();
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err?.message || 'Erro ao retomar indexação profunda.' });
+    } finally {
+      setPdfBusy(false);
+    }
+  };
+
+  const handleSendPdfToWhatsApp = async (item: { url: string; title: string; sourceLabel?: string }) => {
+    const targetId = testGroupId || sendTargetGroupId || selectedStudyGroup?.id || groups[0]?.id;
+    if (!targetId) {
+      setFeedback({ type: 'err', text: 'Selecione um grupo para enviar este PDF no WhatsApp.' });
+      return;
+    }
+    setSendingUrl(item.url);
+    setFeedback(null);
+    try {
+      const res = await apiFetch<{ message?: string }>('/api/engagement/pdf-sources/send-to-group', {
+        method: 'POST',
+        body: JSON.stringify({
+          groupId: targetId,
+          url: item.url,
+          title: item.title,
+          sourceLabel: item.sourceLabel || explorerSource?.title || 'Biblioteca NexusWA',
+        }),
+      });
+      setFeedback({ type: 'ok', text: res.message || `PDF "${item.title}" enviado no WhatsApp!` });
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err?.message || 'Não foi possível enviar o PDF no grupo.' });
+    } finally {
+      setSendingUrl(null);
     }
   };
 
@@ -525,57 +650,121 @@ export function LibraryStudiesTab({
                   </div>
                 </div>
               ) : (
-                <div className="space-y-2">
-                  {pdfSources.map((src) => (
-                    <div
-                      key={src.id}
-                      className="p-3 rounded-xl bg-[var(--surface-secondary)]/55 border border-[var(--border)] flex flex-wrap items-center justify-between gap-3 text-xs"
-                    >
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="font-bold text-[var(--foreground)] flex items-center gap-1.5 flex-wrap">
-                          <AnimatedIconsax
-                            name={src.sourceKind === 'directory_page' ? 'folderOpen' : 'document'}
-                            size={14}
-                            className="text-sky-400 shrink-0"
-                          />
-                          <span className="truncate">{src.title}</span>
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30">
-                            {src.scopeType === 'GLOBAL' ? 'Global' : 'Grupo'}
-                          </span>
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                            {src.sourceKind === 'directory_page'
-                              ? `${src.indexedCount} PDFs${
-                                  src.scannedFoldersCount ? ` · ${src.scannedFoldersCount} pastas` : ''
-                                }${src.pendingFoldersCount ? ` (+${src.pendingFoldersCount} sob demanda)` : ''}`
-                              : 'PDF Direto'}
-                          </span>
+                <div className="space-y-2.5">
+                  {pdfSources.map((src) => {
+                    const job = src.indexingJob;
+                    const isRunning = Boolean(job?.running);
+                    const totalFoldersEst = Math.max(
+                      1,
+                      Number(job?.scannedFolders ?? src.scannedFoldersCount ?? 0) +
+                        Number(job?.pendingFolders ?? src.pendingFoldersCount ?? 0)
+                    );
+                    const pct = isRunning
+                      ? Math.max(5, Math.min(99, job?.percent || 0))
+                      : src.pendingFoldersCount
+                        ? Math.round((Number(src.scannedFoldersCount || 0) / totalFoldersEst) * 100)
+                        : 100;
+                    return (
+                      <div
+                        key={src.id}
+                        className="p-3.5 rounded-xl bg-[var(--surface-secondary)]/55 border border-[var(--border)] space-y-2.5 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="font-bold text-[var(--foreground)] flex items-center gap-1.5 flex-wrap">
+                              <AnimatedIconsax
+                                name={src.sourceKind === 'directory_page' ? 'folderOpen' : 'document'}
+                                size={14}
+                                className="text-sky-400 shrink-0"
+                              />
+                              <span className="truncate">{src.title}</span>
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                                {src.scopeType === 'GLOBAL' ? 'Global' : 'Grupo'}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                {src.sourceKind === 'directory_page'
+                                  ? `${job?.indexedCount ?? src.indexedCount} PDFs${
+                                      (job?.scannedFolders ?? src.scannedFoldersCount)
+                                        ? ` · ${job?.scannedFolders ?? src.scannedFoldersCount} pastas`
+                                        : ''
+                                    }${
+                                      (job?.pendingFolders ?? src.pendingFoldersCount)
+                                        ? ` (+${job?.pendingFolders ?? src.pendingFoldersCount} pendentes)`
+                                        : ' · 100%'
+                                    }`
+                                  : 'PDF Direto'}
+                              </span>
+                            </div>
+                            <div className="text-[11px] font-mono text-[var(--muted)] truncate">{src.url}</div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            {src.sourceKind === 'directory_page' && src.indexedCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenExplorer(src)}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px] font-bold hover:bg-emerald-500/25 cursor-pointer inline-flex items-center gap-1"
+                              >
+                                <AnimatedIconsax name="book" size={12} />
+                                <span>Explorar</span>
+                              </button>
+                            )}
+                            {src.sourceKind === 'directory_page' && Number(src.pendingFoldersCount || 0) > 0 && !isRunning && (
+                              <button
+                                type="button"
+                                disabled={pdfBusy}
+                                onClick={() => handleContinueIndexing(src.id)}
+                                className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-bold hover:bg-amber-500/25 cursor-pointer inline-flex items-center gap-1"
+                              >
+                                <AnimatedIconsax name="flash" size={12} />
+                                <span>Continuar</span>
+                              </button>
+                            )}
+                            {src.sourceKind === 'directory_page' && (
+                              <button
+                                type="button"
+                                disabled={pdfBusy || isRunning}
+                                onClick={() => handleReindex(src.id)}
+                                className="px-2.5 py-1.5 rounded-lg bg-sky-500/15 border border-sky-500/30 text-sky-300 text-[11px] font-bold hover:bg-sky-500/25 cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                              >
+                                <AnimatedIconsax name="refresh" size={12} spinning={pdfBusy || isRunning} />
+                                <span>{isRunning ? 'Indexando...' : 'Reindexar'}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={pdfBusy}
+                              onClick={() => handleDeletePdfSource(src.id)}
+                              className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-400 text-[11px] font-bold hover:bg-rose-500/25 cursor-pointer inline-flex items-center gap-1"
+                            >
+                              <AnimatedIconsax name="trash" size={12} />
+                              <span>Remover</span>
+                            </button>
+                          </div>
                         </div>
-                        <div className="text-[11px] font-mono text-[var(--muted)] truncate">{src.url}</div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {src.sourceKind === 'directory_page' && (
-                          <button
-                            type="button"
-                            disabled={pdfBusy}
-                            onClick={() => handleReindex(src.id)}
-                            className="px-2.5 py-1.5 rounded-lg bg-sky-500/15 border border-sky-500/30 text-sky-300 text-[11px] font-bold hover:bg-sky-500/25 cursor-pointer inline-flex items-center gap-1"
-                          >
-                            <AnimatedIconsax name="refresh" size={12} spinning={pdfBusy} />
-                            <span>Reindexar</span>
-                          </button>
+                        {src.sourceKind === 'directory_page' && (isRunning || Number(src.pendingFoldersCount || 0) > 0) && (
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[10px] text-[var(--muted)]">
+                              <span className="inline-flex items-center gap-1.5">
+                                {isRunning && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />}
+                                {isRunning
+                                  ? 'Varredura profunda automática rodando em segundo plano...'
+                                  : 'Acervo parcialmente indexado — clique em Continuar para concluir 100% das subpastas.'}
+                              </span>
+                              <span className="font-bold text-[var(--foreground)]">{pct}%</span>
+                            </div>
+                            <div className="h-1.5 rounded-full bg-[var(--surface)] overflow-hidden">
+                              <motion.div
+                                initial={{ width: 0 }}
+                                animate={{ width: `${pct}%` }}
+                                transition={{ type: 'spring', stiffness: 180, damping: 26 }}
+                                className="h-full rounded-full bg-gradient-to-r from-sky-400 to-emerald-400"
+                              />
+                            </div>
+                          </div>
                         )}
-                        <button
-                          type="button"
-                          disabled={pdfBusy}
-                          onClick={() => handleDeletePdfSource(src.id)}
-                          className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-400 text-[11px] font-bold hover:bg-rose-500/25 cursor-pointer inline-flex items-center gap-1"
-                        >
-                          <AnimatedIconsax name="trash" size={12} />
-                          <span>Remover</span>
-                        </button>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </AnimatedCard>
@@ -652,7 +841,7 @@ export function LibraryStudiesTab({
                       {[...testResult.presetMatches, ...testResult.webMatches].slice(0, 8).map((m, idx) => (
                         <div
                           key={`${m.url}-${idx}`}
-                          className="p-2.5 rounded-xl bg-[var(--surface-secondary)]/60 border border-[var(--border)] space-y-0.5"
+                          className="p-2.5 rounded-xl bg-[var(--surface-secondary)]/60 border border-[var(--border)] space-y-1.5"
                         >
                           <div className="font-bold text-[var(--foreground)] text-[11px] leading-snug">{m.title}</div>
                           <div className="text-[10px] text-[var(--muted)] flex items-center justify-between gap-2">
@@ -666,6 +855,26 @@ export function LibraryStudiesTab({
                             >
                               {m.origin === 'preset' ? 'Acervo' : 'Web'}
                             </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 pt-0.5">
+                            <button
+                              type="button"
+                              disabled={sendingUrl === m.url || groups.length === 0}
+                              onClick={() => void handleSendPdfToWhatsApp(m)}
+                              className="px-2 py-1 rounded-lg bg-[var(--accent)]/15 border border-[var(--accent)]/35 text-[var(--accent)] text-[10px] font-bold hover:bg-[var(--accent)]/25 cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                            >
+                              <AnimatedIconsax name="send" size={11} spinning={sendingUrl === m.url} />
+                              <span>{sendingUrl === m.url ? 'Enviando...' : 'Enviar no WhatsApp'}</span>
+                            </button>
+                            <a
+                              href={m.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-2 py-1 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-[var(--muted)] hover:text-[var(--foreground)] text-[10px] font-semibold inline-flex items-center gap-1"
+                            >
+                              <AnimatedIconsax name="link" size={11} />
+                              <span>Abrir</span>
+                            </a>
                           </div>
                         </div>
                       ))}
@@ -830,6 +1039,172 @@ export function LibraryStudiesTab({
           </div>
         </div>
       )}
+
+      {/* Modal Explorador Completo do Catálogo de PDFs */}
+      <AnimatePresence>
+        {explorerSource && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setExplorerSource(null)}
+            className="fixed inset-0 z-[85] bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6"
+          >
+            <motion.div
+              initial={{ opacity: 0, y: 18, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 12, scale: 0.96 }}
+              transition={{ type: 'spring', stiffness: 400, damping: 30 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-4xl max-h-[88dvh] flex flex-col rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-2xl overflow-hidden"
+            >
+              <div className="px-5 py-4 border-b border-[var(--border)] bg-[var(--surface-secondary)]/70 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <AnimatedIconsax name="folderOpen" size={18} className="text-sky-400 shrink-0" />
+                    <h3 className="text-sm font-bold text-[var(--foreground)] truncate">
+                      Catálogo: {explorerSource.title}
+                    </h3>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
+                      {explorerTotal} PDF(s)
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[var(--muted)] mt-0.5 truncate">
+                    Busque qualquer título e envie direto no grupo do WhatsApp em 1 clique.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setExplorerSource(null)}
+                  aria-label="Fechar explorador"
+                  className="w-8 h-8 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-[var(--muted)] hover:text-[var(--foreground)] flex items-center justify-center cursor-pointer shrink-0"
+                >
+                  <AnimatedIconsax name="close" size={16} />
+                </button>
+              </div>
+
+              <div className="px-5 py-3 border-b border-[var(--border)] grid grid-cols-1 md:grid-cols-12 gap-2.5 text-xs bg-[var(--surface)]">
+                <div className="md:col-span-6 flex gap-2">
+                  <input
+                    type="text"
+                    value={explorerQuery}
+                    onChange={(e) => setExplorerQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void loadCatalogPage(explorerSource.id, explorerQuery, 1);
+                    }}
+                    placeholder="Filtrar livros/apostilas neste acervo (aceita erros de digitação)..."
+                    className="nwa-input text-xs flex-1"
+                  />
+                  <RippleButton
+                    type="button"
+                    size="sm"
+                    disabled={explorerLoading}
+                    onClick={() => void loadCatalogPage(explorerSource.id, explorerQuery, 1)}
+                  >
+                    <AnimatedIconsax name="search" size={14} spinning={explorerLoading} />
+                    <span>Filtrar</span>
+                  </RippleButton>
+                </div>
+                <div className="md:col-span-6 flex items-center gap-2">
+                  <span className="text-[11px] font-semibold text-[var(--muted)] shrink-0">Enviar para:</span>
+                  <select
+                    value={sendTargetGroupId}
+                    onChange={(e) => setSendTargetGroupId(e.target.value)}
+                    className="nwa-input text-xs flex-1"
+                  >
+                    {groups.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-5">
+                {explorerLoading ? (
+                  <div className="py-12 text-center text-xs text-[var(--muted)]">Carregando itens do acervo...</div>
+                ) : explorerItems.length === 0 ? (
+                  <div className="py-12 text-center text-xs text-[var(--muted)]">
+                    Nenhum PDF encontrado com este filtro.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {explorerItems.map((it, idx) => (
+                      <div
+                        key={`${it.fileId || it.url}-${idx}`}
+                        className="p-3 rounded-xl bg-[var(--surface-secondary)]/55 border border-[var(--border)] flex flex-col justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-[var(--foreground)] line-clamp-2 leading-snug">
+                            {it.title}
+                          </div>
+                          {it.folderPath && (
+                            <div className="text-[10px] text-[var(--muted)] truncate mt-0.5">{it.folderPath}</div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            disabled={sendingUrl === it.url || !sendTargetGroupId}
+                            onClick={() =>
+                              void handleSendPdfToWhatsApp({
+                                url: it.url,
+                                title: it.title,
+                                sourceLabel: it.folderPath
+                                  ? `${explorerSource.title} › ${it.folderPath}`
+                                  : explorerSource.title,
+                              })
+                            }
+                            className="px-2.5 py-1.5 rounded-lg bg-[var(--accent)]/15 border border-[var(--accent)]/35 text-[var(--accent)] text-[11px] font-bold hover:bg-[var(--accent)]/25 cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <AnimatedIconsax name="send" size={12} spinning={sendingUrl === it.url} />
+                            <span>{sendingUrl === it.url ? 'Enviando...' : 'Enviar no WhatsApp'}</span>
+                          </button>
+                          <a
+                            href={it.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-2.5 py-1.5 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-[var(--muted)] hover:text-[var(--foreground)] text-[11px] font-semibold inline-flex items-center gap-1"
+                          >
+                            <AnimatedIconsax name="link" size={12} />
+                            <span>Abrir</span>
+                          </a>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="px-5 py-3 border-t border-[var(--border)] bg-[var(--surface-secondary)]/60 flex items-center justify-between text-xs">
+                <span className="text-[var(--muted)]">
+                  Página <strong className="text-[var(--foreground)]">{explorerPage}</strong> de{' '}
+                  <strong className="text-[var(--foreground)]">{explorerTotalPages}</strong>
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={explorerLoading || explorerPage <= 1}
+                    onClick={() => void loadCatalogPage(explorerSource.id, explorerQuery, explorerPage - 1)}
+                    className="px-3 py-1.5 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-[var(--foreground)] font-semibold disabled:opacity-40 cursor-pointer"
+                  >
+                    Anterior
+                  </button>
+                  <button
+                    type="button"
+                    disabled={explorerLoading || explorerPage >= explorerTotalPages}
+                    onClick={() => void loadCatalogPage(explorerSource.id, explorerQuery, explorerPage + 1)}
+                    className="px-3 py-1.5 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-[var(--foreground)] font-semibold disabled:opacity-40 cursor-pointer"
+                  >
+                    Próxima
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

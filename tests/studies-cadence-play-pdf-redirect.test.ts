@@ -682,5 +682,60 @@ describe('Plano v5 — Estudos Interativos, Cadência Anti-Repetição, !play MP
     expect(testRes.body.presetMatches.length).toBeGreaterThanOrEqual(1);
     expect(testRes.body.presetMatches[0].title).toContain('Tarot de Marselha');
     expect(testRes.body.presetMatches[0].sourceLabel).toContain('Acervo de Tarot');
+
+    // v7: Busca tolerante a erro de digitação (fuzzy Damerau-Levenshtein: "marsela" -> "Marselha", "caibalio" -> "Caibalion")
+    const fuzzyRes = await request(app)
+      .post('/api/engagement/pdf-sources/test-search')
+      .set('Authorization', authHeader)
+      .send({ groupId: studyGroupId, query: 'caibalio', allowWebSearch: false });
+    expect(fuzzyRes.status).toBe(200);
+    expect(fuzzyRes.body.presetMatches.length).toBeGreaterThanOrEqual(1);
+    expect(fuzzyRes.body.presetMatches[0].title).toContain('Caibalion');
+
+    // v7: Explorador paginado do catálogo (GET /api/engagement/pdf-sources/:id/items)
+    const catalogRes = await request(app)
+      .get(`/api/engagement/pdf-sources/${createRes.body.id}/items?q=tarot&page=1&limit=10`)
+      .set('Authorization', authHeader);
+    expect(catalogRes.status).toBe(200);
+    expect(catalogRes.body.total).toBe(1);
+    expect(catalogRes.body.items[0].title).toContain('Tarot de Marselha');
+  });
+
+  it('7. Edição Inteligente In-Place (SendQueue): reaproveita última mensagem do bot e respeita limite de mensagens humanas', async () => {
+    vi.restoreAllMocks();
+    const calls: any[] = [];
+    const sock: any = {
+      sendMessage: vi.fn(async (jid: string, payload: any) => {
+        calls.push({ jid, payload });
+        return { key: { id: `bot-msg-${calls.length}`, remoteJid: jid, fromMe: true } };
+      }),
+    };
+    const testJid = '120363900099999@g.us';
+    sendQueue.clearChatAnchor('chip-edit', testJid);
+
+    // 1º envio cria a âncora do chat
+    const first = await sendQueue.editOrSendText('chip-edit', sock, testJid, 'Menu Tela 1', {
+      reuseChatAnchor: true,
+      trackAsChatAnchor: true,
+    });
+    expect(first?.edited).toBe(false);
+    expect(first?.key?.id).toBe('bot-msg-1');
+
+    // 2º envio logo em seguida EDITA a própria mensagem 1 no lugar (zero poluição!)
+    const second = await sendQueue.editOrSendText('chip-edit', sock, testJid, 'Menu Tela 2', {
+      reuseChatAnchor: true,
+      trackAsChatAnchor: true,
+    });
+    expect(second?.edited).toBe(true);
+    expect(calls[1].payload.edit?.id).toBe('bot-msg-1');
+
+    // Após 7 mensagens humanas no chat, o motor envia uma mensagem nova para o usuário não perder a resposta acima
+    for (let i = 0; i < 7; i++) sendQueue.noteIncomingChatMessage(testJid);
+    const third = await sendQueue.editOrSendText('chip-edit', sock, testJid, 'Menu Tela 3', {
+      reuseChatAnchor: true,
+      trackAsChatAnchor: true,
+    });
+    expect(third?.edited).toBe(false);
+    expect(calls[2].payload.edit).toBeUndefined();
   });
 });

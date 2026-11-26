@@ -92,19 +92,62 @@ class InteractiveMenuService {
   }
 
   public hasActiveSession(tenantId: string, groupJid: string, senderJid: string): boolean {
-    const s = this.sessions.get(this.sessionKey(tenantId, groupJid, senderJid));
-    if (!s) return false;
-    if (Date.now() > s.expiresAt) {
-      this.sessions.delete(this.sessionKey(tenantId, groupJid, senderJid));
-      return false;
-    }
-    return true;
+    const s = this.findMatchingSession(tenantId, groupJid, senderJid);
+    return Boolean(s);
   }
 
-  public hasPendingCapture(tenantId: string, groupJid: string, senderJid: string): boolean {
-    const s = this.sessions.get(this.sessionKey(tenantId, groupJid, senderJid));
-    if (!s || Date.now() > s.expiresAt) return false;
-    return Boolean(s.pendingCapture);
+  public hasAnyActiveSessionInGroup(tenantId: string, groupJid: string): boolean {
+    const prefix = `${tenantId}:${groupJid}:`;
+    const now = Date.now();
+    for (const [k, s] of this.sessions.entries()) {
+      if (!k.startsWith(prefix)) continue;
+      if (now > s.expiresAt) {
+        this.sessions.delete(k);
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  private findMatchingSession(
+    tenantId: string,
+    groupJid: string,
+    senderJid: string,
+    allowGroupOwnerFallback = false
+  ): InteractiveMenuSession | null {
+    const now = Date.now();
+    const directKey = this.sessionKey(tenantId, groupJid, senderJid);
+    const direct = this.sessions.get(directKey);
+    if (direct) {
+      if (now > direct.expiresAt) {
+        this.sessions.delete(directKey);
+      } else {
+        return direct;
+      }
+    }
+    // Quando o dono/admin responde do próprio aparelho (@lid vs @s.whatsapp.net), localiza sessão ativa mais recente dele no grupo
+    if (allowGroupOwnerFallback) {
+      const prefix = `${tenantId}:${groupJid}:`;
+      let latest: InteractiveMenuSession | null = null;
+      for (const [k, s] of this.sessions.entries()) {
+        if (!k.startsWith(prefix)) continue;
+        if (now > s.expiresAt) {
+          this.sessions.delete(k);
+          continue;
+        }
+        if ((s.isAdmin || s.isOwner) && (!latest || s.expiresAt > latest.expiresAt)) {
+          latest = s;
+        }
+      }
+      if (latest) return latest;
+    }
+    return null;
+  }
+
+  public hasPendingCapture(tenantId: string, groupJid: string, senderJid: string, allowGroupOwnerFallback = false): boolean {
+    const s = this.findMatchingSession(tenantId, groupJid, senderJid, allowGroupOwnerFallback);
+    return Boolean(s?.pendingCapture);
   }
 
   public clearSession(tenantId: string, groupJid: string, senderJid: string): void {
@@ -135,18 +178,43 @@ class InteractiveMenuService {
     });
     return [
       `📱 *MINI-APP WEB DO ADMINISTRADOR*`,
-      `Controle completo de *${g.name}* em 1 toque (botões reais, blindagem, triagem, avisos e logs):`,
+      `Controle completo de *${g.name}* em 1 toque (IA, PDFs, Estudos, Blindagem, Triagem, Avisos e Logs):`,
       '',
       issued.url,
       '',
-      `⏳ _Link pessoal válido por ${Math.round(issued.expiresInSeconds / 60)} minutos. Evite compartilhar com membros comuns._`,
+      `⏳ _Link pessoal curto válido por ${Math.round(issued.expiresInSeconds / 60)} minutos. Evite compartilhar com membros comuns._`,
+    ].join('\n');
+  }
+
+  public buildMemberWebLinkMessage(ctx: MenuExecContext): string {
+    const g = ctx.group;
+    if (g.config.miniApp?.allowMemberWebLink === false) {
+      return '⚠️ O link Web do Mini-App para Membros está desativado nas configurações deste grupo. Use `!menu` para navegar pelo chat!';
+    }
+    const issued = miniAppTokenService.issueMiniAppToken({
+      tenantId: ctx.tenantId,
+      groupId: g.id,
+      groupJid: g.groupJid,
+      groupName: g.name,
+      senderJid: ctx.senderJid,
+      senderName: ctx.senderName,
+      role: 'MEMBER',
+      isOwner: false,
+    });
+    return [
+      `📱 *MINI-APP DO MEMBRO — ${g.name}*`,
+      `Acesse em 1 toque: *Perguntar à IA*, *Buscar & Baixar PDFs*, *Estudo Ativo*, *Figurinhas*, *Meu Perfil* e *Regras*:`,
+      '',
+      issued.url,
+      '',
+      `⏳ _Link pessoal válido por ${Math.round(issued.expiresInSeconds / 60)} minutos._`,
     ].join('\n');
   }
 
   private getEffectiveStyle(group: GroupRecord): InteractiveMenuStyle {
     const st = group.config.miniApp?.menuStyle;
     if (st === 'poll_menu' || st === 'clean_card' || st === 'native_buttons') return st;
-    return 'native_buttons';
+    return 'clean_card';
   }
 
   private ensureSession(ctx: MenuExecContext, forceView?: MenuRoleView): InteractiveMenuSession {
@@ -154,6 +222,11 @@ class InteractiveMenuService {
       forceView === 'MEMBER' ? 'MEMBER' : forceView === 'ADMIN' ? 'ADMIN' : ctx.isAdmin || ctx.isOwner ? 'ADMIN' : 'MEMBER';
     const key = this.sessionKey(ctx.tenantId, ctx.group.groupJid, ctx.senderJid);
     const prev = this.sessions.get(key);
+    const sharedAnchor =
+      prev?.anchorMessageKey ||
+      (typeof sendQueue.getChatAnchorKey === 'function'
+        ? sendQueue.getChatAnchorKey(ctx.instanceId, ctx.group.groupJid)
+        : null);
     const session: InteractiveMenuSession = {
       tenantId: ctx.tenantId,
       groupId: ctx.group.id,
@@ -165,7 +238,7 @@ class InteractiveMenuService {
       view: effectiveView,
       screen: 'ROOT',
       pendingCapture: null,
-      anchorMessageKey: prev?.anchorMessageKey,
+      anchorMessageKey: sharedAnchor || undefined,
       expiresAt: Date.now() + SESSION_TTL_MS,
     };
     this.sessions.set(key, session);
@@ -183,20 +256,23 @@ class InteractiveMenuService {
   }
 
   /**
-   * Envia o Cartão Interativo com Botões Clicáveis (`↩`) no estilo Defesa Civil Alertas (ou Enquete / Editável).
+   * Envia ou EDITA NO LUGAR o Cartão Interativo (padrão `clean_card` 100% funcional, ou Enquete Nativa Clicável `poll_menu`).
    */
   public async openInteractiveMenu(ctx: MenuExecContext, forceView?: MenuRoleView): Promise<void> {
     const session = this.ensureSession(ctx, forceView);
     const card = await this.buildScreenCard(ctx, session);
+    const style = this.getEffectiveStyle(ctx.group);
     const sent = await sendInteractiveCard({
       instanceId: ctx.instanceId,
       tenantId: ctx.tenantId,
       sock: ctx.sock,
       jid: ctx.group.groupJid,
       card,
-      style: this.getEffectiveStyle(ctx.group),
-      quoted: ctx.msg,
-      preferEditInPlace: false,
+      style,
+      editKey: style === 'clean_card' ? session.anchorMessageKey : undefined,
+      reuseChatAnchor: style === 'clean_card',
+      quoted: session.anchorMessageKey && style === 'clean_card' ? undefined : ctx.msg,
+      preferEditInPlace: style === 'clean_card',
     });
     if (sent?.key?.id) {
       session.anchorMessageKey = sent.key;
@@ -211,6 +287,8 @@ class InteractiveMenuService {
     if (typeof cardOrText === 'string') {
       const res = await sendQueue.editOrSendText(ctx.instanceId, ctx.sock, ctx.group.groupJid, cardOrText, {
         editKey: session.anchorMessageKey,
+        reuseChatAnchor: true,
+        trackAsChatAnchor: true,
         quoted: session.anchorMessageKey ? undefined : ctx.msg,
         tenantId: ctx.tenantId,
       });
@@ -229,6 +307,7 @@ class InteractiveMenuService {
       card: cardOrText,
       style,
       editKey: session.anchorMessageKey,
+      reuseChatAnchor: style === 'clean_card',
       quoted: session.anchorMessageKey ? undefined : ctx.msg,
       preferEditInPlace: style === 'clean_card',
     });
@@ -243,9 +322,10 @@ class InteractiveMenuService {
     interactiveButtonId?: string | null
   ): Promise<boolean> {
     const key = this.sessionKey(ctx.tenantId, ctx.group.groupJid, ctx.senderJid);
-    let session = this.sessions.get(key);
+    const allowOwnerFallback = Boolean(ctx.msg?.key?.fromMe || ctx.isOwner || ctx.isAdmin);
+    let session = this.findMatchingSession(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, allowOwnerFallback);
 
-    // 1. Clique direto em botão nativo `nwa:...` funciona mesmo se a sessão anterior expirou!
+    // 1. Clique direto em botão nativo ou voto em Enquete Nativa `nwa:...` funciona mesmo se a sessão anterior expirou!
     const btnId = String(interactiveButtonId || '').trim();
     if (btnId.startsWith('nwa:')) {
       if (!session || Date.now() > session.expiresAt) {
@@ -1338,25 +1418,8 @@ class InteractiveMenuService {
       if (num === 6) {
         return this.buildRulesText(ctx);
       }
-      if (num === 7 && g.config.miniApp?.allowMemberWebLink) {
-        const issued = miniAppTokenService.issueMiniAppToken({
-          tenantId: ctx.tenantId,
-          groupId: g.id,
-          groupJid: g.groupJid,
-          groupName: g.name,
-          senderJid: ctx.senderJid,
-          senderName: ctx.senderName,
-          role: 'MEMBER',
-          isOwner: false,
-        });
-        return [
-          `🌐 *MINI-APP WEB DO MEMBRO — ${g.name}*`,
-          `Acesse seu perfil, regras, jogos e canal de suporte no navegador:`,
-          '',
-          issued.url,
-          '',
-          `⏳ _Link pessoal válido por ${Math.round(issued.expiresInSeconds / 60)} minutos._`,
-        ].join('\n');
+      if (num === 7 && g.config.miniApp?.allowMemberWebLink !== false) {
+        return this.buildMemberWebLinkMessage(ctx);
       }
       if (num === 9 && (session.isAdmin || session.isOwner)) {
         session.view = 'ADMIN';

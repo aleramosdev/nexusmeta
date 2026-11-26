@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Button } from '@heroui/react';
+import { motion } from 'motion/react';
 import { cn } from '@/lib/utils';
 import { ACCENT_PALETTES, type AccentColorId } from '@/config/themeColors';
 import type { ThemeToggleOrigin } from '@/context/AuthContext';
@@ -43,28 +44,35 @@ export function RippleButton({
       : 'secondary';
 
   return (
-    <Button
-      type={type}
-      form={form}
-      size={size}
-      variant={heroVariant}
-      isDisabled={disabled}
-      onPress={(e) => {
-        onClick?.(e);
-        onPress?.(e);
-      }}
-      aria-label={title}
-      className={cn(
-        'm-btn font-semibold rounded-[10px]',
-        variant === 'secondary' &&
-          'bg-[var(--surface-secondary)] hover:bg-[var(--surface-tertiary)] text-[var(--foreground)] border border-[var(--border)]',
-        variant === 'violet' &&
-          'bg-[var(--foreground)] text-[var(--background)] hover:opacity-90',
-        className
-      )}
+    <motion.span
+      whileHover={disabled ? undefined : { scale: 1.02 }}
+      whileTap={disabled ? undefined : { scale: 0.965 }}
+      transition={{ type: 'spring', stiffness: 460, damping: 28 }}
+      className={cn('inline-flex', className?.includes('w-full') && 'w-full')}
     >
-      {children}
-    </Button>
+      <Button
+        type={type}
+        form={form}
+        size={size}
+        variant={heroVariant}
+        isDisabled={disabled}
+        onPress={(e) => {
+          onClick?.(e);
+          onPress?.(e);
+        }}
+        aria-label={title}
+        className={cn(
+          'm-btn font-semibold rounded-[10px]',
+          variant === 'secondary' &&
+            'bg-[var(--surface-secondary)] hover:bg-[var(--surface-tertiary)] text-[var(--foreground)] border border-[var(--border)]',
+          variant === 'violet' &&
+            'bg-[var(--foreground)] text-[var(--background)] hover:opacity-90',
+          className
+        )}
+      >
+        {children}
+      </Button>
+    </motion.span>
   );
 }
 
@@ -84,22 +92,29 @@ export function LiquidButton({
   type?: 'button' | 'submit' | 'reset';
 }) {
   return (
-    <Button
-      type={type}
-      size="sm"
-      variant="outline"
-      isDisabled={disabled}
-      onPress={() => {
-        onClick?.();
-        onPress?.();
-      }}
-      className={cn(
-        'm-btn font-semibold rounded-[10px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-secondary)] text-[var(--foreground)]',
-        className
-      )}
+    <motion.span
+      whileHover={disabled ? undefined : { scale: 1.02 }}
+      whileTap={disabled ? undefined : { scale: 0.965 }}
+      transition={{ type: 'spring', stiffness: 460, damping: 28 }}
+      className={cn('inline-flex', className?.includes('w-full') && 'w-full')}
     >
-      {children}
-    </Button>
+      <Button
+        type={type}
+        size="sm"
+        variant="outline"
+        isDisabled={disabled}
+        onPress={() => {
+          onClick?.();
+          onPress?.();
+        }}
+        className={cn(
+          'm-btn font-semibold rounded-[10px] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-secondary)] text-[var(--foreground)]',
+          className
+        )}
+      >
+        {children}
+      </Button>
+    </motion.span>
   );
 }
 

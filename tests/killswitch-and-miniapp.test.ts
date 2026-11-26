@@ -64,6 +64,7 @@ import { miniAppTokenService } from '../BE/services/security/miniAppTokenService
 import { interactiveMenuService, type MenuExecContext } from '../BE/services/whatsapp/interactiveMenuService.js';
 import {
   buildNativeFlowInteractiveMessage,
+  getTrackedPollMenu,
   sendInteractiveCard,
 } from '../BE/services/whatsapp/whatsappInteractiveSender.js';
 
@@ -386,5 +387,53 @@ describe('Wave 1 & Wave 4: Kill Switch Global, Anti-Surto e Mini-App RBAC (!menu
     expect(interactiveMenuService.hasPendingCapture(group.tenantId, group.groupJid, memberCtx.senderJid)).toBe(false);
     const lastCard = mockStore.sentMessages[mockStore.sentMessages.length - 1]?.text || '';
     expect(lastCard).toContain('PDF');
+  });
+
+  it('v7: emite link curto (/miniapp/<shortCode>) p/ Admin e Membro, resolve para JWT válido e registra Enquete Nativa clicável', async () => {
+    const group = makeTestGroup();
+    const issuedMember = miniAppTokenService.issueMiniAppToken({
+      tenantId: group.tenantId,
+      groupId: group.id,
+      groupJid: group.groupJid,
+      groupName: group.name,
+      senderJid: '5511977776666@s.whatsapp.net',
+      senderName: 'Membro Teste',
+      role: 'MEMBER',
+      isOwner: false,
+    });
+    expect(issuedMember.shortCode.length).toBeGreaterThanOrEqual(8);
+    expect(issuedMember.url).toContain(`/miniapp/${issuedMember.shortCode}`);
+    expect(issuedMember.url.length).toBeLessThan(80);
+    const resolvedJwt = miniAppTokenService.resolveTokenFromCodeOrToken(issuedMember.shortCode);
+    expect(resolvedJwt).toBe(issuedMember.token);
+    const claims = miniAppTokenService.verifyMiniAppToken(resolvedJwt);
+    expect(claims.role).toBe('MEMBER');
+    expect(claims.groupId).toBe(group.id);
+
+    // Enquete Nativa registra messageSecret e opções no rastreador de votos
+    const sendMessage = vi.fn(async () => ({ key: { id: 'poll-v7-track', remoteJid: group.groupJid, fromMe: true } }));
+    const sock: any = { user: { id: '5511999990000:1@s.whatsapp.net' }, sendMessage };
+    const res = await sendInteractiveCard({
+      instanceId: 'inst-1',
+      tenantId: group.tenantId,
+      sock,
+      jid: group.groupJid,
+      style: 'poll_menu',
+      card: {
+        headerTitle: 'Menu Teste',
+        body: 'Escolha uma opção',
+        buttons: [
+          { id: 'nwa:m:ai', label: 'Perguntar à IA' },
+          { id: 'nwa:m:pdf', label: 'Buscar PDF' },
+        ],
+        fallbackText: 'Menu Teste Fallback',
+      },
+    });
+    expect(res?.modeUsed).toBe('poll_menu');
+    const tracked = getTrackedPollMenu('poll-v7-track');
+    expect(tracked).toBeTruthy();
+    expect(tracked?.encKey?.length).toBe(32);
+    expect(tracked?.options).toHaveLength(2);
+    expect(tracked?.options[1]?.buttonId).toBe('nwa:m:pdf');
   });
 });

@@ -66,6 +66,21 @@ export interface CommandContext {
 
 class CommandRouter {
   private readonly cooldownMap = new Map<string, number>();
+  private readonly recentCmdExecMap = new Map<string, number>();
+
+  private static readonly NON_EDITABLE_BROADCAST_CMDS = new Set([
+    'todos',
+    'staff',
+    'sorteio',
+    'sortear',
+    'perguntar',
+    'resumir',
+    'panico',
+    'anunciar',
+    'memegrupo',
+    'figia',
+    'sticker',
+  ]);
 
   public async tryHandle(ctx: CommandContext): Promise<boolean> {
     if (!ctx.group.config.commandsEnabled) {
@@ -299,7 +314,7 @@ class CommandRouter {
         );
         return true;
       }
-    } else if (effectiveCmd.permission !== 'ALL' && !effectiveIsAdmin) {
+    } else if (effectiveCmd.permission !== 'ALL' && !effectiveIsAdmin && typedCmd !== 'miniapp') {
       commandService.recordUsage(ctx.tenantId, effectiveCmd.id, 'denied');
       await sendQueue.sendHumanizedText(
         ctx.instanceId,
@@ -364,6 +379,25 @@ class CommandRouter {
       }
       this.cooldownMap.set(cdKey, Date.now());
     }
+
+    // Debounce anti-duplicidade: bloqueia eco exato (mesmo msg.key.id) e double-tap idêntico (<700ms)
+    const msgId = String(ctx.msg?.key?.id || '').trim();
+    const nowMs = Date.now();
+    if (msgId) {
+      const msgDedupKey = `id:${ctx.tenantId}:${ctx.group.groupJid}:${msgId}`;
+      const seenMsgAt = this.recentCmdExecMap.get(msgDedupKey) || 0;
+      if (nowMs - seenMsgAt < 60_000) {
+        return true;
+      }
+      this.recentCmdExecMap.set(msgDedupKey, nowMs);
+    }
+    const tapDedupKey = `tap:${ctx.tenantId}:${ctx.group.groupJid}:${senderDigits || ctx.senderJid}:${String(ctx.text || '').trim().toLowerCase().slice(0, 80)}`;
+    const lastTapMs = this.recentCmdExecMap.get(tapDedupKey) || 0;
+    if (nowMs - lastTapMs < 700) {
+      return true;
+    }
+    this.recentCmdExecMap.set(tapDedupKey, nowMs);
+    if (this.recentCmdExecMap.size > 4000) this.recentCmdExecMap.clear();
 
     try {
       const visibleCommands = allCommands.filter((c) => {
@@ -471,20 +505,45 @@ class CommandRouter {
     typedCmd = ''
   ): Promise<void> {
     const cmd = matched.commandKey;
+    const canEditInPlaceByDefault =
+      !CommandRouter.NON_EDITABLE_BROADCAST_CMDS.has(cmd) && matched.autoDeleteReplySec <= 0;
+
     const reply = async (
       text: string,
       mentions?: string[],
-      replyOpts?: { bypassKillSwitch?: boolean; splitLongMessages?: boolean; simulateTyping?: boolean }
+      replyOpts?: {
+        bypassKillSwitch?: boolean;
+        splitLongMessages?: boolean;
+        simulateTyping?: boolean;
+        editInPlace?: boolean;
+      }
     ) => {
-      const sent = await sendQueue.sendHumanizedText(ctx.instanceId, ctx.sock, ctx.group.groupJid, text, {
-        quoted: ctx.msg,
-        mentions,
-        simulateTyping: replyOpts?.simulateTyping ?? !replyOpts?.bypassKillSwitch,
-        splitLongMessages: replyOpts?.splitLongMessages,
-        readKey: ctx.msg.key,
-        tenantId: ctx.tenantId,
-        bypassKillSwitch: replyOpts?.bypassKillSwitch,
-      });
+      const useEditInPlace =
+        (replyOpts?.editInPlace ?? canEditInPlaceByDefault) &&
+        !replyOpts?.bypassKillSwitch &&
+        typeof sendQueue.editOrSendText === 'function';
+
+      let sent: any = null;
+      if (useEditInPlace) {
+        sent = await sendQueue.editOrSendText(ctx.instanceId, ctx.sock, ctx.group.groupJid, text, {
+          reuseChatAnchor: true,
+          trackAsChatAnchor: true,
+          mentions,
+          quoted: ctx.msg,
+          tenantId: ctx.tenantId,
+          bypassKillSwitch: replyOpts?.bypassKillSwitch,
+        });
+      } else {
+        sent = await sendQueue.sendHumanizedText(ctx.instanceId, ctx.sock, ctx.group.groupJid, text, {
+          quoted: ctx.msg,
+          mentions,
+          simulateTyping: replyOpts?.simulateTyping ?? !replyOpts?.bypassKillSwitch,
+          splitLongMessages: replyOpts?.splitLongMessages,
+          readKey: ctx.msg.key,
+          tenantId: ctx.tenantId,
+          bypassKillSwitch: replyOpts?.bypassKillSwitch,
+        });
+      }
       if (matched.autoDeleteReplySec > 0 && sent?.key) {
         setTimeout(async () => {
           if (await botSafetyGuardService.isGloballyPaused(ctx.tenantId).catch(() => false)) return;
@@ -647,10 +706,14 @@ class CommandRouter {
           typedCmd === 'painel' ||
           args.some((a) => ['web', 'link', 'app', 'abrir', 'painel'].includes(a.toLowerCase()));
         if (wantsDirectWeb) {
-          await reply(interactiveMenuService.buildAdminWebLinkMessage(menuCtx));
+          const webLinkMsg =
+            ctx.isAdmin || ctx.isOwner
+              ? interactiveMenuService.buildAdminWebLinkMessage(menuCtx)
+              : interactiveMenuService.buildMemberWebLinkMessage(menuCtx);
+          await reply(webLinkMsg, undefined, { editInPlace: true });
           return;
         }
-        await interactiveMenuService.openInteractiveMenu(menuCtx, 'ADMIN');
+        await interactiveMenuService.openInteractiveMenu(menuCtx, ctx.isAdmin || ctx.isOwner ? 'ADMIN' : 'MEMBER');
         return;
       }
 
@@ -740,21 +803,16 @@ class CommandRouter {
           });
           return `*${title} (${cmds.length}):*\n${lines.join('\n')}`;
         });
-        await sendQueue.sendHumanizedText(
-          ctx.instanceId,
-          ctx.sock,
-          ctx.group.groupJid,
+        const fullCommandsText =
           `[BOT] *CENTRAL DE COMANDOS — ${ctx.group.name}*\n` +
-            `Total de *${enabled.length}* comandos ativos:\n\n` +
-            sections.join('\n\n') +
-            `\n\n_Dica: use !comandos, !menu ou !ajuda a qualquer momento. Comandos com (Admin) são exclusivos da administração._`,
-          {
-            quoted: ctx.msg,
-            simulateTyping: true,
-            readKey: ctx.msg.key,
-            splitLongMessages: false,
-          }
-        );
+          `Total de *${enabled.length}* comandos ativos:\n\n` +
+          sections.join('\n\n') +
+          `\n\n_Dica: use !comandos, !menu ou !miniapp a qualquer momento. Comandos com (Admin) são exclusivos da administração._`;
+        await reply(fullCommandsText, undefined, {
+          editInPlace: true,
+          splitLongMessages: false,
+          simulateTyping: false,
+        });
         return;
       }
 

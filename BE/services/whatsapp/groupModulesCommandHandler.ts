@@ -1129,14 +1129,14 @@ class GroupModulesCommandHandler {
       }
 
       if (forcedMode) {
-        const statusSent = await sendQueue.sendHumanizedText(
+        const statusSent = await sendQueue.editOrSendText(
           ctx.instanceId,
           ctx.sock,
           ctx.group.groupJid,
           forcedMode === 'audio'
             ? `⏳ Baixando *Áudio (MP3)* para *"${q}"*... aguarde!`
             : `⏳ Baixando *Vídeo (MP4)* para *"${q}"*... aguarde!`,
-          { quoted: ctx.msg, simulateTyping: false, splitLongMessages: false, tenantId: ctx.tenantId }
+          { reuseChatAnchor: true, trackAsChatAnchor: true, quoted: ctx.msg, tenantId: ctx.tenantId }
         );
         const dl = await mediaDownloadService.downloadMedia(q, forcedMode);
         await mediaDownloadService.deliverDownloadToChat({
@@ -1177,12 +1177,12 @@ class GroupModulesCommandHandler {
         .filter((line, idx) => line !== '' || idx === 2 || idx === 6)
         .join('\n');
 
-      const choiceSent = await sendQueue.sendHumanizedText(
+      const choiceSent = await sendQueue.editOrSendText(
         ctx.instanceId,
         ctx.sock,
         ctx.group.groupJid,
         customReplyIfSet ? customReplyIfSet.replace(/\{padrao\}/gi, choiceText) : choiceText,
-        { quoted: ctx.msg, simulateTyping: false, splitLongMessages: false, tenantId: ctx.tenantId }
+        { reuseChatAnchor: true, trackAsChatAnchor: true, quoted: ctx.msg, tenantId: ctx.tenantId }
       );
       mediaDownloadService.setPlaySessionAnchorKey(ctx.tenantId, ctx.group.groupJid, ctx.senderJid, choiceSent?.key);
       return true;

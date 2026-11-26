@@ -91,17 +91,85 @@ export interface EnqueueOptions {
   };
 }
 
+interface ChatAnchorEntry {
+  key: any;
+  createdAt: number;
+  updatedAt: number;
+  messagesSinceAnchor: number;
+}
+
+const CHAT_ANCHOR_TTL_MS = 12 * 60_000; // 12 min (dentro da janela nativa de 15 min de edição do WhatsApp)
+const CHAT_ANCHOR_MAX_INTERVENING_MSGS = 6; // se > 6 mensagens humanas passaram, envia nova mensagem no rodapé
+
 class SendQueueManager {
   private queues = new Map<string, Promise<any>>();
   private pacing = new Map<string, PacingWindow>();
   private telemetry = new Map<string, TelemetryState>();
   private instanceTenantMap = new Map<string, string>();
   private abortEpochByTenant = new Map<string, number>();
+  private chatAnchors = new Map<string, ChatAnchorEntry>();
 
   constructor() {
     botSafetyGuardService.onKillSwitchActivated((tenantId) => {
       this.abortPendingForTenant(tenantId);
     });
+  }
+
+  private anchorMapKey(instanceId: string, jid: string): string {
+    return `${instanceId}:${jid}`;
+  }
+
+  public noteIncomingChatMessage(jid: string): void {
+    if (!jid) return;
+    const suffix = `:${jid}`;
+    for (const [k, entry] of this.chatAnchors.entries()) {
+      if (k.endsWith(suffix)) {
+        entry.messagesSinceAnchor += 1;
+      }
+    }
+  }
+
+  public getChatAnchorKey(instanceId: string, jid: string): any | null {
+    const k = this.anchorMapKey(instanceId, jid);
+    const entry = this.chatAnchors.get(k);
+    if (!entry || !entry.key?.id) return null;
+    if (
+      Date.now() - entry.createdAt > CHAT_ANCHOR_TTL_MS ||
+      entry.messagesSinceAnchor > CHAT_ANCHOR_MAX_INTERVENING_MSGS
+    ) {
+      this.chatAnchors.delete(k);
+      return null;
+    }
+    return entry.key;
+  }
+
+  public setChatAnchorKey(instanceId: string, jid: string, key: any): void {
+    if (!instanceId || !jid || !key?.id) return;
+    const k = this.anchorMapKey(instanceId, jid);
+    const now = Date.now();
+    const existing = this.chatAnchors.get(k);
+    this.chatAnchors.set(k, {
+      key,
+      createdAt: existing && existing.key?.id === key.id ? existing.createdAt : now,
+      updatedAt: now,
+      messagesSinceAnchor: 0,
+    });
+    if (this.chatAnchors.size > 3000) {
+      const oldestKey = this.chatAnchors.keys().next().value;
+      if (oldestKey) this.chatAnchors.delete(oldestKey);
+    }
+  }
+
+  public clearChatAnchor(instanceId: string, jid: string): void {
+    if (!jid) return;
+    if (instanceId) {
+      this.chatAnchors.delete(this.anchorMapKey(instanceId, jid));
+      return;
+    }
+    const suffix = `:${jid}`;
+    for (const k of Array.from(this.chatAnchors.keys())) {
+      if (k.endsWith(suffix)) this.chatAnchors.delete(k);
+    }
   }
 
   public registerInstanceTenant(instanceId: string, tenantId: string): void {
@@ -491,9 +559,10 @@ class SendQueueManager {
   }
 
   /**
-   * Edita uma mensagem anterior do próprio bot no WhatsApp (evita poluição de chat em !menu, !play, !pdf, !estudo).
-   * Preserva sempre a chave original `editKey` no retorno para permitir múltiplas edições consecutivas;
-   * se a edição falhar (ex: mensagem antiga > 15 min) ou não houver `editKey`, envia nova mensagem única sem quebrar em chunks.
+   * Edita uma mensagem anterior do próprio bot no WhatsApp (evita poluição de chat em !menu, !play, !pdf, !estudo e comandos).
+   * - Quando `reuseChatAnchor` é true e `editKey` não é informado, reaproveita automaticamente a última mensagem editável do bot naquele chat (se < 12 min e <= 6 mensagens humanas desde então).
+   * - Preserva sempre a chave original `editKey` no retorno para permitir múltiplas edições consecutivas;
+   * - Se a edição falhar (ex: mensagem antiga > 15 min ou mídia) ou não houver âncora recente, envia nova mensagem única sem quebrar em chunks.
    */
   public async editOrSendText(
     instanceId: string,
@@ -502,6 +571,8 @@ class SendQueueManager {
     text: string,
     options?: {
       editKey?: any;
+      reuseChatAnchor?: boolean;
+      trackAsChatAnchor?: boolean;
       mentions?: string[];
       quoted?: any;
       tenantId?: string;
@@ -517,6 +588,7 @@ class SendQueueManager {
     );
     const effectiveTenantId = options?.tenantId || this.instanceTenantMap.get(instanceId) || null;
     const enqueuedEpoch = effectiveTenantId ? this.abortEpochByTenant.get(effectiveTenantId) || 0 : 0;
+    const shouldTrack = options?.trackAsChatAnchor !== false;
 
     return this.enqueue(
       instanceId,
@@ -528,13 +600,24 @@ class SendQueueManager {
           payload.mentions = normalizedMentions;
         }
 
-        if (options?.editKey?.id) {
+        const resolvedEditKey =
+          options?.editKey?.id
+            ? options.editKey
+            : options?.reuseChatAnchor
+              ? this.getChatAnchorKey(instanceId, jid)
+              : null;
+
+        if (resolvedEditKey?.id) {
           try {
-            await sock.sendMessage(jid, { ...payload, edit: options.editKey });
+            await sock.sendMessage(jid, { ...payload, edit: resolvedEditKey });
             // Importante no protocolo WhatsApp/Baileys: edições seguintes devem sempre mirar a `editKey` ORIGINAL!
-            return { key: options.editKey, edited: true };
+            if (shouldTrack) {
+              this.setChatAnchorKey(instanceId, jid, resolvedEditKey);
+            }
+            return { key: resolvedEditKey, edited: true };
           } catch {
             // Fallback seguro para novo envio caso o protocolo recuse a edição
+            this.clearChatAnchor(instanceId, jid);
           }
         }
 
@@ -543,7 +626,11 @@ class SendQueueManager {
           payload,
           options?.quoted ? { quoted: options.quoted } : undefined
         );
-        return { key: sent?.key || null, edited: false };
+        const newKey = sent?.key || null;
+        if (shouldTrack && newKey?.id) {
+          this.setChatAnchorKey(instanceId, jid, newKey);
+        }
+        return { key: newKey, edited: false };
       },
       { minDelayMs: 250, maxDelayMs: 550, tenantId: options?.tenantId, bypassKillSwitch: options?.bypassKillSwitch }
     );

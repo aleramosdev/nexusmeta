@@ -5,8 +5,10 @@ import {
   engagementClearMemberParamDto,
   engagementGroupIdParamDto,
   engagementSourceIdParamDto,
+  pdfCatalogItemsQueryDto,
   publishStudyBodyDto,
   resetAutoEventsBodyDto,
+  sendPdfToGroupBodyDto,
   testPdfSearchBodyDto,
   updatePdfSourceBodyDto,
 } from '../dto/communityEngagement.dto.js';
@@ -76,6 +78,21 @@ router.post(
   '/pdf-sources/:id/reindex',
   validateRequest({ params: engagementSourceIdParamDto }),
   asyncHandler(communityEngagementController.reindexPdfSource.bind(communityEngagementController))
+);
+router.post(
+  '/pdf-sources/:id/continue',
+  validateRequest({ params: engagementSourceIdParamDto }),
+  asyncHandler(communityEngagementController.continuePdfSourceIndexing.bind(communityEngagementController))
+);
+router.get(
+  '/pdf-sources/:id/items',
+  validateRequest({ params: engagementSourceIdParamDto, query: pdfCatalogItemsQueryDto }),
+  asyncHandler(communityEngagementController.listPdfSourceItems.bind(communityEngagementController))
+);
+router.post(
+  '/pdf-sources/send-to-group',
+  validateRequest({ body: sendPdfToGroupBodyDto }),
+  asyncHandler(communityEngagementController.sendPdfToGroup.bind(communityEngagementController))
 );
 router.post(
   '/pdf-sources/test-search',

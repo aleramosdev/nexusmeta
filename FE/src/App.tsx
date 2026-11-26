@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { MotionConfig } from 'motion/react';
 import { Layout } from '@/components/Layout';
 import { OnboardingWizardModal } from '@/components/modals/OnboardingWizardModal';
 import { PwaInstallModal } from '@/components/modals/PwaInstallModal';
@@ -342,10 +343,12 @@ export default function App() {
   }, []);
 
   return (
-    <AppErrorBoundary>
-      <AuthProvider>
-        <AppShell />
-      </AuthProvider>
-    </AppErrorBoundary>
+    <MotionConfig reducedMotion="user" transition={{ type: 'spring', stiffness: 380, damping: 32 }}>
+      <AppErrorBoundary>
+        <AuthProvider>
+          <AppShell />
+        </AuthProvider>
+      </AppErrorBoundary>
+    </MotionConfig>
   );
 }

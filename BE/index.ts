@@ -9,6 +9,7 @@ import { logger } from './services/audit/logger.js';
 import { workflowEngine } from './services/automation/workflowEngine.js';
 import { billingScheduler } from './services/billing/billingScheduler.js';
 import { groupScheduler } from './services/whatsapp/groupScheduler.js';
+import { pdfFinderService } from './services/whatsapp/pdfFinderService.js';
 import { sessionManager } from './services/whatsapp/sessionManager.js';
 
 const LIBSIGNAL_NOISE_PATTERNS = [
@@ -126,6 +127,7 @@ async function bootstrap(): Promise<void> {
     );
     workflowEngine.startCronWatchdog();
     await sessionManager.bootstrapConnectedInstances();
+    void pdfFinderService.resumeIncompleteDriveSourcesOnStartup().catch(() => {});
   }
 
   let isShuttingDown = false;

@@ -326,6 +326,16 @@ export class CommunityEngagementRepository extends BaseRepository {
     );
   }
 
+  public async listAllActiveDirectoryPdfSources(limit = 60): Promise<PdfLibrarySourceRow[]> {
+    const safeLimit = Math.max(1, Math.min(200, Number(limit || 60)));
+    return await this.findAll<PdfLibrarySourceRow>(
+      `SELECT * FROM pdf_library_sources
+       WHERE is_active = 1 AND source_kind = 'directory_page'
+       ORDER BY updated_at DESC LIMIT ?`,
+      [safeLimit]
+    );
+  }
+
   public async listApplicablePdfSources(
     tenantId: string,
     groupJid: string,

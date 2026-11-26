@@ -10,6 +10,7 @@ import {
   parsePdfIndexPayload,
   pdfFinderService,
 } from '../services/whatsapp/pdfFinderService.js';
+import { sendQueue } from '../services/whatsapp/sendQueue.js';
 import { sessionManager } from '../services/whatsapp/sessionManager.js';
 import { studyDebateService } from '../services/whatsapp/studyDebateService.js';
 
@@ -180,6 +181,7 @@ class CommunityEngagementController {
           scannedFoldersCount: idxPayload.scannedFoldersCount,
           pendingFoldersCount: idxPayload.pendingFolders.length,
           isGoogleDrive: isDriveFolder || idxPayload.isGoogleDrive,
+          indexingJob: pdfFinderService.getIndexingStatus(r.id),
           lastIndexedAt: r.last_indexed_at,
           isActive: Boolean(r.is_active),
           createdAt: r.created_at,
@@ -217,6 +219,9 @@ class CommunityEngagementController {
         indexedCount = detailed.items.length;
         scannedFoldersCount = detailed.scannedFoldersCount;
         pendingFoldersCount = detailed.pendingFolders.length;
+        if (pendingFoldersCount > 0) {
+          pdfFinderService.startBackgroundDeepIndex(created, { resume: true });
+        }
       }
     }
     res.json({
@@ -226,6 +231,7 @@ class CommunityEngagementController {
       indexedCount,
       scannedFoldersCount,
       pendingFoldersCount,
+      backgroundDeepIndexStarted: pendingFoldersCount > 0,
     });
   }
 
@@ -263,12 +269,98 @@ class CommunityEngagementController {
         .catch(() => {});
     }
     const detailed = await pdfFinderService.indexDirectorySourceDetailed(existing);
+    if (detailed.pendingFolders.length > 0) {
+      pdfFinderService.startBackgroundDeepIndex(existing, { resume: true });
+    }
     res.json({
       success: true,
       indexedCount: detailed.items.length,
       scannedFoldersCount: detailed.scannedFoldersCount,
       pendingFoldersCount: detailed.pendingFolders.length,
+      backgroundDeepIndexStarted: detailed.pendingFolders.length > 0,
       sample: detailed.items.slice(0, 12),
+    });
+  }
+
+  public async continuePdfSourceIndexing(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const existing = await communityEngagementRepository.findPdfSourceById(tenantId, String(req.params.id));
+    if (!existing) throw new NotFoundError('Fonte de PDF não encontrada.');
+    const job = pdfFinderService.startBackgroundDeepIndex(existing, { resume: true });
+    res.json({ success: true, indexingJob: job });
+  }
+
+  public async listPdfSourceItems(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const existing = await communityEngagementRepository.findPdfSourceById(tenantId, String(req.params.id));
+    if (!existing) throw new NotFoundError('Fonte de PDF não encontrada.');
+    const pageData = pdfFinderService.listIndexedItems(existing, {
+      q: String(req.query.q || ''),
+      page: Number(req.query.page || 1),
+      limit: Number(req.query.limit || 24),
+    });
+    res.json({
+      success: true,
+      source: {
+        id: existing.id,
+        title: existing.title,
+        url: existing.url,
+        lastIndexedAt: existing.last_indexed_at,
+      },
+      ...pageData,
+    });
+  }
+
+  public async sendPdfToGroup(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const { groupId, url, title, sourceLabel } = req.body;
+    if (!isSafePublicHttpUrl(url)) {
+      throw new ValidationError('URL do PDF bloqueada por segurança.');
+    }
+    const row = await groupsRepository.findGroupById(tenantId, String(groupId));
+    if (!row) throw new NotFoundError('Grupo não encontrado.');
+    const conn = sessionManager.resolveSocketForGroup(tenantId, row.group_jid, row.assigned_instance_id);
+    if (!conn?.sock) {
+      throw new ValidationError('Nenhum chip conectado ao WhatsApp para enviar o PDF neste grupo.');
+    }
+    const dl = await pdfFinderService.downloadAndVerifyPdf(String(url), 35);
+    if (!dl.ok) {
+      if (dl.viewOnly && dl.viewUrl) {
+        await sendQueue.sendHumanizedText(
+          conn.instanceId,
+          conn.sock,
+          row.group_jid,
+          `📖 *${title}*\n_${sourceLabel || 'Biblioteca NexusWA'}_\n\n🔗 *Abrir para leitura:* ${dl.viewUrl}`,
+          { simulateTyping: false, tenantId }
+        );
+        res.json({
+          success: true,
+          viewOnly: true,
+          message: 'Arquivo somente leitura no Drive — link de leitura enviado no grupo!',
+        });
+        return;
+      }
+      throw new ValidationError(dl.reason || 'Não foi possível baixar um PDF válido deste link.');
+    }
+    const safeFileName = `${String(title).replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 75) || 'documento'}.pdf`;
+    const sizeMb = (dl.buffer.length / (1024 * 1024)).toFixed(2);
+    await sendQueue.enqueue(
+      conn.instanceId,
+      async () => {
+        await conn.sock.sendMessage(row.group_jid, {
+          document: dl.buffer,
+          mimetype: 'application/pdf',
+          fileName: safeFileName,
+          caption: `📄 *${title}*\n📦 Tamanho: *${sizeMb} MB*\n📚 Origem: *${sourceLabel || 'Biblioteca NexusWA'}*`,
+        });
+      },
+      { tenantId }
+    );
+    res.json({
+      success: true,
+      sizeMb,
+      fileName: safeFileName,
+      message: `PDF "${title}" (${sizeMb} MB) enviado no grupo "${row.name}"!`,
     });
   }
 

@@ -204,8 +204,12 @@ export function renderMiniAppPageHtml(token: string, claims: MiniAppSessionClaim
   /* Bottom Mobile Navigation */
   .nav{position:fixed;bottom:0;left:0;right:0;z-index:40;background:rgba(9,14,26,.94);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border-top:1px solid var(--border);padding:8px 10px calc(8px + env(safe-area-inset-bottom,0px))}
   .nav-inner{max-width:660px;margin:0 auto;display:grid;gap:6px}
+  .nav-inner.cols-5{grid-template-columns:repeat(5,1fr)}
   .nav-inner.cols-4{grid-template-columns:repeat(4,1fr)}
   .nav-inner.cols-3{grid-template-columns:repeat(3,1fr)}
+  .search-row{display:flex;gap:8px;align-items:stretch}
+  .search-row input[type="text"]{flex:1;min-width:0}
+  .ai-box{margin-top:10px;padding:12px 13px;border-radius:14px;background:#091122;border:1px solid var(--accent-border);font-size:13px;color:var(--fg);line-height:1.55;white-space:pre-wrap;word-break:break-word}
   .nav-btn{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:7px 4px;border-radius:12px;border:1px solid transparent;background:transparent;color:var(--muted);font-family:inherit;font-size:11px;font-weight:700;cursor:pointer;transition:color .15s,background .15s}
   .nav-btn.active{background:var(--accent-soft);border-color:var(--accent-border);color:#6ee7b7}
   .nav-badge{position:absolute;top:3px;right:calc(50% - 22px);min-width:17px;height:17px;padding:0 5px;border-radius:999px;background:var(--danger);color:#fff;font-size:10px;font-weight:800;display:grid;place-items:center}
@@ -281,7 +285,16 @@ export function renderMiniAppPageHtml(token: string, claims: MiniAppSessionClaim
     tab: IS_ADMIN ? 'control' : 'profile',
     busy: false,
     sessionExpired: false,
-    pendingConfirm: null
+    pendingConfirm: null,
+    pdfQuery: '',
+    pdfLoading: false,
+    pdfSearched: false,
+    pdfPreset: [],
+    pdfWeb: [],
+    aiPrompt: '',
+    aiPostToGroup: false,
+    aiLoading: false,
+    aiAnswer: ''
   };
 
   var toastTimer = null;
@@ -474,18 +487,20 @@ export function renderMiniAppPageHtml(token: string, claims: MiniAppSessionClaim
       }
       items = [
         { id: 'control', label: 'Controle', ico: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>' },
+        { id: 'library', label: 'PDFs & IA', ico: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>' },
         { id: 'shield', label: 'Blindagem', ico: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>' },
         { id: 'triage', label: 'Triagem', badge: triageCount, ico: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>' },
-        { id: 'group', label: 'Grupo & Log', ico: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>' }
+        { id: 'group', label: 'Grupo', ico: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>' }
       ];
     } else {
       items = [
-        { id: 'profile', label: 'Meu Perfil', ico: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>' },
+        { id: 'profile', label: 'Início & IA', ico: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>' },
+        { id: 'pdfs', label: 'PDFs', ico: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>' },
         { id: 'stickers', label: 'Figurinhas', ico: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>' },
-        { id: 'support', label: 'Regras & Ajuda', ico: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>' }
+        { id: 'support', label: 'Regras', ico: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>' }
       ];
     }
-    var colsClass = IS_ADMIN ? 'cols-4' : 'cols-3';
+    var colsClass = IS_ADMIN ? 'cols-5' : 'cols-4';
     nav.innerHTML = '<div class="nav-inner ' + colsClass + '">' + items.map(function(it){
       var act = state.tab === it.id ? ' active' : '';
       var badge = it.badge && it.badge > 0 ? '<span class="nav-badge">' + (it.badge > 99 ? '99+' : it.badge) + '</span>' : '';
@@ -699,10 +714,67 @@ export function renderMiniAppPageHtml(token: string, claims: MiniAppSessionClaim
       panicCard;
   }
 
+  function renderPdfSearchCard(data){
+    var ps = data.pdfStats || { sourcesCount: 0, totalIndexedPdfs: 0 };
+    var allResults = [];
+    (state.pdfPreset || []).forEach(function(it){ allResults.push(Object.assign({ _badge: 'Acervo' }, it)); });
+    (state.pdfWeb || []).forEach(function(it){ allResults.push(Object.assign({ _badge: 'Web' }, it)); });
+    var resultsHtml = '';
+    if(state.pdfLoading){
+      resultsHtml = '<div class="skel" style="height:64px;margin-top:10px"></div>';
+    } else if(allResults.length){
+      resultsHtml = '<div class="item-list" style="margin-top:10px">' + allResults.map(function(it, idx){
+        return '<div class="item">' +
+          '<div class="item-top"><div>' +
+            '<div class="item-title">' + esc(it.title || 'Documento PDF') + '</div>' +
+            '<div class="item-meta">' + esc(it.sourceLabel || '') + (it.folderPath ? ' · ' + esc(it.folderPath) : '') + '</div>' +
+          '</div><span class="pill ' + (it._badge === 'Acervo' ? 'ok' : 'info') + '">' + esc(it._badge) + '</span></div>' +
+          '<div class="item-actions">' +
+            '<button type="button" class="btn sm primary" data-action="send_pdf_to_group" data-idx="' + idx + '" ' + (state.busy ? 'disabled' : '') + '>Enviar PDF no WhatsApp</button>' +
+            '<a class="btn sm" href="' + esc(it.url) + '" target="_blank" rel="noopener noreferrer">Abrir Link</a>' +
+          '</div>' +
+        '</div>';
+      }).join('') + '</div>';
+    } else if(state.pdfSearched){
+      resultsHtml = '<div class="empty" style="margin-top:10px">Nenhum PDF encontrado para essa busca. Tente outro título ou autor.</div>';
+    }
+    return '<div class="card">' +
+      '<div class="card-head"><h2 class="card-title">Biblioteca de PDFs ao Vivo</h2><span class="pill ok">' + esc(ps.totalIndexedPdfs || 0) + ' PDFs</span></div>' +
+      '<div class="card-desc">Pesquise nos acervos do Google Drive / links pré-gravados (' + esc(ps.sourcesCount || 0) + ' fonte(s)) e envie o arquivo direto no grupo do WhatsApp em 1 toque.</div>' +
+      '<div class="search-row">' +
+        '<input type="text" id="pdfQueryInput" value="' + esc(state.pdfQuery) + '" placeholder="Ex: São Cipriano, Tarô, apostila de ervas..."/>' +
+        '<button type="button" class="btn primary" data-action="search_pdfs" ' + (state.pdfLoading ? 'disabled' : '') + '>' + (state.pdfLoading ? 'Buscando...' : 'Buscar') + '</button>' +
+      '</div>' +
+      resultsHtml +
+    '</div>';
+  }
+
+  function renderAskAiCard(data){
+    var canPost = Boolean(data.botOnline);
+    return '<div class="card">' +
+      '<div class="card-head"><h2 class="card-title">Assistente de IA do Grupo</h2><span class="pill info">Memória Viva</span></div>' +
+      '<div class="card-desc">Faça uma pergunta direta à IA configurada para este grupo (sem poluir o chat, ou poste no grupo se preferir).</div>' +
+      '<textarea id="aiPromptInput" rows="3" placeholder="Ex: Resuma o tema do estudo atual ou tire uma dúvida...">' + esc(state.aiPrompt) + '</textarea>' +
+      (canPost ? '<label class="check-line"><input type="checkbox" id="aiPostGroupCheck" ' + (state.aiPostToGroup ? 'checked' : '') + '/> Enviar resposta também no grupo do WhatsApp</label>' : '<div style="height:8px"></div>') +
+      '<button type="button" class="btn primary full" data-action="ask_ai" ' + (state.aiLoading ? 'disabled' : '') + '>' + (state.aiLoading ? 'Consultando IA...' : 'Perguntar à IA Agora') + '</button>' +
+      (state.aiAnswer
+        ? '<div class="ai-box">' + esc(state.aiAnswer) + '</div><div style="margin-top:8px"><button type="button" class="btn sm" data-action="copy_ai_answer">Copiar Resposta</button></div>'
+        : '') +
+    '</div>';
+  }
+
+  function renderAdminLibraryTab(data){
+    return renderPdfSearchCard(data) + renderAskAiCard(data);
+  }
+
   function renderMemberTab(data){
     var m = data.member || {};
     var g = data.group || {};
     var score = Math.max(0, Math.min(100, Number(m.trustScore || 0)));
+
+    if(state.tab === 'pdfs'){
+      return renderPdfSearchCard(data);
+    }
 
     if(state.tab === 'stickers'){
       var models = data.stickerModels || [];
@@ -733,7 +805,12 @@ export function renderMiniAppPageHtml(token: string, claims: MiniAppSessionClaim
         '</div>';
     }
 
+    var studyBanner = data.activeStudy
+      ? '<div class="card" style="border-color:var(--accent-border)"><div class="card-head"><h2 class="card-title">Estudo Ativo no Grupo</h2><span class="pill ok">Em andamento</span></div><div class="item-title">' + esc(data.activeStudy.title) + '</div><div class="item-meta">Tema: ' + esc(data.activeStudy.theme || '') + ' · Responda no grupo para debater com a IA!</div></div>'
+      : '';
+
     return '' +
+      studyBanner +
       '<div class="card">' +
         '<div class="card-head"><h2 class="card-title">Meu Perfil no Grupo</h2><span class="pill ok">' + esc(m.trustBadge || 'Membro') + '</span></div>' +
         '<div class="kpi-grid" style="grid-template-columns:1fr 1fr;margin-bottom:12px">' +
@@ -745,7 +822,8 @@ export function renderMiniAppPageHtml(token: string, claims: MiniAppSessionClaim
           '<div class="bar-track"><div class="bar-fill" style="width:' + score + '%"></div></div>' +
           '<div class="item-meta" style="margin-top:8px">Apresentação: <b>' + esc(m.presentationStatus || 'OK') + '</b></div>' +
         '</div>' +
-      '</div>';
+      '</div>' +
+      (g.aiEnabled !== false ? renderAskAiCard(data) : '');
   }
 
   function render(){
@@ -759,7 +837,8 @@ export function renderMiniAppPageHtml(token: string, claims: MiniAppSessionClaim
       return;
     }
     if(IS_ADMIN){
-      if(state.tab === 'shield') root.innerHTML = renderAdminShieldTab(state.data);
+      if(state.tab === 'library') root.innerHTML = renderAdminLibraryTab(state.data);
+      else if(state.tab === 'shield') root.innerHTML = renderAdminShieldTab(state.data);
       else if(state.tab === 'triage') root.innerHTML = renderAdminTriageTab(state.data);
       else if(state.tab === 'group') root.innerHTML = renderAdminGroupTab(state.data);
       else root.innerHTML = renderAdminControlTab(state.data);
@@ -830,6 +909,96 @@ export function renderMiniAppPageHtml(token: string, claims: MiniAppSessionClaim
     });
   }
 
+  function runPdfSearch(){
+    var inp = document.getElementById('pdfQueryInput');
+    var q = inp ? String(inp.value || '').trim() : state.pdfQuery;
+    state.pdfQuery = q;
+    if(q.length < 2){
+      showToast('Digite pelo menos 2 caracteres para buscar PDFs.', 'warn');
+      return;
+    }
+    state.pdfLoading = true;
+    state.pdfSearched = true;
+    render();
+    var endpoint = IS_ADMIN ? '/api/miniapp/admin-action' : '/api/miniapp/member-action';
+    api(endpoint, {
+      method: 'POST',
+      body: JSON.stringify({ action: 'search_pdfs', query: q })
+    }).then(function(res){
+      state.pdfLoading = false;
+      state.pdfPreset = Array.isArray(res.presetMatches) ? res.presetMatches : [];
+      state.pdfWeb = Array.isArray(res.webMatches) ? res.webMatches : [];
+      render();
+      showToast(res.message || 'Busca concluída!', 'ok');
+    }).catch(function(err){
+      state.pdfLoading = false;
+      render();
+      showToast(err.message || 'Erro ao buscar PDFs.', 'err');
+    });
+  }
+
+  function runSendPdfToGroup(idx){
+    var all = (state.pdfPreset || []).concat(state.pdfWeb || []);
+    var item = all[idx];
+    if(!item || !item.url) return;
+    if(state.busy) return;
+    setBusy(true);
+    render();
+    var endpoint = IS_ADMIN ? '/api/miniapp/admin-action' : '/api/miniapp/member-action';
+    api(endpoint, {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'send_pdf_to_group',
+        pdfUrl: item.url,
+        pdfTitle: item.title || 'Documento',
+        pdfSourceLabel: item.sourceLabel || 'Acervo Mini-App'
+      })
+    }).then(function(res){
+      setBusy(false);
+      render();
+      showToast(res.message || 'PDF enviado no grupo!', 'ok');
+    }).catch(function(err){
+      setBusy(false);
+      render();
+      showToast(err.message || 'Falha ao enviar PDF no WhatsApp.', 'err');
+    });
+  }
+
+  function runAskAi(){
+    var inp = document.getElementById('aiPromptInput');
+    var chk = document.getElementById('aiPostGroupCheck');
+    var p = inp ? String(inp.value || '').trim() : state.aiPrompt;
+    state.aiPrompt = p;
+    state.aiPostToGroup = Boolean(chk && chk.checked);
+    if(p.length < 2){
+      showToast('Escreva sua pergunta para a IA.', 'warn');
+      return;
+    }
+    state.aiLoading = true;
+    render();
+    var endpoint = IS_ADMIN ? '/api/miniapp/admin-action' : '/api/miniapp/member-action';
+    api(endpoint, {
+      method: 'POST',
+      body: JSON.stringify({ action: 'ask_ai', prompt: p, postToGroup: state.aiPostToGroup })
+    }).then(function(res){
+      state.aiLoading = false;
+      state.aiAnswer = res.answer || '';
+      render();
+      showToast(res.message || 'Resposta pronta!', 'ok');
+    }).catch(function(err){
+      state.aiLoading = false;
+      render();
+      showToast(err.message || 'Erro ao consultar a IA.', 'err');
+    });
+  }
+
+  document.addEventListener('keydown', function(ev){
+    if(ev.key === 'Enter' && ev.target && ev.target.id === 'pdfQueryInput'){
+      ev.preventDefault();
+      runPdfSearch();
+    }
+  });
+
   document.addEventListener('click', function(ev){
     var target = ev.target && ev.target.closest ? ev.target.closest('[data-tab],[data-action],#btnRefresh,#confirmCancel,#confirmOk') : null;
     if(!target) return;
@@ -867,6 +1036,22 @@ export function renderMiniAppPageHtml(token: string, claims: MiniAppSessionClaim
     }
     if(action === 'copy_cmd'){
       copyText(target.getAttribute('data-cmd') || '', 'Comando copiado! Cole no grupo respondendo uma foto.');
+      return;
+    }
+    if(action === 'copy_ai_answer'){
+      copyText(state.aiAnswer || '', 'Resposta da IA copiada!');
+      return;
+    }
+    if(action === 'search_pdfs'){
+      runPdfSearch();
+      return;
+    }
+    if(action === 'send_pdf_to_group'){
+      runSendPdfToGroup(Number(target.getAttribute('data-idx') || 0));
+      return;
+    }
+    if(action === 'ask_ai'){
+      runAskAi();
       return;
     }
     if(action === 'submit_report'){

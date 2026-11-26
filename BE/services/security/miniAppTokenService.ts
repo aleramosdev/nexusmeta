@@ -19,15 +19,26 @@ export interface MiniAppSessionClaims {
 }
 
 export function resolvePublicAppBaseUrl(requestBaseUrl?: string | null): string {
-  const configured = String(env.publicAppUrl || '').trim().replace(/\/+$/, '');
-  const reqBase = String(requestBaseUrl || '').trim().replace(/\/+$/, '');
+  const normalizeBase = (raw: string): string => {
+    const t = String(raw || '').trim().replace(/\/+$/, '');
+    if (!t) return '';
+    if (/^https?:\/\//i.test(t)) return t;
+    if (/^[a-z0-9.-]+\.[a-z]{2,}(?::\d+)?$/i.test(t)) return `https://${t}`;
+    return t;
+  };
+
+  const configured = normalizeBase(String(env.publicAppUrl || ''));
+  const reqBase = normalizeBase(String(requestBaseUrl || ''));
 
   const isLocalConfigured = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(configured);
-  if (configured && !isLocalConfigured) {
+  if (configured && !isLocalConfigured && /^https?:\/\//i.test(configured)) {
     return configured;
   }
 
-  const railwayDomain = String(process.env.RAILWAY_PUBLIC_DOMAIN || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  const railwayDomain = String(process.env.RAILWAY_PUBLIC_DOMAIN || '')
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/+$/, '');
   if (railwayDomain) {
     return `https://${railwayDomain}`;
   }
@@ -47,7 +58,51 @@ export function sanitizeMiniAppTokenInput(raw: unknown): string {
     .trim();
 }
 
+interface ShortLinkEntry {
+  token: string;
+  expiresAt: number;
+}
+
 class MiniAppTokenService {
+  private readonly shortLinks = new Map<string, ShortLinkEntry>();
+
+  private generateShortCode(): string {
+    return crypto
+      .randomBytes(9)
+      .toString('base64url')
+      .replace(/[^A-Za-z0-9]/g, '')
+      .slice(0, 12);
+  }
+
+  private pruneExpiredShortLinks(): void {
+    if (this.shortLinks.size <= 4000) return;
+    const now = Date.now();
+    for (const [code, entry] of this.shortLinks.entries()) {
+      if (entry.expiresAt <= now) this.shortLinks.delete(code);
+    }
+    if (this.shortLinks.size > 5000) {
+      const oldest = this.shortLinks.keys().next().value;
+      if (oldest) this.shortLinks.delete(oldest);
+    }
+  }
+
+  public resolveTokenFromCodeOrToken(rawInput: string): string {
+    const clean = sanitizeMiniAppTokenInput(rawInput);
+    if (!clean) return '';
+    // Se não tem pontos (não é JWT), tenta resolver no mapa de links curtos
+    if (!clean.includes('.')) {
+      const entry = this.shortLinks.get(clean);
+      if (entry) {
+        if (Date.now() > entry.expiresAt) {
+          this.shortLinks.delete(clean);
+          return '';
+        }
+        return entry.token;
+      }
+    }
+    return clean;
+  }
+
   public issueMiniAppToken(input: {
     tenantId: string;
     groupId: string;
@@ -59,13 +114,13 @@ class MiniAppTokenService {
     isOwner?: boolean;
     expiresInSeconds?: number;
     baseUrlOverride?: string | null;
-  }): { token: string; url: string; expiresInSeconds: number } {
+  }): { token: string; shortCode: string; url: string; fullUrl: string; expiresInSeconds: number } {
     const expiresInSeconds = Math.max(300, Math.min(86400, Number(input.expiresInSeconds || 3600)));
     const compactGroupName = String(input.groupName || 'Grupo').trim().slice(0, 32);
     const compactSenderName = String(input.senderName || 'Participante').trim().slice(0, 24);
     const jti = crypto.randomBytes(6).toString('hex');
 
-    // Payload compacto (reduz URL do WhatsApp de ~700 chars para ~300 chars sem perder statelessness)
+    // Payload compacto stateless HS256
     const token = jwt.sign(
       {
         p: 'ma',
@@ -88,16 +143,25 @@ class MiniAppTokenService {
       }
     );
 
+    const shortCode = this.generateShortCode();
+    this.shortLinks.set(shortCode, {
+      token,
+      expiresAt: Date.now() + expiresInSeconds * 1000,
+    });
+    this.pruneExpiredShortLinks();
+
     const base = resolvePublicAppBaseUrl(input.baseUrlOverride);
     return {
       token,
-      url: `${base}/miniapp/${token}`,
+      shortCode,
+      url: `${base}/miniapp/${shortCode}`,
+      fullUrl: `${base}/miniapp/${token}`,
       expiresInSeconds,
     };
   }
 
   public verifyMiniAppToken(rawToken: string): MiniAppSessionClaims {
-    const cleanToken = sanitizeMiniAppTokenInput(rawToken);
+    const cleanToken = this.resolveTokenFromCodeOrToken(rawToken);
     if (!cleanToken) {
       throw new UnauthorizedError('Link do Mini-App ausente ou inválido. Digite !miniapp no grupo para gerar um novo.');
     }

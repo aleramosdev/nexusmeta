@@ -319,8 +319,8 @@ export function createDefaultGroupConfig(): GroupConfig {
     miniApp: {
       enabled: true,
       allowAdminWebLink: true,
-      allowMemberWebLink: false,
-      menuStyle: 'native_buttons',
+      allowMemberWebLink: true,
+      menuStyle: 'clean_card',
       welcomeCardSubtitle: '',
     },
     stickerStyleDefault: 'die_cut_clean',

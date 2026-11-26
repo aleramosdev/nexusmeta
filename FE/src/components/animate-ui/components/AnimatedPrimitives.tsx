@@ -14,7 +14,12 @@ export function PageHeader({
   actions?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-4 pb-1">
+    <motion.div
+      initial={{ opacity: 0, y: -8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ type: 'spring', stiffness: 380, damping: 30 }}
+      className="flex flex-wrap items-center justify-between gap-4 pb-1"
+    >
       <div className="space-y-1">
         <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[var(--foreground)]">
           {title}
@@ -22,7 +27,7 @@ export function PageHeader({
         {description && <p className="text-xs sm:text-sm text-[var(--muted)]">{description}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
-    </div>
+    </motion.div>
   );
 }
 
@@ -41,14 +46,21 @@ export function AnimatedCard({
 }) {
   return (
     <motion.div
-      initial={{ opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1], delay: Math.min(delay, 0.12) }}
+      initial={{ opacity: 0, y: 12, scale: 0.99 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      whileHover={onClick ? { y: -2, scale: 1.005 } : undefined}
+      whileTap={onClick ? { scale: 0.988 } : undefined}
+      transition={{
+        type: 'spring',
+        stiffness: 380,
+        damping: 30,
+        delay: Math.min(delay, 0.16),
+      }}
       onClick={onClick}
       className={cn(
-        'rounded-xl bg-[var(--surface)] border border-[var(--border)] shadow-[0_1px_2px_rgba(0,0,0,0.06)] t-resize',
+        'rounded-2xl bg-[var(--surface)] border border-[var(--border)] shadow-[0_1px_2px_rgba(0,0,0,0.06)] t-resize transition-colors',
         onClick
-          ? 'm-card-link hover:border-[var(--accent)]/40 hover:bg-[var(--surface-secondary)]/50 cursor-pointer'
+          ? 'm-card-link hover:border-[var(--accent)]/45 hover:bg-[var(--surface-secondary)]/45 cursor-pointer'
           : 'm-nolift',
         className
       )}
@@ -74,34 +86,40 @@ export function HeroSurfaceCard({
   className?: string;
 }) {
   return (
-    <Card
-      className={cn(
-        'bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-[0_1px_2px_rgba(0,0,0,0.06)]',
-        className
-      )}
+    <motion.div
+      initial={{ opacity: 0, y: 12 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ type: 'spring', stiffness: 360, damping: 30 }}
     >
-      <Card.Header className="flex flex-row items-start justify-between gap-4 px-5 pt-5 pb-3 border-b border-[var(--separator)]">
-        <div className="flex items-start gap-3">
-          {icon && (
-            <div className="w-8 h-8 rounded-lg bg-[var(--surface-secondary)] border border-[var(--border)] flex items-center justify-center text-[var(--accent)] shrink-0 mt-0.5">
-              <AnimatedIconsax name={icon} size={16} />
-            </div>
-          )}
-          <div>
-            <Card.Title className="text-sm font-semibold text-[var(--foreground)]">
-              {title}
-            </Card.Title>
-            {description && (
-              <Card.Description className="text-xs text-[var(--muted)] mt-0.5">
-                {description}
-              </Card.Description>
+      <Card
+        className={cn(
+          'bg-[var(--surface)] border border-[var(--border)] rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.06)]',
+          className
+        )}
+      >
+        <Card.Header className="flex flex-row items-start justify-between gap-4 px-5 pt-5 pb-3 border-b border-[var(--separator)]">
+          <div className="flex items-start gap-3">
+            {icon && (
+              <div className="w-8 h-8 rounded-lg bg-[var(--surface-secondary)] border border-[var(--border)] flex items-center justify-center text-[var(--accent)] shrink-0 mt-0.5">
+                <AnimatedIconsax name={icon} size={16} />
+              </div>
             )}
+            <div>
+              <Card.Title className="text-sm font-semibold text-[var(--foreground)]">
+                {title}
+              </Card.Title>
+              {description && (
+                <Card.Description className="text-xs text-[var(--muted)] mt-0.5">
+                  {description}
+                </Card.Description>
+              )}
+            </div>
           </div>
-        </div>
-        {headerAction}
-      </Card.Header>
-      <Card.Content className="p-5">{children}</Card.Content>
-    </Card>
+          {headerAction}
+        </Card.Header>
+        <Card.Content className="p-5">{children}</Card.Content>
+      </Card>
+    </motion.div>
   );
 }
 
@@ -424,7 +442,7 @@ export function AnimatedProgress({
       <motion.div
         initial={{ scaleX: 0 }}
         animate={{ scaleX: pct / 100 }}
-        transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+        transition={{ type: 'spring', stiffness: 220, damping: 28 }}
         style={{ transformOrigin: 'left center' }}
         className="w-full h-full rounded-full bg-[var(--accent)]"
       />

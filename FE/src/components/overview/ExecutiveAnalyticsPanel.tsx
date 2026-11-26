@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { apiFetch } from '@/services/api';
 import { RippleButton } from '@/components/animate-ui/buttons/AnimatedButtons';
 import { HeroSurfaceCard } from '@/components/animate-ui/components/AnimatedPrimitives';
 import { AnimatedIconsax } from '@/components/icons/AnimatedIconsax';
+import { SPRING_SNAPPY } from '@/components/motion/MotionPrimitives';
 
 interface ExecutiveDashboardData {
   periodDays: number;
@@ -34,12 +36,16 @@ interface ExecutiveDashboardData {
   }>;
 }
 
-export function ExecutiveAnalyticsPanel() {
+type AnalyticsView = 'hourly' | 'heatmap' | 'ranking';
+
+export function ExecutiveAnalyticsPanel({ className }: { className?: string }) {
   const [days, setDays] = useState<7 | 30 | 90>(30);
+  const [view, setView] = useState<AnalyticsView>('hourly');
   const [data, setData] = useState<ExecutiveDashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [sendingDigest, setSendingDigest] = useState(false);
   const [digestMsg, setDigestMsg] = useState<string | null>(null);
+  const [hoveredCell, setHoveredCell] = useState<{ label: string; hour: number; val: number } | null>(null);
 
   const loadAnalytics = useCallback(async (period: number) => {
     setLoading(true);
@@ -79,152 +85,309 @@ export function ExecutiveAnalyticsPanel() {
     }
   };
 
-  const maxHeat = Math.max(
-    1,
-    ...(data?.heatmap || []).flatMap((r) => r.hours)
+  const hourlyBars = useMemo(() => {
+    const totals = new Array<number>(24).fill(0);
+    for (const row of data?.heatmap || []) {
+      for (let h = 0; h < 24; h++) {
+        totals[h] += Number(row.hours?.[h] || 0);
+      }
+    }
+    const maxVal = Math.max(1, ...totals);
+    return totals.map((val, hour) => ({
+      hour,
+      label: `${String(hour).padStart(2, '0')}h`,
+      val,
+      pct: Math.max(val > 0 ? 10 : 4, Math.round((val / maxVal) * 100)),
+    }));
+  }, [data?.heatmap]);
+
+  const maxHeat = useMemo(() => Math.max(1, ...(data?.heatmap || []).flatMap((r) => r.hours)), [data?.heatmap]);
+  const maxGroupMsgs = useMemo(
+    () => Math.max(1, ...(data?.topGroups || []).map((g) => g.messages)),
+    [data?.topGroups]
   );
 
   return (
     <HeroSurfaceCard
-      title="Analytics Executivo, Heatmap 24×7 & Melhores Horários de Engajamento"
+      className={className}
+      title="Analytics Executivo & Termômetro de Engajamento"
+      description="Volume por hora, mapa de calor 7×24 e grupos mais ativos em tempo real"
       icon="chart"
       headerAction={
         <div className="flex flex-wrap items-center gap-2">
-          {([7, 30, 90] as const).map((d) => (
-            <button
-              key={d}
-              type="button"
-              onClick={() => setDays(d)}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${
-                days === d
-                  ? 'bg-[var(--accent)]/15 border-[var(--accent)] text-[var(--accent)]'
-                  : 'bg-[var(--surface-secondary)] border-[var(--border)] text-[var(--muted)]'
-              }`}
-            >
-              {d}d
-            </button>
-          ))}
+          <div className="inline-flex items-center p-0.5 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)]">
+            {([7, 30, 90] as const).map((d) => {
+              const active = days === d;
+              return (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setDays(d)}
+                  className={`relative px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                    active ? 'text-[var(--accent)]' : 'text-[var(--muted)] hover:text-[var(--foreground)]'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="analytics-period-pill"
+                      transition={SPRING_SNAPPY}
+                      className="absolute inset-0 rounded-lg bg-[var(--surface)] border border-[var(--accent)]/40 shadow-xs"
+                    />
+                  )}
+                  <span className="relative z-10">{d}d</span>
+                </button>
+              );
+            })}
+          </div>
           <RippleButton size="sm" variant="secondary" disabled={sendingDigest} onClick={handleSendDigest}>
             <AnimatedIconsax name="send" size={13} />
-            <span>{sendingDigest ? 'Enviando...' : 'Relatório Semanal Staff'}</span>
+            <span className="hidden sm:inline">{sendingDigest ? 'Enviando...' : 'Relatório Staff'}</span>
           </RippleButton>
         </div>
       }
     >
       <div className="space-y-4 text-xs">
         {digestMsg && (
-          <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
+          <motion.div
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300"
+          >
             {digestMsg}
-          </div>
+          </motion.div>
         )}
 
         {loading && !data ? (
-          <div className="py-8 text-center text-[var(--muted)]">Carregando analytics executivo...</div>
+          <div className="py-12 text-center text-[var(--muted)] flex flex-col items-center gap-2">
+            <AnimatedIconsax name="refresh" size={20} spinning className="text-[var(--accent)]" />
+            <span>Carregando telemetria executiva...</span>
+          </div>
         ) : data ? (
           <>
-            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
-              <div className="p-3 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)]">
-                <div className="text-[10px] text-[var(--muted)]">Mensagens ({days}d)</div>
-                <div className="text-lg font-extrabold text-[var(--foreground)]">
+            {/* Compact Telemetry Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+              <div className="p-3 rounded-xl bg-[var(--surface-secondary)]/70 border border-[var(--border)]">
+                <div className="text-[10px] font-medium text-[var(--muted)]">Mensagens ({days}d)</div>
+                <div className="text-base font-extrabold text-[var(--foreground)] mt-0.5 tabular-nums">
                   {data.totals.messages.toLocaleString('pt-BR')}
                 </div>
+                <div className="text-[10px] text-[var(--muted)]">{data.totals.commandsExecuted} cmds</div>
               </div>
-              <div className="p-3 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)]">
-                <div className="text-[10px] text-[var(--muted)]">Entradas / Saídas</div>
-                <div className="text-lg font-extrabold text-emerald-400">
-                  +{data.totals.joins} <span className="text-rose-400 text-xs">-{data.totals.leaves}</span>
+              <div className="p-3 rounded-xl bg-[var(--surface-secondary)]/70 border border-[var(--border)]">
+                <div className="text-[10px] font-medium text-[var(--muted)]">Crescimento</div>
+                <div className="text-base font-extrabold text-emerald-400 mt-0.5 tabular-nums">
+                  +{data.totals.joins}{' '}
+                  <span className="text-rose-400 text-[11px] font-bold">-{data.totals.leaves}</span>
                 </div>
-                <div className="text-[10px] text-[var(--muted)]">Churn: {data.totals.churnRatePct}%</div>
+                <div className="text-[10px] text-[var(--muted)]">Churn {data.totals.churnRatePct}%</div>
               </div>
-              <div className="p-3 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)]">
-                <div className="text-[10px] text-[var(--muted)]">Cliques Rastreados</div>
-                <div className="text-lg font-extrabold text-sky-400">{data.totals.trackedClicks}</div>
-                <div className="text-[10px] text-[var(--muted)]">{data.totals.trackedUniqueClicks} únicos</div>
+              <div className="p-3 rounded-xl bg-[var(--surface-secondary)]/70 border border-[var(--border)]">
+                <div className="text-[10px] font-medium text-[var(--muted)]">Respostas IA</div>
+                <div className="text-base font-extrabold text-cyan-400 mt-0.5 tabular-nums">
+                  {data.totals.aiReplies.toLocaleString('pt-BR')}
+                </div>
+                <div className="text-[10px] text-[var(--muted)]">{data.totals.moderationActions} mod.</div>
               </div>
-              <div className="p-3 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)]">
-                <div className="text-[10px] text-[var(--muted)]">Clube VIP MRR</div>
-                <div className="text-lg font-extrabold text-[var(--accent)]">
+              <div className="p-3 rounded-xl bg-[var(--surface-secondary)]/70 border border-[var(--border)]">
+                <div className="text-[10px] font-medium text-[var(--muted)]">Memória Viva</div>
+                <div className="text-base font-extrabold text-violet-400 mt-0.5 tabular-nums">
+                  {data.totals.nexusMindMemories}
+                </div>
+                <div className="text-[10px] text-[var(--muted)]">{data.totals.nexusMindMoments} momentos</div>
+              </div>
+              <div className="p-3 rounded-xl bg-[var(--surface-secondary)]/70 border border-[var(--border)]">
+                <div className="text-[10px] font-medium text-[var(--muted)]">Clube VIP MRR</div>
+                <div className="text-base font-extrabold text-[var(--accent)] mt-0.5 tabular-nums">
                   R$ {data.totals.vipEstimatedMrr.toFixed(0)}
                 </div>
                 <div className="text-[10px] text-[var(--muted)]">{data.totals.vipActiveMembers} ativo(s)</div>
               </div>
-              <div className="p-3 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)]">
-                <div className="text-[10px] text-[var(--muted)]">NexusMind Memórias</div>
-                <div className="text-lg font-extrabold text-violet-400">{data.totals.nexusMindMemories}</div>
-                <div className="text-[10px] text-[var(--muted)]">{data.totals.nexusMindMoments} momentos</div>
-              </div>
-              <div className="p-3 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)]">
-                <div className="text-[10px] text-[var(--muted)]">Melhores Horários</div>
-                <div className="text-sm font-extrabold text-amber-400 mt-1">
+              <div className="p-3 rounded-xl bg-[var(--surface-secondary)]/70 border border-[var(--border)]">
+                <div className="text-[10px] font-medium text-[var(--muted)]">Horários Pico</div>
+                <div className="text-xs font-extrabold text-amber-400 mt-1 truncate">
                   {data.bestPostingHours.length > 0
-                    ? data.bestPostingHours.map((h) => h.label).join(' · ')
-                    : 'Aguardando dados'}
+                    ? data.bestPostingHours.slice(0, 3).map((h) => h.label).join(' · ')
+                    : 'Aguardando'}
                 </div>
+                <div className="text-[10px] text-[var(--muted)]">{data.totals.trackedClicks} cliques</div>
               </div>
             </div>
 
-            {/* Heatmap 7x24 */}
-            <div className="space-y-2 overflow-x-auto">
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-[var(--foreground)]">
-                  Mapa de Calor de Engajamento (Dia da Semana × Hora 00h–23h)
-                </span>
-                <span className="text-[10px] text-[var(--muted)]">Mais brilhante = maior movimento</span>
+            {/* Interactive View Switcher with Framer Motion layoutId */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="inline-flex items-center p-1 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)] gap-1">
+                {(
+                  [
+                    { id: 'hourly', label: 'Atividade 24h', icon: 'activity' },
+                    { id: 'heatmap', label: 'Heatmap 7×24', icon: 'calendar' },
+                    { id: 'ranking', label: 'Top Grupos', icon: 'crown' },
+                  ] as const
+                ).map((t) => {
+                  const active = view === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setView(t.id)}
+                      className={`relative px-3 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        active ? 'text-[var(--foreground)]' : 'text-[var(--muted)] hover:text-[var(--foreground)]'
+                      }`}
+                    >
+                      {active && (
+                        <motion.span
+                          layoutId="analytics-view-tab"
+                          transition={SPRING_SNAPPY}
+                          className="absolute inset-0 rounded-lg bg-[var(--surface)] border border-[var(--border)] shadow-xs"
+                        />
+                      )}
+                      <AnimatedIconsax name={t.icon} size={13} className={active ? 'relative z-10 text-[var(--accent)]' : 'relative z-10'} />
+                      <span className="relative z-10">{t.label}</span>
+                    </button>
+                  );
+                })}
               </div>
-              <div className="min-w-[580px] space-y-1">
-                <div className="grid grid-cols-[44px_repeat(24,minmax(0,1fr))] gap-1 text-[9px] text-[var(--muted)] text-center font-mono">
-                  <span />
-                  {Array.from({ length: 24 }, (_, h) => (
-                    <span key={h}>{String(h).padStart(2, '0')}</span>
-                  ))}
-                </div>
-                {data.heatmap.map((row) => (
-                  <div key={row.weekday} className="grid grid-cols-[44px_repeat(24,minmax(0,1fr))] gap-1 items-center">
-                    <span className="text-[10px] font-bold text-[var(--muted)]">{row.label}</span>
-                    {row.hours.map((val, hr) => {
-                      const ratio = val / maxHeat;
-                      const bg =
-                        val === 0
-                          ? 'bg-[var(--surface-secondary)]'
-                          : ratio > 0.7
-                          ? 'bg-emerald-400'
-                          : ratio > 0.4
-                          ? 'bg-emerald-500/70'
-                          : ratio > 0.15
-                          ? 'bg-emerald-500/40'
-                          : 'bg-emerald-500/20';
+              {hoveredCell && view === 'heatmap' && (
+                <span className="text-[11px] font-semibold text-[var(--accent)]">
+                  {hoveredCell.label} às {String(hoveredCell.hour).padStart(2, '0')}h: {hoveredCell.val} interações
+                </span>
+              )}
+            </div>
+
+            <AnimatePresence mode="wait">
+              {view === 'hourly' && (
+                <motion.div
+                  key="hourly"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={SPRING_SNAPPY}
+                  className="p-4 rounded-xl bg-[var(--surface-secondary)]/50 border border-[var(--border)] space-y-2.5"
+                >
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-bold text-[var(--foreground)]">Distribuição Horária de Interações (00h–23h)</span>
+                    <span className="text-[var(--muted)]">Últimos {days} dias</span>
+                  </div>
+                  <div className="h-36 flex items-end gap-1 sm:gap-1.5 pt-4">
+                    {hourlyBars.map((bar, idx) => (
+                      <div key={bar.hour} className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end group">
+                        <div className="relative w-full flex-1 flex items-end justify-center">
+                          <motion.div
+                            initial={{ scaleY: 0 }}
+                            animate={{ scaleY: 1 }}
+                            transition={{ type: 'spring', stiffness: 260, damping: 24, delay: idx * 0.015 }}
+                            style={{ height: `${bar.pct}%`, transformOrigin: 'bottom center' }}
+                            title={`${bar.label}: ${bar.val} interações`}
+                            className={`w-full max-w-[18px] rounded-t-md transition-colors ${
+                              bar.val > 0
+                                ? 'bg-gradient-to-t from-[var(--accent)]/60 to-[var(--accent)] group-hover:brightness-125'
+                                : 'bg-[var(--border)]/60'
+                            }`}
+                          />
+                        </div>
+                        <span className="text-[9px] font-mono text-[var(--muted)]">
+                          {bar.hour % 3 === 0 ? String(bar.hour).padStart(2, '0') : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </motion.div>
+              )}
+
+              {view === 'heatmap' && (
+                <motion.div
+                  key="heatmap"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={SPRING_SNAPPY}
+                  className="space-y-2 overflow-x-auto p-3.5 rounded-xl bg-[var(--surface-secondary)]/45 border border-[var(--border)]"
+                >
+                  <div className="min-w-[540px] space-y-1">
+                    <div className="grid grid-cols-[42px_repeat(24,minmax(0,1fr))] gap-1 text-[9px] text-[var(--muted)] text-center font-mono">
+                      <span />
+                      {Array.from({ length: 24 }, (_, h) => (
+                        <span key={h}>{String(h).padStart(2, '0')}</span>
+                      ))}
+                    </div>
+                    {data.heatmap.map((row) => (
+                      <div key={row.weekday} className="grid grid-cols-[42px_repeat(24,minmax(0,1fr))] gap-1 items-center">
+                        <span className="text-[10px] font-bold text-[var(--muted)]">{row.label}</span>
+                        {row.hours.map((val, hr) => {
+                          const ratio = val / maxHeat;
+                          const bg =
+                            val === 0
+                              ? 'bg-[var(--surface)]'
+                              : ratio > 0.7
+                                ? 'bg-emerald-400'
+                                : ratio > 0.4
+                                  ? 'bg-emerald-500/75'
+                                  : ratio > 0.15
+                                    ? 'bg-emerald-500/45'
+                                    : 'bg-emerald-500/20';
+                          return (
+                            <motion.div
+                              key={hr}
+                              whileHover={{ scale: 1.25, zIndex: 10 }}
+                              onMouseEnter={() => setHoveredCell({ label: row.label, hour: hr, val })}
+                              onMouseLeave={() => setHoveredCell(null)}
+                              title={`${row.label} ${String(hr).padStart(2, '0')}h: ${val} interações`}
+                              className={`h-4 rounded-[4px] border border-[var(--border)]/40 cursor-crosshair ${bg}`}
+                            />
+                          );
+                        })}
+                      </div>
+                    ))}
+                  </div>
+                </motion.div>
+              )}
+
+              {view === 'ranking' && (
+                <motion.div
+                  key="ranking"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={SPRING_SNAPPY}
+                  className="space-y-2"
+                >
+                  {data.topGroups.length === 0 ? (
+                    <div className="p-6 rounded-xl bg-[var(--surface-secondary)]/45 border border-[var(--border)] text-center text-[var(--muted)]">
+                      Nenhuma interação registrada nos últimos {days} dias ainda.
+                    </div>
+                  ) : (
+                    data.topGroups.slice(0, 6).map((g, idx) => {
+                      const barPct = Math.max(6, Math.round((g.messages / maxGroupMsgs) * 100));
                       return (
                         <div
-                          key={hr}
-                          title={`${row.label} ${String(hr).padStart(2, '0')}h: ${val} interações`}
-                          className={`h-4 rounded-[4px] border border-[var(--border)]/40 ${bg}`}
-                        />
+                          key={g.groupJid}
+                          className="p-3 rounded-xl bg-[var(--surface-secondary)]/55 border border-[var(--border)] space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="w-5 h-5 rounded-md bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/30 text-[10px] font-bold flex items-center justify-center shrink-0">
+                                {idx + 1}
+                              </span>
+                              <span className="font-semibold text-[var(--foreground)] truncate">{g.groupName}</span>
+                            </div>
+                            <span className="font-mono text-[11px] text-emerald-400 shrink-0">
+                              {g.messages.toLocaleString('pt-BR')} msgs (+{g.joins}/-{g.leaves})
+                            </span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-[var(--surface)] overflow-hidden">
+                            <motion.div
+                              initial={{ width: 0 }}
+                              animate={{ width: `${barPct}%` }}
+                              transition={{ type: 'spring', stiffness: 240, damping: 28, delay: idx * 0.04 }}
+                              className="h-full rounded-full bg-[var(--accent)]"
+                            />
+                          </div>
+                        </div>
                       );
-                    })}
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Top Grupos */}
-            {data.topGroups.length > 0 && (
-              <div className="pt-2 border-t border-[var(--border)]">
-                <div className="font-bold text-[var(--foreground)] mb-2">Ranking de Engajamento por Grupo</div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                  {data.topGroups.slice(0, 6).map((g) => (
-                    <div
-                      key={g.groupJid}
-                      className="p-2.5 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)] flex items-center justify-between gap-2"
-                    >
-                      <span className="font-semibold truncate">{g.groupName}</span>
-                      <span className="font-mono text-[11px] text-emerald-400 shrink-0">
-                        {g.messages} msgs (+{g.joins}/-{g.leaves})
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
+                    })
+                  )}
+                </motion.div>
+              )}
+            </AnimatePresence>
           </>
         ) : null}
       </div>

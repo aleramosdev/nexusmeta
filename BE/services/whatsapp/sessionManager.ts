@@ -59,7 +59,9 @@ import { pdfFinderService } from './pdfFinderService.js';
 import { studyDebateService } from './studyDebateService.js';
 import { topicRedirectService } from './topicRedirectService.js';
 import { trustScoreService } from './trustScoreService.js';
+import { resolvePollVoteToMenuAction } from './whatsappInteractiveSender.js';
 import { x9Service } from './x9Service.js';
+import { miniAppTokenService } from '../security/miniAppTokenService.js';
 import { communityEngagementRepository } from '../../repositories/communityEngagementRepository.js';
 
 export interface InstanceRuntime {
@@ -930,6 +932,29 @@ class WhatsAppSessionManager {
       sock.ev.on('messages.upsert', async (upsert: any) => {
         if (rt.sock !== sock) return;
         await this.handleMessagesUpsert(rt, upsert);
+      });
+
+      sock.ev.on('messages.update', async (updates: any[]) => {
+        if (rt.sock !== sock || !Array.isArray(updates)) return;
+        for (const item of updates) {
+          const pollUpdates = item?.update?.pollUpdates;
+          const groupJid = item?.key?.remoteJid;
+          const pollMsgId = item?.key?.id;
+          if (!Array.isArray(pollUpdates) || !pollUpdates.length || !groupJid || !pollMsgId) continue;
+          const latestVote = pollUpdates[pollUpdates.length - 1];
+          const voterJid =
+            latestVote?.pollUpdateMessageKey?.participant ||
+            latestVote?.pollUpdateMessageKey?.remoteJid ||
+            (latestVote?.pollUpdateMessageKey?.fromMe && rt.userPhone ? `${rt.userPhone}@s.whatsapp.net` : '');
+          if (!voterJid || !latestVote?.vote) continue;
+          await this.handleInteractivePollVote(rt, {
+            pollMsgId,
+            groupJid,
+            voterJid,
+            vote: latestVote.vote,
+            rawKey: latestVote.pollUpdateMessageKey || item.key,
+          }).catch(() => {});
+        }
       });
 
       sock.ev.on('call', async (calls: any[]) => {
@@ -2999,6 +3024,58 @@ class WhatsAppSessionManager {
     }
   }
 
+  private async handleInteractivePollVote(
+    rt: InstanceRuntime,
+    params: {
+      pollMsgId: string;
+      groupJid: string;
+      voterJid: string;
+      voterName?: string;
+      vote: any;
+      rawKey?: any;
+    }
+  ): Promise<void> {
+    if (!params.groupJid.endsWith('@g.us')) return;
+    if (await botSafetyGuardService.isGloballyPaused(rt.tenantId).catch(() => false)) return;
+
+    const resolved = resolvePollVoteToMenuAction({
+      pollMsgId: params.pollMsgId,
+      voterJid: params.voterJid,
+      vote: params.vote,
+    });
+    if (!resolved) return;
+
+    const group = await getGroupRecord(rt.tenantId, params.groupJid).catch(() => null);
+    if (!group || !group.config.botEnabled) return;
+
+    const tenantData = await tenantService.getById(rt.tenantId).catch(() => null);
+    const isAdmin = await isSenderGroupAdmin(rt.tenantId, rt.sock, params.groupJid, params.voterJid).catch(() => false);
+    const isOwner = botSafetyGuardService.isSenderOwner({
+      senderJid: params.voterJid,
+      ownerJids: tenantData?.tenant.globalSettings.ownerJids,
+      alertWhatsappPhone: tenantData?.tenant.alertWhatsappPhone,
+      sockUserId: rt.sock?.user?.id,
+    });
+
+    await interactiveMenuService
+      .tryHandleReply(
+        {
+          tenantId: rt.tenantId,
+          instanceId: rt.id,
+          sock: rt.sock,
+          group,
+          msg: { key: params.rawKey || { remoteJid: params.groupJid, fromMe: false } },
+          senderJid: params.voterJid,
+          senderName: params.voterName || cleanJidDigits(params.voterJid) || 'Membro',
+          isAdmin,
+          isOwner,
+        },
+        resolved.optionLabel,
+        resolved.buttonId
+      )
+      .catch(() => {});
+  }
+
   public async handleMessagesUpsert(rt: InstanceRuntime, upsert: any): Promise<void> {
     if ((upsert.type !== 'notify' && upsert.type !== 'append') || !Array.isArray(upsert.messages)) return;
     const isRealtimeNotify = upsert.type === 'notify';
@@ -3134,6 +3211,55 @@ class WhatsAppSessionManager {
                 continue;
               }
 
+              // Mini-App / Menu direto pelo PV (Dono ou Admins): gera lista de links curtos de todos os grupos gerenciados!
+              if (isExemptOwner && /^[!/\.#]?(miniapp|menu|menuadmin|painel|gestao)\b/i.test(dmText.trim())) {
+                const allGroups = await groupsRepository.listGroups(rt.tenantId).catch(() => []);
+                const managed = (Array.isArray(allGroups) ? allGroups : [])
+                  .filter((g: any) => g.group_jid && String(g.group_jid).endsWith('@g.us'))
+                  .slice(0, 8);
+                if (!managed.length) {
+                  await sendQueue
+                    .editOrSendText(
+                      rt.id,
+                      rt.sock,
+                      remoteJid,
+                      '📱 *MINI-APP NEXUSWA*\nNenhum grupo sincronizado ainda neste workspace. Adicione o bot a um grupo e sincronize no painel!',
+                      { reuseChatAnchor: true, trackAsChatAnchor: true, quoted: msg, tenantId: rt.tenantId }
+                    )
+                    .catch(() => {});
+                } else {
+                  const lines = [
+                    '📱 *CENTRAL MINI-APP — SEUS GRUPOS*',
+                    '_Toque no link do grupo para abrir o painel mobile completo (IA, PDFs, Estudos, Blindagem e Avisos):_',
+                    '',
+                  ];
+                  for (const gr of managed) {
+                    const issued = miniAppTokenService.issueMiniAppToken({
+                      tenantId: rt.tenantId,
+                      groupId: gr.id,
+                      groupJid: gr.group_jid,
+                      groupName: gr.name || 'Grupo',
+                      senderJid: remoteJid,
+                      senderName: dmSenderName,
+                      role: 'ADMIN',
+                      isOwner: true,
+                    });
+                    lines.push(`• *${gr.name || 'Grupo'}*`);
+                    lines.push(`  ${issued.url}`);
+                  }
+                  lines.push('', '⏳ _Links pessoais válidos por 60 minutos._');
+                  await sendQueue
+                    .editOrSendText(rt.id, rt.sock, remoteJid, lines.join('\n'), {
+                      reuseChatAnchor: true,
+                      trackAsChatAnchor: true,
+                      quoted: msg,
+                      tenantId: rt.tenantId,
+                    })
+                    .catch(() => {});
+                }
+                continue;
+              }
+
               if (antiPvMode !== 'off' && !isExemptOwner) {
                 if (antiPvMode === 'warn_and_block') {
                   await sendQueue
@@ -3228,6 +3354,20 @@ class WhatsAppSessionManager {
 
         if (!isRealtimeNotify || !senderJid) continue;
 
+        // Intercepta voto em Enquete Nativa do Mini-App quando entregue via messages.upsert (pollUpdateMessage)
+        const pollUpdateMsg = msg.message?.pollUpdateMessage;
+        if (pollUpdateMsg?.pollCreationMessageKey?.id && pollUpdateMsg?.vote) {
+          await this.handleInteractivePollVote(rt, {
+            pollMsgId: pollUpdateMsg.pollCreationMessageKey.id,
+            groupJid: remoteJid,
+            voterJid: senderJid,
+            voterName: senderName,
+            vote: pollUpdateMsg.vote,
+            rawKey: msg.key,
+          }).catch(() => {});
+          continue;
+        }
+
         const {
           content: unwrappedContent,
           text,
@@ -3242,20 +3382,30 @@ class WhatsAppSessionManager {
         // cliques em botões nativos (interactiveButtonId) e respostas na sessão ativa do menu/play.
         const trimmedRaw = (text || '').trim();
         const isAllowedSelfCommand =
-          /^[!/\.#](testaria|testia|diagnosticoia|panico|botgeral|desativargeral|retomargeral|desativarpanico|killswitch|bot|menu|menuadmin|adminmenu|miniapp|gestao|painel|play|ytmp3|ytmp4|baixar|musica|download|yt|tiktok|pdf|estudo|estudos|debate|emojigold|chuva)\b/i.test(
+          /^[!/\.#](testaria|testia|diagnosticoia|panico|botgeral|desativargeral|retomargeral|desativarpanico|killswitch|bot|menu|menuadmin|adminmenu|miniapp|gestao|painel|play|ytmp3|ytmp4|baixar|musica|download|yt|tiktok|pdf|estudo|estudos|debate|emojigold|chuva|status|info|regras|eu|ranking|saldo|comandos|ajuda|help)\b/i.test(
             trimmedRaw
           );
         const isAllowedSelfMenuReply =
           Boolean(msg.key?.fromMe) &&
           (Boolean(interactiveButtonId && interactiveButtonId.startsWith('nwa:')) ||
-            (interactiveMenuService.hasActiveSession(rt.tenantId, remoteJid, senderJid) &&
+            ((interactiveMenuService.hasActiveSession(rt.tenantId, remoteJid, senderJid) ||
+              interactiveMenuService.hasAnyActiveSessionInGroup(rt.tenantId, remoteJid)) &&
               (interactiveMenuService.looksLikeMenuReply(trimmedRaw) ||
-                interactiveMenuService.hasPendingCapture(rt.tenantId, remoteJid, senderJid))));
+                interactiveMenuService.hasPendingCapture(rt.tenantId, remoteJid, senderJid, true))));
         const isAllowedSelfPlayChoice =
           Boolean(msg.key?.fromMe) &&
           mediaDownloadService.hasPendingPlaySession(rt.tenantId, remoteJid, senderJid) &&
           mediaDownloadService.looksLikePlayChoice(trimmedRaw);
         if (msg.key?.fromMe && !isAllowedSelfCommand && !isAllowedSelfMenuReply && !isAllowedSelfPlayChoice) continue;
+
+        // Registra mensagem humana no chat para o motor de edição inteligente saber se o último cartão do bot ainda está próximo do rodapé
+        if (
+          !msg.key?.fromMe &&
+          !interactiveMenuService.looksLikeMenuReply(trimmedRaw) &&
+          !/^[!/\.#]/.test(trimmedRaw)
+        ) {
+          sendQueue.noteIncomingChatMessage?.(remoteJid);
+        }
 
         const group = await getGroupRecord(rt.tenantId, remoteJid);
         if (!group) {
