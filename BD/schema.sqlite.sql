@@ -547,6 +547,24 @@ CREATE TABLE IF NOT EXISTS group_sticker_commands (
   UNIQUE (tenant_id, group_jid, sha256)
 );
 
+CREATE TABLE IF NOT EXISTS sticker_audio_links (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  group_jid TEXT NOT NULL DEFAULT '*',
+  sha256 TEXT NOT NULL,
+  title TEXT NOT NULL,
+  transcript TEXT NULL,
+  audio_base64 TEXT NOT NULL,
+  audio_mimetype TEXT NOT NULL DEFAULT 'audio/mpeg',
+  duration_sec REAL NOT NULL DEFAULT 0,
+  voice_filter TEXT NOT NULL DEFAULT 'normal',
+  created_by TEXT NULL,
+  play_count INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (tenant_id, group_jid, sha256)
+);
+CREATE INDEX IF NOT EXISTS idx_sticker_audio_lookup ON sticker_audio_links (tenant_id, sha256);
+
 CREATE TABLE IF NOT EXISTS group_afk_users (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,

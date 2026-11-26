@@ -631,7 +631,7 @@ function seedBaseWorkspace() {
 
 describe('Inventário Completo de 140 Comandos Consolidados, Catálogo Modular & Zero Colisões', () => {
   it('inclui todos os 140 comandos consolidados no DEFAULT_SYSTEM_COMMANDS e os 19 módulos sem colisões de gatilho', () => {
-    expect(DEFAULT_SYSTEM_COMMANDS.length).toBe(140);
+    expect(DEFAULT_SYSTEM_COMMANDS.length).toBe(144);
     expect(SYSTEM_MODULES_CATALOG.length).toBe(19);
 
     // Todos triggers e aliases em caixa baixa e prefixo combinados devem ser únicos
@@ -680,7 +680,7 @@ describe('Tombstones de Comandos Nativos, Clone, Bulk & Overrides por Grupo', ()
 
   it('permite excluir comando nativo com tombstone, bloqueia execução, oculta do !comandos e restaura individualmente', async () => {
     const cmds = await commandService.listCommands(TENANT_ID, false);
-    expect(cmds.length).toBe(140);
+    expect(cmds.length).toBe(144);
 
     const slotCmd = cmds.find((c) => c.commandKey === 'slot')!;
     const pingCmd = cmds.find((c) => c.commandKey === 'ping')!;
@@ -695,7 +695,7 @@ describe('Tombstones de Comandos Nativos, Clone, Bulk & Overrides por Grupo', ()
     expect(deletedKeys).toContain('slot');
 
     const afterDelete = await commandService.listCommands(TENANT_ID, false);
-    expect(afterDelete.length).toBe(139);
+    expect(afterDelete.length).toBe(143);
     expect(afterDelete.some((c) => c.commandKey === 'slot')).toBe(false);
 
     // Tentativa de executar !slot deve retornar false (não tratado) e !comandos não deve listá-lo
@@ -730,7 +730,7 @@ describe('Tombstones de Comandos Nativos, Clone, Bulk & Overrides por Grupo', ()
       isAdmin: true,
     });
     const menuMsg = mockEnv.sentMessages[mockEnv.sentMessages.length - 1]?.text || '';
-    expect(menuMsg).toContain('Total de *139* comandos ativos');
+    expect(menuMsg).toContain('Total de *143* comandos ativos');
     expect(menuMsg).not.toContain('!slot');
 
     // Restaurar comando nativo individualmente
@@ -893,7 +893,7 @@ describe('API HTTP Completa: /api/commands, /api/system-modules e PATCH de módu
 
     const listRes = await request(app).get('/api/commands').set('Authorization', auth);
     expect(listRes.status).toBe(200);
-    expect(listRes.body.commands.length).toBe(140);
+    expect(listRes.body.commands.length).toBe(144);
     expect(Array.isArray(listRes.body.availableActionKeys)).toBe(true);
 
     // Cria 2 comandos conflitantes (!v6dup) e um regex inválido via estado simulado

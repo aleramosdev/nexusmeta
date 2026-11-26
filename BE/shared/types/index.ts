@@ -73,6 +73,10 @@ export type StickerModelStyle =
   | 'neon_cyber'
   | 'minimal_badge'
   | 'brat_aesthetic'
+  | 'polaroid_retro'
+  | 'quote_card'
+  | 'audio_wave'
+  | 'spotify_music'
   | 'chibi_3d'
   | 'anime_pop'
   | 'cartoon_pop';

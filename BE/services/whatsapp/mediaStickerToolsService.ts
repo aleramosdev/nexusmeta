@@ -287,6 +287,477 @@ class MediaStickerToolsService {
   }
 
   /**
+   * Extrai figurinha respondida (buffer WebP + SHA-256 base64 + isAnimated).
+   */
+  public async extractQuotedStickerFromMsg(
+    msg: any
+  ): Promise<{ buffer: Buffer; sha256: string; isAnimated: boolean } | null> {
+    try {
+      const ci =
+        msg?.message?.extendedTextMessage?.contextInfo ||
+        msg?.message?.imageMessage?.contextInfo ||
+        msg?.message?.audioMessage?.contextInfo;
+      const quoted = ci?.quotedMessage;
+      if (!quoted?.stickerMessage) return null;
+      const fakeMsg = {
+        key: { remoteJid: msg.key?.remoteJid, id: ci.stanzaId, participant: ci.participant },
+        message: { stickerMessage: quoted.stickerMessage },
+      };
+      const buf = await downloadMediaMessage(fakeMsg as any, 'buffer', {});
+      const buffer = Buffer.isBuffer(buf) ? buf : Buffer.from(buf as any);
+      const rawSha = quoted.stickerMessage.fileSha256;
+      const sha256 = rawSha ? Buffer.from(rawSha).toString('base64') : '';
+      return {
+        buffer,
+        sha256,
+        isAnimated: Boolean(quoted.stickerMessage.isAnimated),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Extrai texto e autor da mensagem respondida para criar figurinhas estilo Quote (!quote / !s quote).
+   */
+  public extractQuotedTextMeta(msg: any): { text: string; authorJid: string | null } | null {
+    const ci = msg?.message?.extendedTextMessage?.contextInfo;
+    const q = ci?.quotedMessage;
+    if (!q) return null;
+    const text =
+      q.conversation ||
+      q.extendedTextMessage?.text ||
+      q.imageMessage?.caption ||
+      q.videoMessage?.caption ||
+      q.documentMessage?.caption ||
+      '';
+    if (!String(text).trim()) return null;
+    return {
+      text: String(text).trim(),
+      authorJid: ci?.participant || null,
+    };
+  }
+
+  /**
+   * Busca a foto de perfil de um participante no WhatsApp de forma segura (nunca lança erro).
+   */
+  public async fetchProfilePictureBuffer(sock: any, jid?: string | null): Promise<Buffer | null> {
+    if (!sock || !jid || typeof sock.profilePictureUrl !== 'function') return null;
+    try {
+      const url = await sock.profilePictureUrl(jid, 'image').catch(() => null);
+      if (!url || typeof url !== 'string' || !url.startsWith('http')) return null;
+      const res = await resilientFetch('wa-pp-sticker', url, { method: 'GET' }, { timeoutMs: 3500, retries: 0 });
+      if (!res.ok) return null;
+      const buf = Buffer.from(await res.arrayBuffer());
+      return buf.length > 500 ? buf : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Converte figurinha WebP (estática ou 1º frame de animada) para imagem PNG HD (!toimg).
+   */
+  public async stickerWebpToPngBuffer(webpBuffer: Buffer): Promise<Buffer> {
+    return await sharp(webpBuffer, { animated: false }).png({ quality: 95 }).toBuffer();
+  }
+
+  /**
+   * Sonda duração real e amostra 24 barras de amplitude (waveform) de um buffer de áudio via ffmpeg/ffprobe.
+   */
+  public async probeAudioDurationAndWaveform(
+    audioBuffer: Buffer
+  ): Promise<{ durationSec: number; bars: number[] }> {
+    const fallbackBars = (seedBuf: Buffer) => {
+      const out: number[] = [];
+      for (let i = 0; i < 24; i++) {
+        const b = seedBuf[Math.floor((i / 24) * Math.max(1, seedBuf.length - 1))] ?? 120;
+        const envelope = Math.sin(((i + 1) / 25) * Math.PI);
+        out.push(Math.max(18, Math.min(98, Math.round(24 + (b / 255) * 62 * (0.45 + 0.55 * envelope)))));
+      }
+      return out;
+    };
+
+    const base = path.join(os.tmpdir(), `nexuswa-probe-${uuidv4()}`);
+    const tmpIn = `${base}.in`;
+    let durationSec = Math.max(2, Math.min(20, Math.round(audioBuffer.length / 8000)));
+    let bars = fallbackBars(audioBuffer);
+    try {
+      fs.writeFileSync(tmpIn, audioBuffer);
+      const { stdout: durOut } = await execFileAsync(
+        'ffprobe',
+        ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', tmpIn],
+        { timeout: 6000 }
+      ).catch(() => ({ stdout: '' }));
+      const parsedDur = Number.parseFloat(String(durOut || '').trim());
+      if (Number.isFinite(parsedDur) && parsedDur > 0.2) {
+        durationSec = Math.min(30, Math.round(parsedDur * 10) / 10);
+      }
+
+      // Extrai PCM mono 2000Hz unsigned 8-bit para calcular barras reais de volume
+      const { stdout: pcmOut } = await execFileAsync(
+        'ffmpeg',
+        ['-i', tmpIn, '-t', '18', '-ac', '1', '-ar', '2000', '-f', 'u8', 'pipe:1'],
+        { timeout: 8000, encoding: 'buffer', maxBuffer: 2 * 1024 * 1024 } as any
+      ).catch(() => ({ stdout: Buffer.alloc(0) }));
+      const pcm = Buffer.isBuffer(pcmOut) ? pcmOut : Buffer.from(pcmOut || '');
+      if (pcm.length >= 48) {
+        const bucketSize = Math.max(1, Math.floor(pcm.length / 24));
+        const rawPeaks: number[] = [];
+        for (let i = 0; i < 24; i++) {
+          let sum = 0;
+          const start = i * bucketSize;
+          const end = Math.min(pcm.length, start + bucketSize);
+          for (let j = start; j < end; j++) {
+            sum += Math.abs(pcm[j] - 128);
+          }
+          rawPeaks.push(sum / Math.max(1, end - start));
+        }
+        const maxPeak = Math.max(8, ...rawPeaks);
+        bars = rawPeaks.map((v) => Math.max(16, Math.min(98, Math.round((v / maxPeak) * 95))));
+      }
+    } catch {
+      // Fallback determinístico já pronto
+    } finally {
+      try {
+        if (fs.existsSync(tmpIn)) fs.unlinkSync(tmpIn);
+      } catch {}
+    }
+
+    return { durationSec, bars };
+  }
+
+  /**
+   * Extrai trilha de áudio de um vídeo/GIF para criar Figurinha Animada Falante (!saudio em vídeo).
+   */
+  public async extractAudioFromVideoBuffer(
+    videoBuffer: Buffer,
+    maxSeconds = 15
+  ): Promise<{ buffer: Buffer; mimetype: string; durationSec: number } | null> {
+    const base = path.join(os.tmpdir(), `nexuswa-vidaud-${uuidv4()}`);
+    const tmpIn = `${base}.mp4`;
+    const tmpOut = `${base}.mp3`;
+    try {
+      fs.writeFileSync(tmpIn, videoBuffer);
+      await execFileAsync(
+        'ffmpeg',
+        ['-y', '-i', tmpIn, '-t', String(maxSeconds), '-vn', '-ac', '1', '-ar', '24000', '-acodec', 'libmp3lame', '-b:a', '64k', tmpOut],
+        { timeout: 15_000 }
+      );
+      if (!fs.existsSync(tmpOut)) return null;
+      const out = fs.readFileSync(tmpOut);
+      if (out.length < 512) return null;
+      const { durationSec } = await this.probeAudioDurationAndWaveform(out);
+      return { buffer: out, mimetype: 'audio/mpeg', durationSec };
+    } catch {
+      return null;
+    } finally {
+      for (const f of [tmpIn, tmpOut]) {
+        try {
+          if (fs.existsSync(f)) fs.unlinkSync(f);
+        } catch {}
+      }
+    }
+  }
+
+  /**
+   * Compacta e normaliza um áudio (máx 18s, opcionalmente com filtro de voz) para vincular a uma figurinha falante.
+   */
+  public async normalizeAudioForStickerLink(
+    audioBuffer: Buffer,
+    filter?: string
+  ): Promise<{ buffer: Buffer; mimetype: string; durationSec: number; appliedFilter: string }> {
+    const rawFilter = String(filter || 'normal').toLowerCase().trim();
+    const filterMap: Record<string, string> = {
+      esquilo: 'asetrate=44100*1.45,aresample=44100,atempo=0.9',
+      grave: 'asetrate=44100*0.72,aresample=44100,atempo=1.15',
+      robo: "afftfilt=real='hypot(re,im)*sin(0)':imag='hypot(re,im)*cos(0)':win_size=512:overlap=0.75",
+      rapido: 'atempo=1.35',
+      lento: 'atempo=0.78',
+    };
+    const af = filterMap[rawFilter];
+
+    const base = path.join(os.tmpdir(), `nexuswa-stkaud-${uuidv4()}`);
+    const tmpIn = `${base}.in`;
+    const tmpOut = `${base}.mp3`;
+    try {
+      fs.writeFileSync(tmpIn, audioBuffer);
+      const ffArgs = ['-y', '-i', tmpIn, '-t', '18'];
+      if (af) ffArgs.push('-af', af);
+      ffArgs.push('-ac', '1', '-ar', '24000', '-acodec', 'libmp3lame', '-b:a', '64k', tmpOut);
+      await execFileAsync('ffmpeg', ffArgs, { timeout: 15_000 });
+      if (fs.existsSync(tmpOut)) {
+        const out = fs.readFileSync(tmpOut);
+        if (out.length > 256) {
+          const { durationSec } = await this.probeAudioDurationAndWaveform(out);
+          return {
+            buffer: out,
+            mimetype: 'audio/mpeg',
+            durationSec,
+            appliedFilter: af ? rawFilter : 'normal',
+          };
+        }
+      }
+    } catch {
+      // Fallback para buffer original se ffmpeg não estiver disponível
+    } finally {
+      for (const f of [tmpIn, tmpOut]) {
+        try {
+          if (fs.existsSync(f)) fs.unlinkSync(f);
+        } catch {}
+      }
+    }
+    const { durationSec } = await this.probeAudioDurationAndWaveform(audioBuffer);
+    return {
+      buffer: audioBuffer.subarray(0, 320_000),
+      mimetype: 'audio/mpeg',
+      durationSec,
+      appliedFilter: 'normal',
+    };
+  }
+
+  /**
+   * Gera Figurinha ANIMADA WebP 512x512 de Onda Sonora Pulsante para Áudio Falante!
+   * Usa 8 quadros animados via ffmpeg + libwebp (com fallback estático instantâneo se ffmpeg ausente).
+   */
+  public async createAnimatedAudioWaveformStickerWebp(params: {
+    authorName: string;
+    captionText: string;
+    durationSec: number;
+    bars: number[];
+    avatarBuffer?: Buffer | null;
+    exifMeta?: StickerExifMetadata;
+  }): Promise<{ webp: Buffer; animated: boolean }> {
+    const durSec = Math.max(1, Math.round(params.durationSec || 5));
+    const durLabel = `${Math.floor(durSec / 60)}:${String(durSec % 60).padStart(2, '0')}`;
+    const author = escapeHtml((params.authorName || 'Membro').slice(0, 16));
+    const quoteLines = wrapSvgLines(params.captionText || 'Reenvie esta figurinha para ouvir o áudio!', 24, 3);
+    const baseBars = params.bars.length >= 24 ? params.bars.slice(0, 24) : new Array(24).fill(45);
+
+    let circularAvatarPng: Buffer | null = null;
+    if (params.avatarBuffer) {
+      try {
+        const mask = Buffer.from(
+          `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"><circle cx="48" cy="48" r="48" fill="#fff"/></svg>`
+        );
+        circularAvatarPng = await sharp(params.avatarBuffer)
+          .rotate()
+          .resize(96, 96, { fit: 'cover' })
+          .composite([{ input: mask, blend: 'dest-in' }])
+          .png()
+          .toBuffer();
+      } catch {}
+    }
+
+    const renderFramePng = async (frameIdx: number, totalFrames: number): Promise<Buffer> => {
+      const activeHead = Math.floor((frameIdx / totalFrames) * 24);
+      const pulse = Math.sin((frameIdx / totalFrames) * Math.PI * 2);
+      const barSvg = baseBars
+        .map((baseH, i) => {
+          const waveMod = Math.sin((i * 0.55) + frameIdx * 0.9) * 16;
+          const hPct = Math.max(14, Math.min(100, Math.round(baseH + waveMod)));
+          const bh = Math.round((hPct / 100) * 86);
+          const x = 136 + i * 13;
+          const y = 266 - Math.round(bh / 2);
+          const dist = (i - activeHead + 24) % 24;
+          const col = dist < 10 ? '#34d399' : dist < 16 ? '#10b981' : '#334155';
+          return `<rect x="${x}" y="${y}" width="8" height="${bh}" rx="4" fill="${col}"/>`;
+        })
+        .join('');
+
+      const ringR = Math.round(36 + pulse * 4);
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+        <defs>
+          <linearGradient id="abg" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#0b151e"/>
+            <stop offset="100%" stop-color="#062820"/>
+          </linearGradient>
+        </defs>
+        <rect x="20" y="54" width="472" height="404" rx="44" fill="url(#abg)" stroke="#10b981" stroke-width="8"/>
+        <rect x="310" y="74" width="158" height="32" rx="16" fill="#10b981" fill-opacity="0.22" stroke="#34d399" stroke-width="2"/>
+        <circle cx="326" cy="90" r="5" fill="${frameIdx % 2 === 0 ? '#34d399' : '#a7f3d0'}"/>
+        <text x="396" y="95" text-anchor="middle" font-family="Arial, sans-serif" font-size="13" font-weight="900" letter-spacing="1" fill="#6ee7b7">ÁUDIO FALANTE</text>
+        ${
+          !circularAvatarPng
+            ? `<circle cx="96" cy="136" r="48" fill="#10b981" fill-opacity="0.2" stroke="#34d399" stroke-width="4"/>
+               <text x="96" y="152" text-anchor="middle" font-family="Arial, sans-serif" font-size="38" font-weight="900" fill="#6ee7b7">${escapeHtml(
+                 (params.authorName || 'NW').slice(0, 2).toUpperCase()
+               )}</text>`
+            : `<circle cx="96" cy="136" r="48" fill="none" stroke="#34d399" stroke-width="4"/>`
+        }
+        <text x="164" y="130" font-family="Arial, sans-serif" font-size="24" font-weight="800" fill="#ffffff">${author}</text>
+        <text x="164" y="160" font-family="Arial, sans-serif" font-size="16" font-weight="600" fill="#94a3b8">Nota de Voz • ${durLabel}</text>
+
+        <circle cx="84" cy="266" r="${ringR}" fill="#10b981" fill-opacity="0.22"/>
+        <circle cx="84" cy="266" r="32" fill="#10b981"/>
+        <polygon points="76,251 76,281 101,266" fill="#04190f"/>
+        ${barSvg}
+
+        <rect x="44" y="330" width="424" height="104" rx="22" fill="#0f172a" fill-opacity="0.86" stroke="#1e293b" stroke-width="2"/>
+        ${quoteLines
+          .map(
+            (l, idx) =>
+              `<text x="256" y="${366 + idx * 30}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="${
+                quoteLines.length > 2 ? 20 : 23
+              }" font-weight="700" fill="#f8fafc">${idx === 0 ? '“' : ''}${escapeHtml(l)}${
+                idx === quoteLines.length - 1 ? '”' : ''
+              }</text>`
+          )
+          .join('')}
+      </svg>`;
+
+      const composites: Array<{ input: Buffer; top: number; left: number }> = [
+        { input: Buffer.from(svg), top: 0, left: 0 },
+      ];
+      if (circularAvatarPng) {
+        composites.push({ input: circularAvatarPng, top: 88, left: 48 });
+      }
+      return await sharp({
+        create: { width: 512, height: 512, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+      })
+        .composite(composites)
+        .png()
+        .toBuffer();
+    };
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexuswa-wave-'));
+    const outWebp = path.join(tmpDir, 'out.webp');
+    try {
+      const totalFrames = 8;
+      for (let i = 0; i < totalFrames; i++) {
+        const frameBuf = await renderFramePng(i, totalFrames);
+        fs.writeFileSync(path.join(tmpDir, `frame_${String(i).padStart(2, '0')}.png`), frameBuf);
+      }
+      await execFileAsync(
+        'ffmpeg',
+        [
+          '-y',
+          '-framerate',
+          '7',
+          '-i',
+          path.join(tmpDir, 'frame_%02d.png'),
+          '-vcodec',
+          'libwebp',
+          '-lossless',
+          '0',
+          '-compression_level',
+          '4',
+          '-q:v',
+          '76',
+          '-loop',
+          '0',
+          '-preset',
+          'default',
+          '-an',
+          outWebp,
+        ],
+        { timeout: 15_000 }
+      );
+      if (fs.existsSync(outWebp)) {
+        const animBuf = fs.readFileSync(outWebp);
+        if (animBuf.length > 1000) {
+          return { webp: this.injectWebpExif(animBuf, params.exifMeta), animated: true };
+        }
+      }
+    } catch {
+      // Fallback para frame estático se ffmpeg ausente
+    } finally {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {}
+    }
+
+    const staticFrame = await renderFramePng(0, 8);
+    const staticWebp = await sharp(staticFrame).webp({ quality: 88 }).toBuffer();
+    return { webp: this.injectWebpExif(staticWebp, params.exifMeta), animated: false };
+  }
+
+  /**
+   * Gera Figurinha ANIMADA RGB/Neon WebP 512x512 para !attp <texto> via ffmpeg + libwebp (com fallback estático).
+   */
+  public async createAnimatedAttpStickerWebp(
+    text: string,
+    exifMeta?: StickerExifMetadata
+  ): Promise<{ webp: Buffer; animated: boolean }> {
+    const clean = String(text || 'NEXUSWA').trim().slice(0, 90).toUpperCase();
+    const lines = wrapSvgLines(clean, 14, 5);
+    const fontSize = lines.length <= 2 ? 68 : lines.length === 3 ? 54 : 44;
+    const lineHeight = Math.round(fontSize * 1.2);
+    const startY = Math.round(256 - ((lines.length - 1) * lineHeight) / 2 + fontSize * 0.34);
+
+    const paletteCycle = [
+      { fg: '#34d399', stroke: '#059669' },
+      { fg: '#38bdf8', stroke: '#0284c7' },
+      { fg: '#c084fc', stroke: '#9333ea' },
+      { fg: '#f472b6', stroke: '#db2777' },
+      { fg: '#facc15', stroke: '#ca8a04' },
+      { fg: '#fb7185', stroke: '#e11d48' },
+    ];
+
+    const renderSvgFrame = (idx: number) => {
+      const col = paletteCycle[idx % paletteCycle.length];
+      const tspans = lines
+        .map(
+          (line, li) =>
+            `<text x="256" y="${startY + li * lineHeight}" text-anchor="middle" font-family="Arial Black, Impact, Helvetica, sans-serif" font-weight="900" font-size="${fontSize}" fill="${col.fg}" stroke="#000000" stroke-width="10" paint-order="stroke">${escapeHtml(
+              line
+            )}</text>`
+        )
+        .join('\n');
+      return `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+        <rect x="20" y="20" width="472" height="472" rx="64" fill="#090d16" fill-opacity="0.9" stroke="${col.fg}" stroke-width="14"/>
+        <rect x="34" y="34" width="444" height="444" rx="54" fill="none" stroke="${col.stroke}" stroke-width="4" stroke-opacity="0.7"/>
+        ${tspans}
+      </svg>`;
+    };
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexuswa-attp-'));
+    const outWebp = path.join(tmpDir, 'attp.webp');
+    try {
+      for (let i = 0; i < paletteCycle.length; i++) {
+        const png = await sharp(Buffer.from(renderSvgFrame(i))).png().toBuffer();
+        fs.writeFileSync(path.join(tmpDir, `f_${i}.png`), png);
+      }
+      await execFileAsync(
+        'ffmpeg',
+        [
+          '-y',
+          '-framerate',
+          '5',
+          '-i',
+          path.join(tmpDir, 'f_%d.png'),
+          '-vcodec',
+          'libwebp',
+          '-lossless',
+          '0',
+          '-q:v',
+          '80',
+          '-loop',
+          '0',
+          '-an',
+          outWebp,
+        ],
+        { timeout: 12_000 }
+      );
+      if (fs.existsSync(outWebp)) {
+        const animBuf = fs.readFileSync(outWebp);
+        if (animBuf.length > 500) {
+          return { webp: this.injectWebpExif(animBuf, exifMeta), animated: true };
+        }
+      }
+    } catch {
+      // fallback estático
+    } finally {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {}
+    }
+
+    const staticWebp = await sharp(Buffer.from(renderSvgFrame(0))).webp({ quality: 88 }).toBuffer();
+    return { webp: this.injectWebpExif(staticWebp, exifMeta), animated: false };
+  }
+
+  /**
    * Converte um buffer de imagem em figurinha WebP 512x512 com EXIF Pack/Author.
    */
   public async imageBufferToWebpSticker(

@@ -383,6 +383,156 @@ export class AutomationRepository extends BaseRepository {
     return Number(res.affectedRows || 0) > 0;
   }
 
+  public async upsertStickerAudioLink(params: {
+    id: string;
+    tenantId: string;
+    groupJid: string;
+    sha256: string;
+    title: string;
+    transcript?: string | null;
+    audioBase64: string;
+    audioMimetype: string;
+    durationSec: number;
+    voiceFilter?: string;
+    createdBy?: string | null;
+  }): Promise<void> {
+    await this.run(
+      `INSERT INTO sticker_audio_links (
+        id, tenant_id, group_jid, sha256, title, transcript,
+        audio_base64, audio_mimetype, duration_sec, voice_filter, created_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ${this.upsertClause(
+        ['tenant_id', 'group_jid', 'sha256'],
+        [
+          { column: 'title' },
+          { column: 'transcript' },
+          { column: 'audio_base64' },
+          { column: 'audio_mimetype' },
+          { column: 'duration_sec' },
+          { column: 'voice_filter' },
+          { column: 'created_by' },
+        ]
+      )}`,
+      [
+        params.id,
+        params.tenantId,
+        params.groupJid || '*',
+        params.sha256,
+        params.title.slice(0, 175),
+        params.transcript ? params.transcript.slice(0, 600) : null,
+        params.audioBase64,
+        params.audioMimetype || 'audio/mpeg',
+        Math.max(0, Number(params.durationSec || 0)),
+        params.voiceFilter || 'normal',
+        params.createdBy || null,
+      ]
+    );
+  }
+
+  public async lookupStickerAudioLink(
+    tenantId: string,
+    groupJid: string,
+    sha256: string
+  ): Promise<{
+    id: string;
+    groupJid: string;
+    sha256: string;
+    title: string;
+    transcript: string | null;
+    audioBase64: string;
+    audioMimetype: string;
+    durationSec: number;
+    voiceFilter: string;
+    createdBy: string | null;
+    playCount: number;
+  } | null> {
+    const row = await this.findOne<any>(
+      `SELECT id, group_jid AS groupJid, sha256, title, transcript,
+              audio_base64 AS audioBase64, audio_mimetype AS audioMimetype,
+              duration_sec AS durationSec, voice_filter AS voiceFilter,
+              created_by AS createdBy, play_count AS playCount
+       FROM sticker_audio_links
+       WHERE tenant_id = ? AND (group_jid = ? OR group_jid = '*') AND sha256 = ?
+       ORDER BY CASE WHEN group_jid = ? THEN 0 ELSE 1 END
+       LIMIT 1`,
+      [tenantId, groupJid, sha256, groupJid]
+    );
+    if (!row) return null;
+    return {
+      ...row,
+      durationSec: Number(row.durationSec || 0),
+      playCount: Number(row.playCount || 0),
+    };
+  }
+
+  public async listStickerAudioLinks(
+    tenantId: string,
+    groupJid?: string
+  ): Promise<
+    Array<{
+      id: string;
+      groupJid: string;
+      sha256: string;
+      title: string;
+      transcript: string | null;
+      audioMimetype: string;
+      durationSec: number;
+      voiceFilter: string;
+      createdBy: string | null;
+      playCount: number;
+      createdAt: string;
+    }>
+  > {
+    const rows = groupJid
+      ? await this.findAll<any>(
+          `SELECT id, group_jid AS groupJid, sha256, title, transcript,
+                  audio_mimetype AS audioMimetype, duration_sec AS durationSec,
+                  voice_filter AS voiceFilter, created_by AS createdBy,
+                  play_count AS playCount, created_at AS createdAt
+           FROM sticker_audio_links
+           WHERE tenant_id = ? AND (group_jid = ? OR group_jid = '*')
+           ORDER BY play_count DESC, created_at DESC
+           LIMIT 40`,
+          [tenantId, groupJid]
+        )
+      : await this.findAll<any>(
+          `SELECT id, group_jid AS groupJid, sha256, title, transcript,
+                  audio_mimetype AS audioMimetype, duration_sec AS durationSec,
+                  voice_filter AS voiceFilter, created_by AS createdBy,
+                  play_count AS playCount, created_at AS createdAt
+           FROM sticker_audio_links
+           WHERE tenant_id = ?
+           ORDER BY created_at DESC
+           LIMIT 60`,
+          [tenantId]
+        );
+    return rows.map((r) => ({
+      ...r,
+      durationSec: Number(r.durationSec || 0),
+      playCount: Number(r.playCount || 0),
+    }));
+  }
+
+  public async incrementStickerAudioPlayCount(id: string): Promise<void> {
+    await this.run(`UPDATE sticker_audio_links SET play_count = play_count + 1 WHERE id = ?`, [id]).catch(() => {});
+  }
+
+  public async deleteStickerAudioLink(tenantId: string, groupJid: string, sha256: string): Promise<boolean> {
+    const res = await this.run(
+      `DELETE FROM sticker_audio_links WHERE tenant_id = ? AND (group_jid = ? OR group_jid = '*') AND sha256 = ?`,
+      [tenantId, groupJid, sha256]
+    );
+    return Number(res.affectedRows || 0) > 0;
+  }
+
+  public async deleteStickerAudioLinkById(tenantId: string, id: string): Promise<boolean> {
+    const res = await this.run(
+      `DELETE FROM sticker_audio_links WHERE tenant_id = ? AND id = ?`,
+      [tenantId, id]
+    );
+    return Number(res.affectedRows || 0) > 0;
+  }
+
   public async listInactiveMembers(
     tenantId: string,
     groupJid: string,

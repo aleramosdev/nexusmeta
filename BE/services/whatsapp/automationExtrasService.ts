@@ -455,6 +455,72 @@ class AutomationExtrasService {
     return await automationRepository.deleteStickerCommand(tenantId, groupJid, sha256);
   }
 
+  // === Figurinhas Falantes (SHA-256 -> Áudio PTT) ===
+  private stickerAudioCooldown = new Map<string, number>();
+
+  public async registerStickerAudioLink(params: {
+    tenantId: string;
+    groupJid: string;
+    sha256: string;
+    title: string;
+    transcript?: string | null;
+    audioBuffer: Buffer;
+    audioMimetype: string;
+    durationSec: number;
+    voiceFilter?: string;
+    createdBy?: string | null;
+  }): Promise<string> {
+    const id = uuidv4();
+    await automationRepository.upsertStickerAudioLink({
+      id,
+      tenantId: params.tenantId,
+      groupJid: params.groupJid || '*',
+      sha256: params.sha256,
+      title: params.title,
+      transcript: params.transcript || null,
+      audioBase64: params.audioBuffer.toString('base64'),
+      audioMimetype: params.audioMimetype || 'audio/mpeg',
+      durationSec: params.durationSec,
+      voiceFilter: params.voiceFilter || 'normal',
+      createdBy: params.createdBy || null,
+    });
+    return id;
+  }
+
+  public async lookupStickerAudioLink(tenantId: string, groupJid: string, sha256: string) {
+    return await automationRepository.lookupStickerAudioLink(tenantId, groupJid, sha256);
+  }
+
+  public checkAndMarkStickerAudioCooldown(groupJid: string, sha256: string, cooldownMs = 4500): boolean {
+    const key = `${groupJid}:${sha256}`;
+    const now = Date.now();
+    const last = this.stickerAudioCooldown.get(key) || 0;
+    if (now - last < cooldownMs) return false;
+    this.stickerAudioCooldown.set(key, now);
+    if (this.stickerAudioCooldown.size > 500) {
+      for (const [k, ts] of this.stickerAudioCooldown.entries()) {
+        if (now - ts > 60_000) this.stickerAudioCooldown.delete(k);
+      }
+    }
+    return true;
+  }
+
+  public async incrementStickerAudioPlayCount(id: string): Promise<void> {
+    await automationRepository.incrementStickerAudioPlayCount(id);
+  }
+
+  public async listStickerAudioLinks(tenantId: string, groupJid?: string) {
+    return await automationRepository.listStickerAudioLinks(tenantId, groupJid);
+  }
+
+  public async deleteStickerAudioLink(tenantId: string, groupJid: string, sha256: string): Promise<boolean> {
+    return await automationRepository.deleteStickerAudioLink(tenantId, groupJid, sha256);
+  }
+
+  public async deleteStickerAudioLinkById(tenantId: string, id: string): Promise<boolean> {
+    return await automationRepository.deleteStickerAudioLinkById(tenantId, id);
+  }
+
   // === Anti-Inativos ===
   public async listInactiveMembers(
     tenantId: string,

@@ -72,6 +72,8 @@ function buildLocalStandardizedRules(params: {
 export interface FridayReplyResult {
   replyText: string;
   stickerBuffer?: Buffer;
+  stickerAudioBuffer?: Buffer;
+  stickerAudioMimetype?: string;
   mentionedJids?: string[];
   groupMentions?: Array<{ groupJid: string; groupSubject: string }>;
   shouldMentionAdmins: boolean;
@@ -549,6 +551,8 @@ class FridayEngine {
 
       let cleanReplyText = result.text || '';
       let stickerBuffer: Buffer | undefined;
+      let stickerAudioBuffer: Buffer | undefined;
+      let stickerAudioMimetype: string | undefined;
       const stickerMatch = cleanReplyText.match(/\[STICKER:([a-z0-9_-]+)\]/i);
       if (stickerMatch) {
         cleanReplyText = cleanReplyText.replace(/\[STICKER:[a-z0-9_-]+\]/gi, '').trim();
@@ -559,6 +563,13 @@ class FridayEngine {
           const b64 = chosen?.dataUrl?.split(',')[1];
           if (b64) {
             stickerBuffer = Buffer.from(b64, 'base64');
+          }
+          if (chosen?.audioDataUrl && chosen.audioDataUrl.includes('base64,')) {
+            const audB64 = chosen.audioDataUrl.split('base64,')[1];
+            if (audB64) {
+              stickerAudioBuffer = Buffer.from(audB64, 'base64');
+              stickerAudioMimetype = chosen.audioMimetype || 'audio/mpeg';
+            }
           }
         }
       }
@@ -642,6 +653,8 @@ class FridayEngine {
       return {
         replyText: cleanReplyText,
         stickerBuffer,
+        stickerAudioBuffer,
+        stickerAudioMimetype,
         mentionedJids: Array.from(mentionedJidsSet),
         groupMentions: groupMentionsList.length > 0 ? groupMentionsList : undefined,
         shouldMentionAdmins,

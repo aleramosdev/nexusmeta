@@ -8,6 +8,7 @@ import { AnimatedIconsax } from '@/components/icons/AnimatedIconsax';
 import { SectionGuideBanner } from '@/components/SectionGuideBanner';
 import { AiRouterPanel } from '@/components/AiRouterPanel';
 import { NexusMindBrainPanel } from '@/components/ai/NexusMindBrainPanel';
+import { AiIdentityAndStickerStudio } from '@/components/ai/AiIdentityAndStickerStudio';
 import type {
   AiUsageBreakdown,
   AppTab,
@@ -59,18 +60,22 @@ export function AiTab({
   const [splitMessages, setSplitMessages] = useState(true);
   const [typingSim, setTypingSim] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [generatingAvatar, setGeneratingAvatar] = useState(false);
-  const [generatingStickers, setGeneratingStickers] = useState(false);
-  const [generatingCustomSticker, setGeneratingCustomSticker] = useState(false);
-  const [customStickerExpression, setCustomStickerExpression] = useState<string>('top');
-  const [customStickerTag, setCustomStickerTag] = useState<string>('APROVADO!');
   const [aiCustomization, setAiCustomization] = useState<{
     avatarDataUrl: string;
+    avatarHistory: any[];
     appearanceDescription: string;
-    imageEngine?: string;
-    visualStyle?: string;
-    stickerMode?: string;
-    visualAnalysis?: {
+    imageEngine: string;
+    visualStyle: string;
+    avatarFraming: string;
+    avatarLighting: string;
+    avatarBackground: string;
+    avatarNegativePrompt: string;
+    useAvatarReference: boolean;
+    stickerMode: string;
+    stickerLayoutStyle: string;
+    stickerPackName: string;
+    stickerAuthorName: string;
+    visualAnalysis: {
       characterSummaryPt: string;
       detectedStyle: string;
       dominantColors?: { primary: string; secondary: string; accent: string };
@@ -78,7 +83,7 @@ export function AiTab({
     } | null;
     emojiLevel: 'none' | 'moderate' | 'expressive';
     useStickers: boolean;
-    stickerPack: Array<{ id: string; expression: string; label: string; tag?: string; dataUrl: string }>;
+    stickerPack: any[];
     responseLength: 'short' | 'balanced' | 'detailed';
     speechStyle: 'formal' | 'natural_br' | 'internet_slang' | 'technical' | 'playful_sarcastic';
     greetingMessage: string;
@@ -90,10 +95,19 @@ export function AiTab({
     empathyLevel: number;
   }>({
     avatarDataUrl: '',
+    avatarHistory: [],
     appearanceDescription: '',
     imageEngine: 'auto_best',
     visualStyle: 'realistic_photo',
+    avatarFraming: 'bust',
+    avatarLighting: 'studio_soft',
+    avatarBackground: 'studio_clean',
+    avatarNegativePrompt: 'text, watermark, logo, distorted hands, plastic skin, blurry, cartoon face',
+    useAvatarReference: false,
     stickerMode: 'photo_badge_studio',
+    stickerLayoutStyle: 'die_cut_clean',
+    stickerPackName: 'NexusWA Studio',
+    stickerAuthorName: 'NexusWA IA',
     visualAnalysis: null,
     emojiLevel: 'moderate',
     useStickers: false,
@@ -319,146 +333,6 @@ export function AiTab({
       setFeedback({ type: 'ok', text: 'Documento removido.' });
     } catch (err: any) {
       setFeedback({ type: 'err', text: err?.message || 'Erro ao remover documento.' });
-    }
-  };
-
-  const handleAvatarFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 3 * 1024 * 1024) {
-      setFeedback({ type: 'err', text: 'A foto de perfil da IA deve ter no máximo 3 MB.' });
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = String(reader.result || '');
-      if (dataUrl.startsWith('data:image/')) {
-        setAiCustomization((prev) => ({ ...prev, avatarDataUrl: dataUrl }));
-      }
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleGenerateAvatar = async () => {
-    if (!aiCustomization.appearanceDescription.trim()) {
-      setFeedback({ type: 'err', text: 'Descreva a aparência da IA antes de gerar a imagem.' });
-      return;
-    }
-    setGeneratingAvatar(true);
-    setFeedback(null);
-    try {
-      const res = await apiFetch<{
-        success: boolean;
-        avatarDataUrl: string;
-        source: string;
-        modelUsed?: string;
-      }>('/api/ai/generate-avatar', {
-        method: 'POST',
-        body: JSON.stringify({
-          aiName,
-          appearanceDescription: aiCustomization.appearanceDescription,
-          imageEngine: aiCustomization.imageEngine || 'auto_best',
-          visualStyle: aiCustomization.visualStyle || 'realistic_photo',
-        }),
-      });
-      if (res.avatarDataUrl) {
-        setAiCustomization((prev) => ({ ...prev, avatarDataUrl: res.avatarDataUrl }));
-        const engineLabel =
-          res.source === 'google_gemini_image'
-            ? `Google Gemini Image (${res.modelUsed || 'Gemini 2.5'})`
-            : res.source === 'gemini_imagen'
-              ? `Google Imagen 3 (${res.modelUsed || 'imagen-3.0'})`
-              : res.source === 'openai_dalle3'
-                ? 'OpenAI DALL-E 3'
-                : res.source === 'flux_pro'
-                  ? `Motor IA Flux (${res.modelUsed || 'flux'})`
-                  : 'Estúdio Vetorial HD';
-        setFeedback({
-          type: 'ok',
-          text: `Foto de perfil da IA criada com sucesso via ${engineLabel}! Agora você pode gerar figurinhas personalizadas baseadas nesta imagem.`,
-        });
-      }
-    } catch (err: any) {
-      setFeedback({ type: 'err', text: err?.message || 'Erro ao gerar imagem da IA.' });
-    } finally {
-      setGeneratingAvatar(false);
-    }
-  };
-
-  const handleGenerateStickers = async () => {
-    setGeneratingStickers(true);
-    setFeedback(null);
-    try {
-      const res = await apiFetch<{
-        success: boolean;
-        stickerPack: any[];
-        visualAnalysis?: any;
-      }>('/api/ai/generate-stickers', {
-        method: 'POST',
-        body: JSON.stringify({
-          aiName,
-          avatarDataUrl: aiCustomization.avatarDataUrl,
-          appearanceDescription: aiCustomization.appearanceDescription,
-          stickerMode: aiCustomization.stickerMode || 'photo_badge_studio',
-        }),
-      });
-      if (Array.isArray(res.stickerPack)) {
-        setAiCustomization((prev) => ({
-          ...prev,
-          useStickers: true,
-          stickerPack: res.stickerPack,
-          visualAnalysis: res.visualAnalysis || prev.visualAnalysis,
-        }));
-        setFeedback({
-          type: 'ok',
-          text: `${res.stickerPack.length} figurinhas personalizadas criadas a partir da análise da imagem de perfil!`,
-        });
-      }
-    } catch (err: any) {
-      setFeedback({ type: 'err', text: err?.message || 'Erro ao gerar pack de figurinhas.' });
-    } finally {
-      setGeneratingStickers(false);
-    }
-  };
-
-  const handleGenerateCustomSticker = async () => {
-    if (!customStickerTag.trim()) {
-      setFeedback({ type: 'err', text: 'Digite o texto/legenda da figurinha personalizada.' });
-      return;
-    }
-    setGeneratingCustomSticker(true);
-    setFeedback(null);
-    try {
-      const res = await apiFetch<{
-        success: boolean;
-        sticker: any;
-        stickerPack: any[];
-      }>('/api/ai/generate-custom-sticker', {
-        method: 'POST',
-        body: JSON.stringify({
-          aiName,
-          avatarDataUrl: aiCustomization.avatarDataUrl,
-          appearanceDescription: aiCustomization.appearanceDescription,
-          expression: customStickerExpression,
-          customTag: customStickerTag.trim(),
-          stickerMode: aiCustomization.stickerMode || 'photo_badge_studio',
-        }),
-      });
-      if (Array.isArray(res.stickerPack)) {
-        setAiCustomization((prev) => ({
-          ...prev,
-          useStickers: true,
-          stickerPack: res.stickerPack,
-        }));
-        setFeedback({
-          type: 'ok',
-          text: `Figurinha personalizada "${customStickerTag.toUpperCase()}" criada com base na foto de perfil!`,
-        });
-      }
-    } catch (err: any) {
-      setFeedback({ type: 'err', text: err?.message || 'Erro ao criar figurinha personalizada.' });
-    } finally {
-      setGeneratingCustomSticker(false);
     }
   };
 
@@ -716,334 +590,21 @@ export function AiTab({
         })}
       </div>
 
-      {/* ABA 1: IDENTIDADE & VISUAL */}
+      {/* ABA 1: IDENTIDADE, RETRATO IA & ESTÚDIO DE FIGURINHAS FALANTES */}
       {activeSubTab === 'identidade' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <AnimatedCard className={`lg:col-span-6 p-6 ${cardBg} space-y-5`}>
-            <div>
-              <h2 className="text-base font-bold">Quem é a sua IA?</h2>
-              <p className="text-xs text-[var(--muted)]">
-                Escolha o nome, o papel e anexe uma foto de perfil (ou gere uma imagem descrevendo a aparência).
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs text-[var(--muted)] mb-1">Nome da IA</label>
-                <input
-                  type="text"
-                  value={aiName}
-                  onChange={(e) => setAiName(e.target.value)}
-                  placeholder="Ex: Luna, Jarvis, Sofia..."
-                  className="w-full px-3 py-2.5 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-xs text-[var(--foreground)]"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-[var(--muted)] mb-1">Função / Cargo dela</label>
-                <input
-                  type="text"
-                  value={aiRoleTitle}
-                  onChange={(e) => setAiRoleTitle(e.target.value)}
-                  placeholder="Ex: Atendente VIP, Moderadora..."
-                  className="w-full px-3 py-2.5 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-xs text-[var(--foreground)]"
-                />
-              </div>
-            </div>
-
-            <div className="p-4 rounded-2xl bg-[var(--surface-secondary)]/60 border border-[var(--border)] space-y-4">
-              <div className="flex flex-wrap items-center gap-4">
-                <div className="w-20 h-20 rounded-2xl border border-[var(--border)] bg-[var(--field-background)] overflow-hidden flex items-center justify-center shrink-0">
-                  {aiCustomization.avatarDataUrl ? (
-                    <img
-                      src={aiCustomization.avatarDataUrl}
-                      alt={aiName || 'Avatar IA'}
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <AnimatedIconsax name="magic" size={28} color="#a78bfa" />
-                  )}
-                </div>
-                <div className="flex-1 min-w-[180px] space-y-2">
-                  <div className="text-xs font-bold">Foto de Perfil da IA</div>
-                  <div className="flex flex-wrap gap-2">
-                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-xs font-semibold cursor-pointer hover:border-emerald-500/40">
-                      <AnimatedIconsax name="image" size={14} />
-                      <span>Anexar Foto</span>
-                      <input type="file" accept="image/*" onChange={handleAvatarFileUpload} className="hidden" />
-                    </label>
-                    {aiCustomization.avatarDataUrl && (
-                      <button
-                        type="button"
-                        onClick={() => setAiCustomization((prev) => ({ ...prev, avatarDataUrl: '' }))}
-                        className="px-3 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-semibold cursor-pointer"
-                      >
-                        Remover
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  <div>
-                    <label className="block text-[var(--muted)] mb-1">Motor de IA para Criar Imagem</label>
-                    <select
-                      value={aiCustomization.imageEngine || 'auto_best'}
-                      onChange={(e) =>
-                        setAiCustomization((prev) => ({ ...prev, imageEngine: e.target.value }))
-                      }
-                      className="w-full px-3 py-2 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-[var(--foreground)]"
-                    >
-                      <option value="auto_best">Automático (Melhor IA: Imagen 4 → Gemini Image → GPT-Image-1 → Flux)</option>
-                      <option value="google_imagen_4">Google Imagen 4 (Alta Definição 2026)</option>
-                      <option value="google_gemini_image">Google Gemini 2.5 Flash Image (Nano Banana)</option>
-                      <option value="google_imagen_3">Google Imagen 3 (Clássico)</option>
-                      <option value="openai_gpt_image">OpenAI GPT-Image-1 (usa chave OpenAI do cofre)</option>
-                      <option value="openai_dalle3">OpenAI DALL-E 3 (usa chave OpenAI do cofre)</option>
-                      <option value="flux_pro">Flux Pro Realism &amp; Art (Sem consumir cota)</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[var(--muted)] mb-1">Estilo Visual do Avatar</label>
-                    <select
-                      value={aiCustomization.visualStyle || 'realistic_photo'}
-                      onChange={(e) =>
-                        setAiCustomization((prev) => ({ ...prev, visualStyle: e.target.value }))
-                      }
-                      className="w-full px-3 py-2 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-[var(--foreground)]"
-                    >
-                      <option value="realistic_photo">Fotografia Realista de Estúdio 8K</option>
-                      <option value="3d_pixar">Personagem 3D Estilo Pixar / Disney</option>
-                      <option value="anime_modern">Anime Studio / Ilustração Moderna</option>
-                      <option value="cyberpunk_neon">Cyberpunk Futurista Neon</option>
-                      <option value="executive_clean">Retrato Executivo &amp; Corporativo VIP</option>
-                      <option value="comic_pop">HQ / Concept Art Vibrante</option>
-                    </select>
-                  </div>
-                </div>
-
-                <label className="block text-xs text-[var(--muted)]">
-                  Descreva a aparência da sua IA para gerar a foto de perfil:
-                </label>
-                <textarea
-                  rows={2}
-                  value={aiCustomization.appearanceDescription}
-                  onChange={(e) =>
-                    setAiCustomization((prev) => ({ ...prev, appearanceDescription: e.target.value }))
-                  }
-                  placeholder="Ex: Mulher jovem com cabelo castanho ondulado, óculos modernos, jaqueta preta elegante e sorriso acolhedor em estúdio..."
-                  className="w-full p-3 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-xs text-[var(--foreground)]"
-                />
-                <RippleButton type="button" onClick={handleGenerateAvatar} disabled={generatingAvatar}>
-                  <AnimatedIconsax name="magic" size={15} spinning={generatingAvatar} />
-                  <span>{generatingAvatar ? 'Gerando Imagem com IA...' : 'Gerar Foto de Perfil com IA'}</span>
-                </RippleButton>
-              </div>
-            </div>
-
-            <LiquidButton onClick={() => handleSaveConfig(false)} disabled={saving} className="w-full">
-              <span>{saving ? 'Salvando...' : 'Salvar Identidade'}</span>
-            </LiquidButton>
-          </AnimatedCard>
-
-          <AnimatedCard className={`lg:col-span-6 p-6 ${cardBg} space-y-5`}>
-            <div>
-              <h2 className="text-base font-bold">Estúdio de Figurinhas Personalizadas (Baseadas na Foto de Perfil)</h2>
-              <p className="text-xs text-[var(--muted)]">
-                A IA analisa a imagem de perfil que você gerou ou anexou ao lado e cria figurinhas exclusivas mantendo a identidade visual padrão.
-              </p>
-            </div>
-
-            <div className="space-y-4 text-xs">
-              <div>
-                <label className="block text-[var(--muted)] mb-1">Quanto de emoji a IA pode usar?</label>
-                <select
-                  value={aiCustomization.emojiLevel}
-                  onChange={(e) =>
-                    setAiCustomization((prev) => ({
-                      ...prev,
-                      emojiLevel: e.target.value as 'none' | 'moderate' | 'expressive',
-                    }))
-                  }
-                  className="w-full px-3 py-2.5 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-[var(--foreground)]"
-                >
-                  <option value="none">Sem emojis (apenas texto)</option>
-                  <option value="moderate">Moderado (natural e equilibrado)</option>
-                  <option value="expressive">Expressivo (bastante emojis)</option>
-                </select>
-              </div>
-
-              <div className="p-4 rounded-2xl bg-[var(--surface-secondary)]/60 border border-[var(--border)] space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <AnimatedSwitch
-                    checked={aiCustomization.useStickers}
-                    onCheckedChange={(v) => setAiCustomization((prev) => ({ ...prev, useStickers: v }))}
-                    label="Enviar Figurinhas de reação no WhatsApp"
-                  />
-                  <span
-                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                      aiCustomization.avatarDataUrl
-                        ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                        : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                    }`}
-                  >
-                    {aiCustomization.avatarDataUrl
-                      ? 'Base: Foto de Perfil Ativa'
-                      : 'Anexe ou gere uma foto ao lado'}
-                  </span>
-                </div>
-
-                <div>
-                  <label className="block text-[var(--muted)] mb-1">Modo de Criação a partir da Imagem Padrão</label>
-                  <select
-                    value={aiCustomization.stickerMode || 'photo_badge_studio'}
-                    onChange={(e) =>
-                      setAiCustomization((prev) => ({ ...prev, stickerMode: e.target.value }))
-                    }
-                    className="w-full px-3 py-2 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-[var(--foreground)]"
-                  >
-                    <option value="photo_badge_studio">
-                      Fiel à Foto Padrão: Analisa a Foto de Perfil + Moldura Die-Cut &amp; Legendas IA
-                    </option>
-                    <option value="ai_character_variations">
-                      Variações por IA (Gemini Vision + Image): Gera Novas Expressões da Mesma Personagem
-                    </option>
-                  </select>
-                </div>
-
-                {aiCustomization.visualAnalysis?.characterSummaryPt && (
-                  <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-[11px] text-emerald-200 space-y-0.5">
-                    <div className="font-bold flex items-center gap-1.5">
-                      <AnimatedIconsax name="eye" size={13} className="text-emerald-400" />
-                      <span>Análise Visual da Foto de Perfil ({aiCustomization.visualAnalysis.detectedStyle || 'IA Vision'}):</span>
-                    </div>
-                    <div className="text-[var(--foreground)]/90">
-                      {aiCustomization.visualAnalysis.characterSummaryPt}
-                    </div>
-                  </div>
-                )}
-
-                <RippleButton
-                  type="button"
-                  onClick={handleGenerateStickers}
-                  disabled={generatingStickers}
-                >
-                  <AnimatedIconsax name="magic" size={15} spinning={generatingStickers} />
-                  <span>
-                    {generatingStickers
-                      ? 'Analisando Foto de Perfil e Criando Figurinhas...'
-                      : aiCustomization.stickerPack.length > 0
-                        ? 'Reanalisar Foto de Perfil & Recriar Pack (8 Expressões)'
-                        : 'Analisar Foto de Perfil & Criar Pack de Figurinhas'}
-                  </span>
-                </RippleButton>
-
-                {/* Criador rápido de figurinha personalizada avulsa */}
-                <div className="pt-2 border-t border-[var(--border)] space-y-2">
-                  <div className="text-[11px] font-bold text-[var(--foreground)]">
-                    Criar Figurinha Personalizada com Sua Frase (Baseada na Foto de Perfil)
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <select
-                      value={customStickerExpression}
-                      onChange={(e) => setCustomStickerExpression(e.target.value)}
-                      className="px-2.5 py-2 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-xs text-[var(--foreground)]"
-                    >
-                      <option value="top">Top / Aprovado</option>
-                      <option value="feliz">Feliz / Rindo</option>
-                      <option value="zueira">Piscando / Zueira</option>
-                      <option value="pensativa">Pensativa</option>
-                      <option value="surpresa">Surpresa / Choque</option>
-                      <option value="brava">Brava / Regra</option>
-                      <option value="amor">Amor / Carinho</option>
-                      <option value="triste">Triste</option>
-                    </select>
-                    <input
-                      type="text"
-                      maxLength={16}
-                      value={customStickerTag}
-                      onChange={(e) => setCustomStickerTag(e.target.value)}
-                      placeholder="Ex: BOM DIA!, OLHA A REGRA"
-                      className="px-2.5 py-2 rounded-xl bg-[var(--field-background)] border border-[var(--border)] text-xs text-[var(--foreground)]"
-                    />
-                    <RippleButton
-                      type="button"
-                      variant="secondary"
-                      onClick={handleGenerateCustomSticker}
-                      disabled={generatingCustomSticker}
-                    >
-                      <AnimatedIconsax name="add" size={14} spinning={generatingCustomSticker} />
-                      <span>{generatingCustomSticker ? 'Criando...' : 'Adicionar Figurinha'}</span>
-                    </RippleButton>
-                  </div>
-                </div>
-
-                {aiCustomization.stickerPack.length > 0 && (
-                  <div className="grid grid-cols-4 gap-2.5 pt-2">
-                    {aiCustomization.stickerPack.map((stk) => (
-                      <div
-                        key={stk.id || stk.expression}
-                        className="p-2 rounded-xl bg-[var(--field-background)] border border-[var(--border)] flex flex-col items-center gap-1 relative group"
-                        title={stk.label}
-                      >
-                        <img src={stk.dataUrl} alt={stk.label} className="w-16 h-16 object-contain" />
-                        <span className="text-[10px] font-semibold text-[var(--foreground)] truncate w-full text-center">
-                          {stk.tag || stk.label}
-                        </span>
-                        <span className="text-[9px] text-[var(--muted)] truncate w-full text-center">
-                          [{stk.expression}]
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {stickerModels.length > 0 && (
-                  <div className="pt-3 border-t border-[var(--border)] space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-bold text-[var(--foreground)]">
-                        Catálogo de 8 Modelos de Figurinha no WhatsApp (!s [modelo] / !figia)
-                      </span>
-                      <span className="text-[10px] text-[var(--muted)]">Digite !s modelos no grupo</span>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {stickerModels.map((m) => (
-                        <div
-                          key={m.id}
-                          className="p-2.5 rounded-xl bg-[var(--field-background)] border border-[var(--border)] space-y-1"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-bold text-[var(--foreground)] flex items-center gap-1.5 min-w-0">
-                              <span
-                                className="w-2.5 h-2.5 rounded-full shrink-0"
-                                style={{ backgroundColor: m.accentColor }}
-                              />
-                              <span className="truncate">{m.label}</span>
-                            </span>
-                            <span
-                              className={`px-1.5 py-0.5 rounded text-[9px] font-bold whitespace-nowrap shrink-0 ${
-                                m.category === 'local_free'
-                                  ? 'bg-emerald-500/15 text-emerald-400'
-                                  : 'bg-fuchsia-500/15 text-fuchsia-300'
-                              }`}
-                            >
-                              {m.shortTag}
-                            </span>
-                          </div>
-                          <div className="text-[10px] text-[var(--muted)] leading-snug">{m.description}</div>
-                          <div className="text-[10px] font-mono text-[var(--accent)]">
-                            !s {m.aliases[0] || m.id}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          </AnimatedCard>
-        </div>
+        <AiIdentityAndStickerStudio
+          aiName={aiName}
+          setAiName={setAiName}
+          aiRoleTitle={aiRoleTitle}
+          setAiRoleTitle={setAiRoleTitle}
+          aiCustomization={aiCustomization}
+          setAiCustomization={setAiCustomization}
+          groups={groups}
+          stickerModels={stickerModels}
+          saving={saving}
+          onSaveConfig={handleSaveConfig}
+          onFeedback={setFeedback}
+        />
       )}
 
       {/* PERSONALIDADE & ESTILO (integrada em 03.1 Identidade & Personalidade) */}

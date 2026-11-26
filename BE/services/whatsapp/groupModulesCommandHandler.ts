@@ -4,10 +4,13 @@ import { groupsRepository } from '../../repositories/groupsRepository.js';
 import { inboxRepository } from '../../repositories/inboxRepository.js';
 import { BRAZIL_AND_GLOBAL_TIMEZONES, formatNowInTimezone, isValidTimezone } from '../../utils/timezone.js';
 import {
+  computeBufferSha256Base64,
   renderStyledStickerWebp,
   resolveStickerModelStyle,
   STICKER_MODEL_CATALOG,
 } from '../ai/aiAvatarService.js';
+import { fridayEngine } from '../ai/fridayEngine.js';
+import { voiceTtsService } from '../ai/voiceTtsService.js';
 import { paymentService } from '../billing/paymentService.js';
 import { automationExtrasService } from './automationExtrasService.js';
 import { casinoService } from './casinoService.js';
@@ -102,6 +105,26 @@ const ALIAS_TO_KEY: Record<string, string> = {
   f: 'sticker',
   fig: 'sticker',
   figurinha: 'sticker',
+  saudio: 'saudio',
+  figaudio: 'saudio',
+  audiofig: 'saudio',
+  figvoz: 'saudio',
+  stickeraudio: 'saudio',
+  vincularaudio: 'saudio',
+  quote: 'quote',
+  q: 'quote',
+  figquote: 'quote',
+  figbalao: 'quote',
+  balao: 'quote',
+  fignome: 'fignome',
+  rename: 'fignome',
+  take: 'fignome',
+  exif: 'fignome',
+  figpack: 'fignome',
+  toimg: 'toimg',
+  paraimg: 'toimg',
+  figimg: 'toimg',
+  imgfig: 'toimg',
   attp: 'ttp',
   figbrat: 'brat',
   figmeme: 'figpronta',
@@ -935,15 +958,435 @@ class GroupModulesCommandHandler {
     }
 
     // =========================================================================
-    // 5. MÍDIA, FIGURINHAS (!s, !ttp, !brat, !fig*), EFEITOS, ÁUDIO & PESQUISA
+    // 5. MÍDIA, FIGURINHAS (!s, !saudio, !quote, !roubar, !toimg, !ttp/!attp/!brat, !fig*)
     // =========================================================================
-    const stickerExif = {
+    const rawStickerExif = {
       packName: cfg.autoSticker?.packName || ctx.group.name || 'NexusWA',
       authorName: cfg.autoSticker?.authorName || 'NexusWA',
     };
 
+    // Helper: registra o vínculo de áudio tanto pelo SHA256 do WebP quanto pelo fileSha256 atribuído pelo WhatsApp ao enviar
+    const sendAndLinkAudioSticker = async (params: {
+      webpBuffer: Buffer;
+      audioBuffer: Buffer;
+      audioMimetype: string;
+      durationSec: number;
+      title: string;
+      transcript?: string | null;
+      voiceFilter?: string;
+      sendPreviewAudio?: boolean;
+      extraNote?: string;
+    }) => {
+      const sentStk = await sendQueue.enqueue(ctx.instanceId, () =>
+        ctx.sock.sendMessage(ctx.group.groupJid, { sticker: params.webpBuffer }, { quoted: ctx.msg })
+      );
+      const hashes = new Set<string>([computeBufferSha256Base64(params.webpBuffer)]);
+      const waRawSha = (sentStk as any)?.message?.stickerMessage?.fileSha256;
+      if (waRawSha) {
+        hashes.add(Buffer.from(waRawSha).toString('base64'));
+      }
+      for (const sha of hashes) {
+        await automationExtrasService.registerStickerAudioLink({
+          tenantId: ctx.tenantId,
+          groupJid: ctx.group.groupJid,
+          sha256: sha,
+          title: params.title,
+          transcript: params.transcript || null,
+          audioBuffer: params.audioBuffer,
+          audioMimetype: params.audioMimetype,
+          durationSec: params.durationSec,
+          voiceFilter: params.voiceFilter || 'normal',
+          createdBy: ctx.senderName || ctx.senderJid,
+        });
+      }
+      if (params.sendPreviewAudio) {
+        await ctx.sock.sendPresenceUpdate('recording', ctx.group.groupJid).catch(() => {});
+        await sendQueue.enqueue(ctx.instanceId, () =>
+          ctx.sock.sendMessage(
+            ctx.group.groupJid,
+            { audio: params.audioBuffer, mimetype: params.audioMimetype, ptt: true },
+            { quoted: sentStk || ctx.msg }
+          )
+        );
+      }
+      if (params.extraNote) {
+        await sendQueue.editOrSendText(ctx.instanceId, ctx.sock, ctx.group.groupJid, params.extraNote, {
+          reuseChatAnchor: true,
+          trackAsChatAnchor: true,
+          quoted: sentStk || ctx.msg,
+          tenantId: ctx.tenantId,
+        });
+      }
+    };
+
+    // Helper: cria figurinha falante animada a partir de um buffer de áudio
+    const buildAudioTalkingStickerFromBuffer = async (params: {
+      audioBuf: Buffer;
+      captionInput: string;
+      voiceFilter?: string;
+      authorJid?: string | null;
+      authorName?: string;
+      exif: { packName: string; authorName: string };
+    }) => {
+      const normalizedAud = await mediaStickerToolsService.normalizeAudioForStickerLink(
+        params.audioBuf,
+        params.voiceFilter
+      );
+      const { durationSec, bars } = await mediaStickerToolsService.probeAudioDurationAndWaveform(normalizedAud.buffer);
+
+      let transcript = params.captionInput.trim();
+      if (!transcript) {
+        const stt = await fridayEngine
+          .transcribeAudioIfFreeRoute(ctx.tenantId, normalizedAud.buffer, normalizedAud.mimetype)
+          .catch(() => null);
+        if (stt?.text) {
+          transcript = stt.text.trim().slice(0, 90);
+        }
+      }
+
+      const avatarBuf = await mediaStickerToolsService.fetchProfilePictureBuffer(
+        ctx.sock,
+        params.authorJid || ctx.senderJid
+      );
+      const { webp, animated } = await mediaStickerToolsService.createAnimatedAudioWaveformStickerWebp({
+        authorName: params.authorName || ctx.senderName || 'Membro',
+        captionText: transcript || 'Toque / reenvie para ouvir o áudio!',
+        durationSec,
+        bars,
+        avatarBuffer: avatarBuf,
+        exifMeta: params.exif,
+      });
+
+      await sendAndLinkAudioSticker({
+        webpBuffer: webp,
+        audioBuffer: normalizedAud.buffer,
+        audioMimetype: normalizedAud.mimetype,
+        durationSec,
+        title: (transcript || `Áudio de ${params.authorName || ctx.senderName || 'Membro'}`).slice(0, 80),
+        transcript: transcript || null,
+        voiceFilter: normalizedAud.appliedFilter,
+        sendPreviewAudio: false,
+        extraNote:
+          `🎙️ *Figurinha Falante${animated ? ' Animada' : ''} criada!* (${Math.round(durationSec)}s${
+            normalizedAud.appliedFilter !== 'normal' ? ` • filtro ${normalizedAud.appliedFilter}` : ''
+          })\n` +
+          `_Sempre que alguém reenviar esta figurinha no grupo, o bot tocará o áudio automaticamente!_`,
+      });
+    };
+
+    // Extrai tags inline opcionais pack:Nome autor:Nome
+    const parseInlineExif = (rawArgs: string[]) => {
+      const exif = { ...rawStickerExif };
+      const rest: string[] = [];
+      for (const token of rawArgs) {
+        if (/^pack:/i.test(token) && token.length > 5) {
+          exif.packName = token.slice(5).replace(/_/g, ' ').slice(0, 64);
+        } else if (/^autor:/i.test(token) && token.length > 6) {
+          exif.authorName = token.slice(6).replace(/_/g, ' ').slice(0, 64);
+        } else {
+          rest.push(token);
+        }
+      }
+      return { exif, cleanArgs: rest };
+    };
+
+    if (cmd === 'saudio') {
+      const sub = (args[0] || '').toLowerCase();
+      if (sub === 'ajuda' || sub === 'help') {
+        await sendQueue.editOrSendText(
+          ctx.instanceId,
+          ctx.sock,
+          ctx.group.groupJid,
+          `🎙️ *CENTRAL DE FIGURINHAS FALANTES (!saudio)*\n\n` +
+            `• *Responda um ÁUDIO* com \`!saudio [filtro?] [legenda?]\` → gera figurinha animada de onda sonora + vincula o áudio!\n` +
+            `• *Responda um VÍDEO* com \`!saudio [filtro?]\` → cria figurinha animada do vídeo + extrai e vincula o áudio original!\n` +
+            `• *Responda uma FOTO ou FIGURINHA* com \`!saudio [filtro?] <frase>\` → sintetiza voz TTS e transforma em Figurinha Falante!\n` +
+            `• *Só texto:* \`!saudio [filtro?] <frase>\` → cria figurinha animada + voz falada!\n` +
+            `• *Filtros de voz:* \`esquilo\`, \`grave\`, \`robo\`, \`rapido\`, \`lento\`\n` +
+            `• \`!saudio lista\` → lista as figurinhas falantes do grupo\n` +
+            `• \`!saudio remover\` _(respondendo uma figurinha)_ → desvincula o áudio`,
+          { reuseChatAnchor: true, trackAsChatAnchor: true, quoted: ctx.msg, tenantId: ctx.tenantId }
+        );
+        return true;
+      }
+
+      if (sub === 'lista' || sub === 'listar') {
+        const list = await automationExtrasService.listStickerAudioLinks(ctx.tenantId, ctx.group.groupJid);
+        if (list.length === 0) {
+          await reply(
+            ctx,
+            '🎙️ Nenhuma Figurinha Falante cadastrada neste grupo ainda. Responda um áudio com `!saudio` ou digite `!saudio Olá grupo!`.'
+          );
+          return true;
+        }
+        const lines = list
+          .slice(0, 15)
+          .map(
+            (item, i) =>
+              `${i + 1}. *${item.title}* _(${Math.round(item.durationSec)}s${
+                item.voiceFilter !== 'normal' ? ` • ${item.voiceFilter}` : ''
+              } • ${item.playCount}x tocada)_`
+          )
+          .join('\n');
+        await sendQueue.editOrSendText(
+          ctx.instanceId,
+          ctx.sock,
+          ctx.group.groupJid,
+          `🎙️ *FIGURINHAS FALANTES DO GRUPO (${list.length})*\n\n${lines}\n\n_Basta reenviar qualquer uma dessas figurinhas no chat para tocar o áudio!_`,
+          { reuseChatAnchor: true, trackAsChatAnchor: true, quoted: ctx.msg, tenantId: ctx.tenantId }
+        );
+        return true;
+      }
+
+      if (sub === 'remover' || sub === 'del' || sub === 'apagar') {
+        const qStk = await mediaStickerToolsService.extractQuotedStickerFromMsg(ctx.msg);
+        if (!qStk?.sha256) {
+          await reply(ctx, 'Responda a uma Figurinha Falante com `!saudio remover` para desvincular o áudio.');
+          return true;
+        }
+        const removed = await automationExtrasService.deleteStickerAudioLink(
+          ctx.tenantId,
+          ctx.group.groupJid,
+          qStk.sha256
+        );
+        await reply(
+          ctx,
+          removed
+            ? '✅ Áudio desvinculado dessa figurinha com sucesso!'
+            : 'ℹ️ Essa figurinha não possuía áudio vinculado neste grupo.'
+        );
+        return true;
+      }
+
+      const { exif: stickerExif, cleanArgs } = parseInlineExif(args);
+      const validVoiceFilters = new Set(['normal', 'esquilo', 'grave', 'robo', 'rapido', 'lento']);
+      const maybeFilter = (cleanArgs[0] || '').toLowerCase();
+      const voiceFilter = validVoiceFilters.has(maybeFilter) ? maybeFilter : 'normal';
+      const captionOrSpeech = (validVoiceFilters.has(maybeFilter) ? cleanArgs.slice(1) : cleanArgs).join(' ').trim();
+
+      // Caso A: respondendo a um ÁUDIO/PTT
+      const audioBuf = await mediaStickerToolsService.extractAudioBufferFromMsg(ctx.msg);
+      if (audioBuf) {
+        const ci = ctx.msg?.message?.extendedTextMessage?.contextInfo;
+        await buildAudioTalkingStickerFromBuffer({
+          audioBuf,
+          captionInput: captionOrSpeech,
+          voiceFilter,
+          authorJid: ci?.participant || ctx.senderJid,
+          authorName: ctx.senderName,
+          exif: stickerExif,
+        });
+        return true;
+      }
+
+      // Caso B: respondendo a um VÍDEO -> Figurinha Animada + Áudio Original do Vídeo!
+      const media = await mediaStickerToolsService.extractMediaForStickerFromMsg(ctx.msg);
+      if (media?.kind === 'video') {
+        const [animWebp, vidAudio] = await Promise.all([
+          mediaStickerToolsService.videoBufferToAnimatedWebp(media.buffer, stickerExif),
+          mediaStickerToolsService.extractAudioFromVideoBuffer(media.buffer, 15),
+        ]);
+        if (!animWebp) {
+          await reply(ctx, '⚠️ Não foi possível converter o vídeo em figurinha animada neste servidor.');
+          return true;
+        }
+        if (vidAudio) {
+          const normAud = await mediaStickerToolsService.normalizeAudioForStickerLink(vidAudio.buffer, voiceFilter);
+          await sendAndLinkAudioSticker({
+            webpBuffer: animWebp,
+            audioBuffer: normAud.buffer,
+            audioMimetype: normAud.mimetype,
+            durationSec: normAud.durationSec,
+            title: captionOrSpeech || `Vídeo Falante (${ctx.senderName || 'Grupo'})`,
+            transcript: captionOrSpeech || null,
+            voiceFilter: normAud.appliedFilter,
+            sendPreviewAudio: false,
+            extraNote: `🎬🎙️ *Figurinha Animada Falante criada a partir do vídeo!* (${Math.round(normAud.durationSec)}s)\n_Reenviar esta figurinha tocará o áudio original do vídeo no grupo!_`,
+          });
+        } else {
+          await sendQueue.enqueue(ctx.instanceId, () =>
+            ctx.sock.sendMessage(ctx.group.groupJid, { sticker: animWebp }, { quoted: ctx.msg })
+          );
+          await reply(ctx, 'ℹ️ Figurinha animada criada, mas o vídeo não continha faixa de áudio para vincular.');
+        }
+        return true;
+      }
+
+      // Caso C: respondendo a uma FIGURINHA existente -> vincula áudio TTS falado diretamente nela!
+      const quotedSticker = await mediaStickerToolsService.extractQuotedStickerFromMsg(ctx.msg);
+      if (quotedSticker) {
+        if (!captionOrSpeech) {
+          await reply(
+            ctx,
+            '🎙️ Responda a figurinha com o texto que ela deve falar! Ex.: `!saudio esquilo Bom dia pessoal!`'
+          );
+          return true;
+        }
+        const tts = await voiceTtsService.synthesizeSpeech({
+          tenantId: ctx.tenantId,
+          text: captionOrSpeech,
+          provider: 'auto_free',
+        });
+        const normAud = await mediaStickerToolsService.normalizeAudioForStickerLink(tts.audioBuffer, voiceFilter);
+        const targetSha = quotedSticker.sha256 || computeBufferSha256Base64(quotedSticker.buffer);
+        await automationExtrasService.registerStickerAudioLink({
+          tenantId: ctx.tenantId,
+          groupJid: ctx.group.groupJid,
+          sha256: targetSha,
+          title: captionOrSpeech.slice(0, 80),
+          transcript: captionOrSpeech,
+          audioBuffer: normAud.buffer,
+          audioMimetype: normAud.mimetype,
+          durationSec: normAud.durationSec,
+          voiceFilter: normAud.appliedFilter,
+          createdBy: ctx.senderName || ctx.senderJid,
+        });
+        await ctx.sock.sendPresenceUpdate('recording', ctx.group.groupJid).catch(() => {});
+        await sendQueue.enqueue(ctx.instanceId, () =>
+          ctx.sock.sendMessage(
+            ctx.group.groupJid,
+            { audio: normAud.buffer, mimetype: normAud.mimetype, ptt: true },
+            { quoted: ctx.msg }
+          )
+        );
+        await sendQueue.editOrSendText(
+          ctx.instanceId,
+          ctx.sock,
+          ctx.group.groupJid,
+          `🎙️ *Áudio vinculado à figurinha!* _(filtro: ${normAud.appliedFilter})_\n_Agora sempre que mandarem essa figurinha no grupo, ela falará: "${captionOrSpeech.slice(0, 70)}"_`,
+          { reuseChatAnchor: true, trackAsChatAnchor: true, quoted: ctx.msg, tenantId: ctx.tenantId }
+        );
+        return true;
+      }
+
+      // Caso D: respondendo a uma IMAGEM -> cria figurinha com selo ÁUDIO + voz TTS vinculada!
+      if (media?.kind === 'image') {
+        if (!captionOrSpeech) {
+          await reply(
+            ctx,
+            '🎙️ Envie ou responda a imagem com a frase falada! Ex.: `!saudio grave Olha a regra do grupo!`'
+          );
+          return true;
+        }
+        const tts = await voiceTtsService.synthesizeSpeech({
+          tenantId: ctx.tenantId,
+          text: captionOrSpeech,
+          provider: 'auto_free',
+        });
+        const normAud = await mediaStickerToolsService.normalizeAudioForStickerLink(tts.audioBuffer, voiceFilter);
+        const rendered = await renderStyledStickerWebp({
+          inputBuffer: media.buffer,
+          style: 'die_cut_clean',
+          captionText: captionOrSpeech.slice(0, 22),
+          hasAudioBadge: true,
+          allowAiGeneration: false,
+        });
+        const webp = mediaStickerToolsService.injectWebpExif(rendered.webp, stickerExif);
+        await sendAndLinkAudioSticker({
+          webpBuffer: webp,
+          audioBuffer: normAud.buffer,
+          audioMimetype: normAud.mimetype,
+          durationSec: normAud.durationSec,
+          title: captionOrSpeech.slice(0, 80),
+          transcript: captionOrSpeech,
+          voiceFilter: normAud.appliedFilter,
+          sendPreviewAudio: true,
+        });
+        return true;
+      }
+
+      // Caso E: só texto (!saudio [filtro?] <frase>) -> gera TTS + Figurinha Animada de Onda Sonora + vincula!
+      if (captionOrSpeech) {
+        const tts = await voiceTtsService.synthesizeSpeech({
+          tenantId: ctx.tenantId,
+          text: captionOrSpeech,
+          provider: 'auto_free',
+        });
+        await buildAudioTalkingStickerFromBuffer({
+          audioBuf: tts.audioBuffer,
+          captionInput: captionOrSpeech,
+          voiceFilter,
+          authorJid: ctx.senderJid,
+          authorName: ctx.senderName,
+          exif: stickerExif,
+        });
+        return true;
+      }
+
+      await reply(
+        ctx,
+        '🎙️ *Figurinha com Áudio (!saudio)*\nResponda um *áudio*, *vídeo*, *foto* ou *figurinha* com `!saudio [esquilo|grave|robo|rapido|lento] <frase>`, ou digite `!saudio ajuda`.'
+      );
+      return true;
+    }
+
+    if (cmd === 'quote') {
+      const { exif: stickerExif, cleanArgs } = parseInlineExif(args);
+      const quotedMeta = mediaStickerToolsService.extractQuotedTextMeta(ctx.msg);
+      const textToQuote = cleanArgs.join(' ').trim() || quotedMeta?.text || '';
+      if (!textToQuote) {
+        await reply(ctx, '💬 Responda qualquer mensagem de texto com `!quote` (ou digite `!quote Sua frase épica aqui`).');
+        return true;
+      }
+      const authorJid = quotedMeta?.authorJid || ctx.senderJid;
+      const authorLabel = quotedMeta?.authorJid
+        ? quotedMeta.authorJid.split('@')[0].split(':')[0]
+        : ctx.senderName || 'Membro';
+      const avatarBuf = await mediaStickerToolsService.fetchProfilePictureBuffer(ctx.sock, authorJid);
+      const rendered = await renderStyledStickerWebp({
+        inputBuffer: avatarBuf,
+        style: 'quote_card',
+        captionText: textToQuote,
+        authorName: authorLabel,
+        allowAiGeneration: false,
+      });
+      const webp = mediaStickerToolsService.injectWebpExif(rendered.webp, stickerExif);
+      await sendQueue.enqueue(ctx.instanceId, () =>
+        ctx.sock.sendMessage(ctx.group.groupJid, { sticker: webp }, { quoted: ctx.msg })
+      );
+      return true;
+    }
+
+    if (cmd === 'fignome') {
+      const quotedSticker = await mediaStickerToolsService.extractQuotedStickerFromMsg(ctx.msg);
+      if (!quotedSticker) {
+        await reply(
+          ctx,
+          '🏷️ Responda a uma figurinha com `!fignome Nome do Pack | Nome do Autor` para personalizar os créditos dela!'
+        );
+        return true;
+      }
+      const rawText = args.join(' ').trim();
+      const parts = rawText.includes('|') ? rawText.split('|') : [rawText || ctx.senderName || 'Meu Pack', ctx.senderName || 'NexusWA'];
+      const packName = (parts[0] || ctx.group.name || 'NexusWA').trim().slice(0, 64);
+      const authorName = (parts[1] || ctx.senderName || 'NexusWA').trim().slice(0, 64);
+      const renamed = mediaStickerToolsService.injectWebpExif(quotedSticker.buffer, { packName, authorName });
+      await sendQueue.enqueue(ctx.instanceId, () =>
+        ctx.sock.sendMessage(ctx.group.groupJid, { sticker: renamed }, { quoted: ctx.msg })
+      );
+      return true;
+    }
+
+    if (cmd === 'toimg') {
+      const quotedSticker = await mediaStickerToolsService.extractQuotedStickerFromMsg(ctx.msg);
+      if (!quotedSticker) {
+        await reply(ctx, '🖼️ Responda a uma figurinha com `!toimg` para convertê-la em imagem PNG HD.');
+        return true;
+      }
+      const pngBuf = await mediaStickerToolsService.stickerWebpToPngBuffer(quotedSticker.buffer);
+      await sendQueue.enqueue(ctx.instanceId, () =>
+        ctx.sock.sendMessage(
+          ctx.group.groupJid,
+          { image: pngBuf, caption: '🖼️ Figurinha convertida em imagem HD!' },
+          { quoted: ctx.msg }
+        )
+      );
+      return true;
+    }
+
     if (cmd === 'sticker' || cmd === 'figia') {
-      const firstArg = (args[0] || '').toLowerCase();
+      const { exif: stickerExif, cleanArgs } = parseInlineExif(args);
+      const firstArg = (cleanArgs[0] || '').toLowerCase();
       const calledAsStyleStudio = ['figia', 'stickerai', 'figmodelo', 'figestilo'].includes(normalized || cmd);
       if (
         firstArg === 'modelos' ||
@@ -955,15 +1398,41 @@ class GroupModulesCommandHandler {
         const list = STICKER_MODEL_CATALOG.map(
           (m, idx) => `${idx + 1}. \`!s ${m.aliases[0]}\` — *${m.label}* _(${m.shortTag})_`
         ).join('\n');
-        await reply(
-          ctx,
-          `🎨 *MODELOS DE FIGURINHA (!s / !figia)*\n\n${list}\n\n_Envie ou responda uma imagem com \`!s neon\`, \`!s meme Legenda\`, \`!s redondo\`, \`!s chibi gato\`, ou apenas \`!s\` para o estilo padrão._`
+        await sendQueue.editOrSendText(
+          ctx.instanceId,
+          ctx.sock,
+          ctx.group.groupJid,
+          `🎨 *ESTÚDIO DE FIGURINHAS NEXUSWA (${STICKER_MODEL_CATALOG.length} MODELOS)*\n\n` +
+            `${list}\n\n` +
+            `🎙️ *FIGURINHAS COM ÁUDIO & EXTRAS:*\n` +
+            `• \`!saudio\` _(responda áudio, vídeo, foto ou texto)_ → *Figurinha Falante!*\n` +
+            `• \`!quote\` _(responda qualquer mensagem)_ → *Balão de Citação com foto*\n` +
+            `• \`!attp texto\` → *Texto Animado RGB Neon*\n` +
+            `• \`!fignome Pack | Autor\` → *Personaliza créditos EXIF*\n` +
+            `• \`!toimg\` → *Transforma figurinha em foto HD*\n\n` +
+            `_Dica: você também pode personalizar o pacote inline com \`!s neon pack:MeuPack autor:MeuNome Legenda\`._`,
+          { reuseChatAnchor: true, trackAsChatAnchor: true, quoted: ctx.msg, tenantId: ctx.tenantId }
         );
         return true;
       }
 
       const explicitStyle = resolveStickerModelStyle(firstArg);
-      const captionAfterStyle = (explicitStyle ? args.slice(1) : args).join(' ').trim();
+      const captionAfterStyle = (explicitStyle ? cleanArgs.slice(1) : cleanArgs).join(' ').trim();
+
+      // 1. Se respondeu a um ÁUDIO com !s -> vira automaticamente Figurinha Falante Animada!
+      const audioBuf = await mediaStickerToolsService.extractAudioBufferFromMsg(ctx.msg);
+      if (audioBuf) {
+        const ci = ctx.msg?.message?.extendedTextMessage?.contextInfo;
+        await buildAudioTalkingStickerFromBuffer({
+          audioBuf,
+          captionInput: captionAfterStyle,
+          authorJid: ci?.participant || ctx.senderJid,
+          authorName: ctx.senderName,
+          exif: stickerExif,
+        });
+        return true;
+      }
+
       const media = await mediaStickerToolsService.extractMediaForStickerFromMsg(ctx.msg);
 
       if (media?.kind === 'video') {
@@ -983,6 +1452,7 @@ class GroupModulesCommandHandler {
         );
         return true;
       }
+
       if (media?.kind === 'image') {
         let webp: Buffer;
         if (explicitStyle || (cfg.stickerStyleDefault && cfg.stickerStyleDefault !== 'die_cut_clean') || captionAfterStyle) {
@@ -997,6 +1467,7 @@ class GroupModulesCommandHandler {
             inputBuffer: media.buffer,
             style: targetStyle,
             captionText: captionAfterStyle,
+            authorName: ctx.senderName,
             tenantId: ctx.tenantId,
             allowAiGeneration: canUseAi,
           });
@@ -1012,6 +1483,45 @@ class GroupModulesCommandHandler {
         }
         return true;
       }
+
+      // 2. Se respondeu a uma mensagem de texto com !s (ou !s quote) -> gera Quote Card com foto de perfil!
+      const quotedMeta = mediaStickerToolsService.extractQuotedTextMeta(ctx.msg);
+      if (quotedMeta && (!explicitStyle || explicitStyle === 'quote_card')) {
+        const avatarBuf = await mediaStickerToolsService.fetchProfilePictureBuffer(ctx.sock, quotedMeta.authorJid);
+        const authorLabel = quotedMeta.authorJid
+          ? quotedMeta.authorJid.split('@')[0].split(':')[0]
+          : ctx.senderName || 'Membro';
+        const rendered = await renderStyledStickerWebp({
+          inputBuffer: avatarBuf,
+          style: 'quote_card',
+          captionText: captionAfterStyle || quotedMeta.text,
+          authorName: authorLabel,
+          allowAiGeneration: false,
+        });
+        const webp = mediaStickerToolsService.injectWebpExif(rendered.webp, stickerExif);
+        await sendQueue.enqueue(ctx.instanceId, () =>
+          ctx.sock.sendMessage(ctx.group.groupJid, { sticker: webp }, { quoted: ctx.msg })
+        );
+        return true;
+      }
+
+      // 3. Se chamou !s audio <frase> -> cria Figurinha Falante via TTS!
+      if (explicitStyle === 'audio_wave' && captionAfterStyle) {
+        const tts = await voiceTtsService.synthesizeSpeech({
+          tenantId: ctx.tenantId,
+          text: captionAfterStyle,
+          provider: 'auto_free',
+        });
+        await buildAudioTalkingStickerFromBuffer({
+          audioBuf: tts.audioBuffer,
+          captionInput: captionAfterStyle,
+          authorJid: ctx.senderJid,
+          authorName: ctx.senderName,
+          exif: stickerExif,
+        });
+        return true;
+      }
+
       if (explicitStyle && captionAfterStyle) {
         const spec = STICKER_MODEL_CATALOG.find((s) => s.id === explicitStyle) || STICKER_MODEL_CATALOG[0];
         const canUseAi =
@@ -1022,6 +1532,7 @@ class GroupModulesCommandHandler {
         const rendered = await renderStyledStickerWebp({
           style: explicitStyle,
           captionText: captionAfterStyle,
+          authorName: ctx.senderName,
           tenantId: ctx.tenantId,
           allowAiGeneration: canUseAi,
         });
@@ -1031,7 +1542,8 @@ class GroupModulesCommandHandler {
         );
         return true;
       }
-      const textArg = args.join(' ').trim();
+
+      const textArg = cleanArgs.join(' ').trim();
       if (textArg) {
         const webp = await mediaStickerToolsService.createTextStickerWebp(textArg, 'ttp', stickerExif);
         await sendQueue.enqueue(ctx.instanceId, () =>
@@ -1039,19 +1551,32 @@ class GroupModulesCommandHandler {
         );
         return true;
       }
-      await reply(ctx, '🎭 Envie ou responda a uma imagem/vídeo/GIF com `!s [modelo]` (digite `!s modelos` para ver os 8 estilos ou `!s seu texto`).');
+
+      await sendQueue.editOrSendText(
+        ctx.instanceId,
+        ctx.sock,
+        ctx.group.groupJid,
+        `🎭 *Estúdio de Figurinhas (!s / !saudio)*\n` +
+          `• Responda *foto, vídeo, GIF, áudio ou texto* com \`!s [modelo]\`\n` +
+          `• Crie *Figurinhas Falantes com áudio*: \`!saudio [esquilo|grave|robo] frase\` ou responda um áudio!\n` +
+          `• Digite \`!s modelos\` para ver todos os *12 estilos* disponíveis.`,
+        { reuseChatAnchor: true, trackAsChatAnchor: true, quoted: ctx.msg, tenantId: ctx.tenantId }
+      );
       return true;
     }
 
     if (cmd === 'ttp' || cmd === 'brat') {
-      const textArg = args.join(' ').trim();
+      const { exif: stickerExif, cleanArgs } = parseInlineExif(args);
+      const textArg = cleanArgs.join(' ').trim();
       if (!textArg) {
         await reply(ctx, `Uso: \`!${normalized || cmd} seu texto aqui\``);
         return true;
       }
       const isBrat = cmd === 'brat' || normalized === 'brat' || normalized === 'figbrat';
-      const style = isBrat ? 'brat' : normalized === 'attp' ? 'attp' : 'ttp';
-      const webp = await mediaStickerToolsService.createTextStickerWebp(textArg, style, stickerExif);
+      const isAttp = normalized === 'attp';
+      const webp = isAttp
+        ? (await mediaStickerToolsService.createAnimatedAttpStickerWebp(textArg, stickerExif)).webp
+        : await mediaStickerToolsService.createTextStickerWebp(textArg, isBrat ? 'brat' : 'ttp', stickerExif);
       await sendQueue.enqueue(ctx.instanceId, () =>
         ctx.sock.sendMessage(ctx.group.groupJid, { sticker: webp }, { quoted: ctx.msg })
       );
@@ -1064,7 +1589,7 @@ class GroupModulesCommandHandler {
         : args[0]
         ? `fig${args[0].toLowerCase()}`
         : 'figpronta';
-      const webp = await mediaStickerToolsService.createThemedStickerWebp(catKey, stickerExif);
+      const webp = await mediaStickerToolsService.createThemedStickerWebp(catKey, rawStickerExif);
       await sendQueue.enqueue(ctx.instanceId, () =>
         ctx.sock.sendMessage(ctx.group.groupJid, { sticker: webp }, { quoted: ctx.msg })
       );

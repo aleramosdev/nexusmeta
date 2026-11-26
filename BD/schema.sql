@@ -552,6 +552,24 @@ CREATE TABLE IF NOT EXISTS group_sticker_commands (
   UNIQUE KEY uniq_sticker_cmd (tenant_id, group_jid, sha256)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS sticker_audio_links (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  group_jid VARCHAR(120) NOT NULL DEFAULT '*',
+  sha256 VARCHAR(128) NOT NULL,
+  title VARCHAR(180) NOT NULL,
+  transcript TEXT NULL,
+  audio_base64 LONGTEXT NOT NULL,
+  audio_mimetype VARCHAR(80) NOT NULL DEFAULT 'audio/mpeg',
+  duration_sec DECIMAL(6,2) NOT NULL DEFAULT 0,
+  voice_filter VARCHAR(32) NOT NULL DEFAULT 'normal',
+  created_by VARCHAR(120) NULL,
+  play_count INT NOT NULL DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_sticker_audio (tenant_id, group_jid, sha256),
+  INDEX idx_sticker_audio_lookup (tenant_id, sha256)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS group_afk_users (
   id VARCHAR(64) PRIMARY KEY,
   tenant_id VARCHAR(64) NOT NULL,

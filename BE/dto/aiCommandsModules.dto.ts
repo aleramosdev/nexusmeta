@@ -58,18 +58,49 @@ export const generateAvatarBodyDto = z.object({
   appearanceDescription: z.string().trim().max(2000).optional(),
   imageEngine: z.string().trim().max(64).optional(),
   visualStyle: z.string().trim().max(64).optional(),
+  framing: z.string().trim().max(40).optional(),
+  lighting: z.string().trim().max(40).optional(),
+  background: z.string().trim().max(40).optional(),
+  negativePrompt: z.string().trim().max(600).optional(),
+  useAvatarReference: z.boolean().optional(),
+  referenceImageDataUrl: z.string().max(5_000_000).nullable().optional(),
+});
+
+export const enhanceAvatarDescriptionBodyDto = z.object({
+  aiName: z.string().trim().max(80).optional(),
+  aiRoleTitle: z.string().trim().max(120).optional(),
+  appearanceDescription: z.string().trim().max(2000).optional(),
+  visualStyle: z.string().trim().max(64).optional(),
+});
+
+export const applyAvatarWhatsappBodyDto = z.object({
+  avatarDataUrl: z.string().max(5_000_000).optional(),
+  instanceId: z.string().trim().max(80).optional(),
 });
 
 export const generateStickersBodyDto = z.object({
   aiName: z.string().trim().max(80).optional(),
-  avatarDataUrl: z.string().max(4_000_000).nullable().optional(),
+  avatarDataUrl: z.string().max(5_000_000).nullable().optional(),
   appearanceDescription: z.string().trim().max(2000).optional(),
   stickerMode: z.string().trim().max(64).optional(),
+  layoutStyle: z.string().trim().max(64).optional(),
+  packName: z.string().trim().max(80).optional(),
+  authorName: z.string().trim().max(80).optional(),
 });
 
 export const generateCustomStickerBodyDto = generateStickersBodyDto.extend({
   expression: z.string().trim().max(64).optional(),
   customTag: z.string().trim().max(64).optional(),
+  audioMode: z.enum(['none', 'tts', 'upload']).optional(),
+  audioText: z.string().trim().max(260).optional(),
+  audioFilter: z.enum(['normal', 'esquilo', 'grave', 'robo', 'rapido', 'lento']).optional(),
+  audioDataUrl: z.string().max(3_500_000).nullable().optional(),
+});
+
+export const sendStudioStickerBodyDto = z.object({
+  groupJid: z.string().trim().min(5).max(160),
+  stickerId: z.string().trim().min(1).max(80),
+  includeAudio: z.boolean().optional(),
 });
 
 export const aiUsageBreakdownQueryDto = z.object({

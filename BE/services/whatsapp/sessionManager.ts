@@ -3744,25 +3744,52 @@ class WhatsAppSessionManager {
           }
         }
 
-        // Sticker-Command (SHA-256 -> comando)
-        if (group.config.autoSticker?.stickerCommandsEnabled && normalizedMsg.message?.stickerMessage?.fileSha256) {
+        // Sticker-Command (SHA-256 -> comando) & Figurinhas Falantes (SHA-256 -> Áudio PTT)
+        if (normalizedMsg.message?.stickerMessage?.fileSha256) {
           const sha = Buffer.from(normalizedMsg.message.stickerMessage.fileSha256).toString('base64');
-          const mappedCmd = await automationExtrasService.lookupStickerCommand(rt.tenantId, remoteJid, sha);
-          if (mappedCmd) {
-            await commandRouter.tryHandle({
-              tenantId: rt.tenantId,
-              instanceId: rt.id,
-              sock: rt.sock,
-              group,
-              globalAdminGroupJid,
-              msg: normalizedMsg,
-              senderJid,
-              senderName,
-              text: mappedCmd,
-              isAdmin,
-              resolveSocket: (jid, prefId) => this.resolveSocketForGroup(rt.tenantId, jid, prefId),
-            });
-            continue;
+          if (group.config.autoSticker?.stickerCommandsEnabled) {
+            const mappedCmd = await automationExtrasService.lookupStickerCommand(rt.tenantId, remoteJid, sha);
+            if (mappedCmd) {
+              await commandRouter.tryHandle({
+                tenantId: rt.tenantId,
+                instanceId: rt.id,
+                sock: rt.sock,
+                group,
+                globalAdminGroupJid,
+                msg: normalizedMsg,
+                senderJid,
+                senderName,
+                text: mappedCmd,
+                isAdmin,
+                resolveSocket: (jid, prefId) => this.resolveSocketForGroup(rt.tenantId, jid, prefId),
+              });
+              continue;
+            }
+          }
+
+          // Figurinha Falante: toca o áudio PTT vinculado automaticamente quando enviada no grupo!
+          const audioLink = await automationExtrasService
+            .lookupStickerAudioLink(rt.tenantId, remoteJid, sha)
+            .catch(() => null);
+          if (audioLink && audioLink.audioBase64 && automationExtrasService.checkAndMarkStickerAudioCooldown(remoteJid, sha)) {
+            const audBuf = Buffer.from(audioLink.audioBase64, 'base64');
+            if (audBuf.length > 200) {
+              await rt.sock.sendPresenceUpdate('recording', remoteJid).catch(() => {});
+              await sendQueue
+                .enqueue(rt.id, () =>
+                  rt.sock.sendMessage(
+                    remoteJid,
+                    {
+                      audio: audBuf,
+                      mimetype: audioLink.audioMimetype || 'audio/mpeg',
+                      ptt: true,
+                    },
+                    { quoted: normalizedMsg }
+                  )
+                )
+                .catch(() => {});
+              void automationExtrasService.incrementStickerAudioPlayCount(audioLink.id).catch(() => {});
+            }
           }
         }
 
@@ -4321,7 +4348,25 @@ class WhatsAppSessionManager {
             });
           }
           if (aiResult.stickerBuffer) {
-            await rt.sock.sendMessage(remoteJid, { sticker: aiResult.stickerBuffer }, { quoted: msg }).catch(() => {});
+            const sentStk = await rt.sock
+              .sendMessage(remoteJid, { sticker: aiResult.stickerBuffer }, { quoted: msg })
+              .catch(() => null);
+            if (aiResult.stickerAudioBuffer && aiResult.stickerAudioBuffer.length > 200) {
+              await rt.sock.sendPresenceUpdate('recording', remoteJid).catch(() => {});
+              await sendQueue
+                .enqueue(rt.id, () =>
+                  rt.sock.sendMessage(
+                    remoteJid,
+                    {
+                      audio: aiResult.stickerAudioBuffer!,
+                      mimetype: aiResult.stickerAudioMimetype || 'audio/mpeg',
+                      ptt: true,
+                    },
+                    { quoted: sentStk || msg }
+                  )
+                )
+                .catch(() => {});
+            }
           }
         } else {
           const keyDiag = await tenantService.resolveGeminiKey(rt.tenantId).catch(() => null);

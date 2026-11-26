@@ -1,29 +1,46 @@
 import type { Request, Response } from 'express';
+import sharp from 'sharp';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
 import { ForbiddenError, NotFoundError, ValidationError } from '../middlewares/http.middleware.js';
 import { aiRepository } from '../repositories/aiRepository.js';
+import { instancesRepository } from '../repositories/instancesRepository.js';
 import { tenantRepository } from '../repositories/tenantRepository.js';
 import { AI_PROVIDER_CATALOG, CURATED_AI_MODELS, aiRouterService } from '../services/ai/aiRouterService.js';
 import {
+  type AiAvatarBackground,
+  type AiAvatarFraming,
+  type AiAvatarLighting,
   type AiImageEngine,
   type AiStickerGenerationMode,
   type AiVisualStyle,
+  AVATAR_BACKGROUND_PROMPTS,
+  AVATAR_FRAMING_PROMPTS,
+  AVATAR_LIGHTING_PROMPTS,
+  computeBufferSha256Base64,
+  enhanceAvatarDescriptionPt,
   generateAiAvatarImage,
   generateExpressionStickerPack,
   generateSingleCustomSticker,
   parseAiCustomization,
   STICKER_MODEL_CATALOG,
   type StickerExpression,
+  VISUAL_STYLE_PROMPTS,
 } from '../services/ai/aiAvatarService.js';
 import { aiUsageService } from '../services/ai/aiUsageService.js';
 import { ADVISOR_TONES, configAdvisorService, isAdvisorTone } from '../services/ai/configAdvisorService.js';
 import { fridayEngine } from '../services/ai/fridayEngine.js';
 import { knowledgeService } from '../services/ai/knowledgeService.js';
+import { voiceTtsService } from '../services/ai/voiceTtsService.js';
 import { logService } from '../services/audit/logService.js';
 import { cryptoService } from '../services/security/cryptoService.js';
 import { tenantService } from '../services/tenantService.js';
+import { automationExtrasService } from '../services/whatsapp/automationExtrasService.js';
 import { getGroupRecord } from '../services/whatsapp/groupHelper.js';
+import { mediaStickerToolsService } from '../services/whatsapp/mediaStickerToolsService.js';
+import { sendQueue } from '../services/whatsapp/sendQueue.js';
+import { sessionManager } from '../services/whatsapp/sessionManager.js';
+import type { StickerModelStyle } from '../types/index.js';
 
 export const playgroundBodySchema = z.object({
   message: z.string().trim().min(1, 'Digite uma mensagem para testar a IA.').max(6000),
@@ -488,41 +505,151 @@ class AiController {
   public async generateAvatar(req: Request, res: Response): Promise<void> {
     const tenantId = req.effectiveTenantId!;
     const data = await tenantService.getById(tenantId);
+    const gsJson = await tenantRepository.getGlobalSettingsJson(tenantId).catch(() => null);
+    const current = parseAiCustomization(gsJson);
     const aiName = String(req.body?.aiName || data?.tenant.aiName || 'IA').trim();
     const appearanceDescription = String(req.body?.appearanceDescription || '').trim();
-    const imageEngine = (req.body?.imageEngine || 'auto_best') as AiImageEngine;
-    const visualStyle = (req.body?.visualStyle || 'realistic_photo') as AiVisualStyle;
+    const imageEngine = (req.body?.imageEngine || current.imageEngine || 'auto_best') as AiImageEngine;
+    const visualStyle = (req.body?.visualStyle || current.visualStyle || 'realistic_photo') as AiVisualStyle;
+    const framing = (req.body?.framing || current.avatarFraming || 'bust') as AiAvatarFraming;
+    const lighting = (req.body?.lighting || current.avatarLighting || 'studio_soft') as AiAvatarLighting;
+    const background = (req.body?.background || current.avatarBackground || 'studio_clean') as AiAvatarBackground;
+    const negativePrompt =
+      req.body?.negativePrompt !== undefined
+        ? String(req.body.negativePrompt || '').trim()
+        : current.avatarNegativePrompt || '';
+    const useAvatarReference = Boolean(req.body?.useAvatarReference);
+    const referenceImageDataUrl = useAvatarReference
+      ? String(req.body?.referenceImageDataUrl || current.avatarDataUrl || '') || null
+      : null;
+
     if (!appearanceDescription) {
       throw new ValidationError('Descreva a aparência da Inteligência Artificial para gerar a imagem.');
     }
 
-    const generated = await generateAiAvatarImage(tenantId, aiName, appearanceDescription, {
-      imageEngine,
-      visualStyle,
-    });
-    const gsJson = await tenantRepository.getGlobalSettingsJson(tenantId).catch(() => null);
+    let generated;
+    try {
+      generated = await generateAiAvatarImage(tenantId, aiName, appearanceDescription, {
+        imageEngine,
+        visualStyle,
+        framing,
+        lighting,
+        background,
+        negativePrompt,
+        referenceImageDataUrl,
+        allowVectorFallback: false,
+      });
+    } catch (err: any) {
+      res.status(422).json({
+        success: false,
+        error: err?.message || 'Não foi possível gerar a imagem com IA no momento.',
+      });
+      return;
+    }
+
     let existingSettings: Record<string, any> = {};
     try {
       existingSettings = gsJson ? JSON.parse(gsJson) : {};
     } catch {}
+    const historyEntry = {
+      id: uuidv4(),
+      dataUrl: generated.dataUrl,
+      styleUsed: generated.styleUsed,
+      modelUsed: generated.modelUsed,
+      source: generated.source,
+      promptUsed: generated.promptUsed,
+      createdAt: new Date().toISOString(),
+    };
+    const nextHistory = [historyEntry, ...(current.avatarHistory || [])].slice(0, 6);
     const merged = {
       ...existingSettings,
       aiCustomization: {
-        ...parseAiCustomization(gsJson),
+        ...current,
         avatarDataUrl: generated.dataUrl,
+        avatarHistory: nextHistory,
         appearanceDescription,
         imageEngine,
         visualStyle,
+        avatarFraming: framing,
+        avatarLighting: lighting,
+        avatarBackground: background,
+        avatarNegativePrompt: negativePrompt,
+        useAvatarReference,
       },
     };
     await tenantRepository.updateGlobalSettingsJson(tenantId, JSON.stringify(merged));
     res.json({
       success: true,
       avatarDataUrl: generated.dataUrl,
+      avatarHistory: nextHistory,
       source: generated.source,
       modelUsed: generated.modelUsed,
       styleUsed: generated.styleUsed,
+      promptUsed: generated.promptUsed,
     });
+  }
+
+  public async enhanceAvatarDescription(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const data = await tenantService.getById(tenantId);
+    const aiName = String(req.body?.aiName || data?.tenant.aiName || 'IA').trim();
+    const aiRoleTitle = String(req.body?.aiRoleTitle || data?.tenant.aiRoleTitle || '').trim();
+    const currentDescription = String(req.body?.appearanceDescription || '').trim();
+    const visualStyle = (req.body?.visualStyle || 'realistic_photo') as AiVisualStyle;
+
+    const enhanced = await enhanceAvatarDescriptionPt({
+      tenantId,
+      currentDescription,
+      aiName,
+      aiRoleTitle,
+      visualStyle,
+    });
+    res.json({ success: true, enhancedDescription: enhanced });
+  }
+
+  public async applyAvatarToWhatsApp(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const gsJson = await tenantRepository.getGlobalSettingsJson(tenantId).catch(() => null);
+    const current = parseAiCustomization(gsJson);
+    const rawDataUrl = String(req.body?.avatarDataUrl || current.avatarDataUrl || '').trim();
+    if (!rawDataUrl.startsWith('data:image/')) {
+      throw new ValidationError('Gere ou anexe uma foto de perfil da IA antes de aplicar no WhatsApp.');
+    }
+    const cleanB64 = rawDataUrl.replace(/^data:image\/[^;]+;base64,/i, '');
+    const imgBuf = await sharp(Buffer.from(cleanB64, 'base64'))
+      .rotate()
+      .resize(640, 640, { fit: 'cover' })
+      .jpeg({ quality: 90 })
+      .toBuffer();
+
+    const instances = await instancesRepository.listByTenant(tenantId);
+    const targetId = String(req.body?.instanceId || '').trim();
+    const targetList = targetId ? instances.filter((i: any) => i.id === targetId) : instances;
+    const updatedNames: string[] = [];
+
+    for (const inst of targetList) {
+      const rt = await sessionManager.getRuntimeState(inst.id).catch(() => null);
+      if (rt?.sock && rt.status === 'connected') {
+        const botJid = rt.sock.user?.id || `${rt.userPhone || ''}@s.whatsapp.net`;
+        await rt.sock.updateProfilePicture(botJid, imgBuf);
+        updatedNames.push(inst.name || inst.id);
+      }
+    }
+
+    if (updatedNames.length === 0) {
+      throw new ValidationError('Nenhum chip WhatsApp conectado encontrado para aplicar a foto de perfil.');
+    }
+
+    await logService.record({
+      tenantId,
+      category: 'ai_decision',
+      severity: 'action',
+      actorName: req.user?.username || 'Painel',
+      title: `Foto de perfil da IA aplicada no WhatsApp (${updatedNames.join(', ')})`,
+      actionTaken: 'ai_avatar_applied_whatsapp',
+    });
+
+    res.json({ success: true, updatedInstances: updatedNames });
   }
 
   public async generateStickers(req: Request, res: Response): Promise<void> {
@@ -536,16 +663,36 @@ class AiController {
       req.body?.appearanceDescription || current.appearanceDescription || ''
     ).trim();
     const stickerMode = (req.body?.stickerMode || current.stickerMode || 'photo_badge_studio') as AiStickerGenerationMode;
+    const layoutStyle = (req.body?.layoutStyle || current.stickerLayoutStyle || 'die_cut_clean') as StickerModelStyle;
+    const packName = String(req.body?.packName || current.stickerPackName || `${aiName} Studio`).trim();
+    const authorName = String(req.body?.authorName || current.stickerAuthorName || aiName).trim();
 
-    const { stickerPack, visualAnalysis } = await generateExpressionStickerPack(
+    const { stickerPack: rawPack, visualAnalysis } = await generateExpressionStickerPack(
       avatarDataUrl,
       aiName,
       appearanceDescription,
       {
         tenantId,
         stickerMode,
+        layoutStyle,
       }
     );
+
+    // Injeta EXIF Pack/Autor em cada figurinha do pack e calcula SHA-256 exato
+    const stickerPack = rawPack.map((item) => {
+      const b64 = item.dataUrl.split(',')[1] || '';
+      if (!b64) return item;
+      const exifBuf = mediaStickerToolsService.injectWebpExif(Buffer.from(b64, 'base64'), {
+        packName,
+        authorName,
+      });
+      return {
+        ...item,
+        stickerSha256: computeBufferSha256Base64(exifBuf),
+        dataUrl: `data:image/webp;base64,${exifBuf.toString('base64')}`,
+      };
+    });
+
     let existingSettings: Record<string, any> = {};
     try {
       existingSettings = gsJson ? JSON.parse(gsJson) : {};
@@ -557,6 +704,9 @@ class AiController {
         ...(avatarDataUrl ? { avatarDataUrl } : {}),
         ...(appearanceDescription ? { appearanceDescription } : {}),
         stickerMode,
+        stickerLayoutStyle: layoutStyle,
+        stickerPackName: packName,
+        stickerAuthorName: authorName,
         visualAnalysis,
         useStickers: true,
         stickerPack,
@@ -579,8 +729,47 @@ class AiController {
     const expression = (req.body?.expression || 'top') as StickerExpression;
     const customTag = String(req.body?.customTag || 'TOP!').trim();
     const stickerMode = (req.body?.stickerMode || current.stickerMode || 'photo_badge_studio') as AiStickerGenerationMode;
+    const layoutStyle = (req.body?.layoutStyle || current.stickerLayoutStyle || 'die_cut_clean') as StickerModelStyle;
+    const packName = String(req.body?.packName || current.stickerPackName || `${aiName} Studio`).trim();
+    const authorName = String(req.body?.authorName || current.stickerAuthorName || aiName).trim();
+    const audioMode = (req.body?.audioMode || 'none') as 'none' | 'tts' | 'upload';
+    const audioFilter = String(req.body?.audioFilter || 'normal');
+    const audioText = String(req.body?.audioText || '').trim();
 
-    const sticker = await generateSingleCustomSticker({
+    let attachedAudioBuffer: Buffer | null = null;
+    let attachedAudioMime = 'audio/mpeg';
+    let attachedDurationSec = 0;
+    let attachedAudioDataUrl: string | undefined;
+
+    if (audioMode === 'tts') {
+      const speechText = audioText || customTag;
+      if (!speechText) {
+        throw new ValidationError('Digite o texto falado para gerar o áudio da figurinha.');
+      }
+      const tts = await voiceTtsService.synthesizeSpeech({
+        tenantId,
+        text: speechText,
+        provider: 'auto_free',
+      });
+      const norm = await mediaStickerToolsService.normalizeAudioForStickerLink(tts.audioBuffer, audioFilter);
+      attachedAudioBuffer = norm.buffer;
+      attachedAudioMime = norm.mimetype;
+      attachedDurationSec = norm.durationSec;
+      attachedAudioDataUrl = `data:${attachedAudioMime};base64,${attachedAudioBuffer.toString('base64')}`;
+    } else if (audioMode === 'upload' && typeof req.body?.audioDataUrl === 'string' && req.body.audioDataUrl.includes('base64,')) {
+      const rawB64 = req.body.audioDataUrl.split('base64,')[1] || '';
+      const rawBuf = Buffer.from(rawB64, 'base64');
+      if (rawBuf.length < 256) {
+        throw new ValidationError('Arquivo de áudio inválido ou muito curto.');
+      }
+      const norm = await mediaStickerToolsService.normalizeAudioForStickerLink(rawBuf, audioFilter);
+      attachedAudioBuffer = norm.buffer;
+      attachedAudioMime = norm.mimetype;
+      attachedDurationSec = norm.durationSec;
+      attachedAudioDataUrl = `data:${attachedAudioMime};base64,${attachedAudioBuffer.toString('base64')}`;
+    }
+
+    const rawSticker = await generateSingleCustomSticker({
       tenantId,
       avatarDataUrl,
       aiName,
@@ -588,9 +777,43 @@ class AiController {
       expression,
       customTag,
       stickerMode,
+      layoutStyle,
+      audioDataUrl: attachedAudioDataUrl,
+      audioMimetype: attachedAudioMime,
+      audioText: audioText || customTag,
+      audioFilter,
+      audioDurationSec: attachedDurationSec,
     });
 
-    const nextPack = [sticker, ...(current.stickerPack || [])].slice(0, 16);
+    const rawWebpB64 = rawSticker.dataUrl.split(',')[1] || '';
+    const exifWebp = mediaStickerToolsService.injectWebpExif(Buffer.from(rawWebpB64, 'base64'), {
+      packName,
+      authorName,
+    });
+    const sha256 = computeBufferSha256Base64(exifWebp);
+    const sticker = {
+      ...rawSticker,
+      stickerSha256: sha256,
+      dataUrl: `data:image/webp;base64,${exifWebp.toString('base64')}`,
+    };
+
+    // Se possui áudio acoplado, registra no banco global de Figurinhas Falantes (toca em qualquer grupo!)
+    if (attachedAudioBuffer) {
+      await automationExtrasService.registerStickerAudioLink({
+        tenantId,
+        groupJid: '*',
+        sha256,
+        title: customTag.slice(0, 80),
+        transcript: audioText || customTag,
+        audioBuffer: attachedAudioBuffer,
+        audioMimetype: attachedAudioMime,
+        durationSec: attachedDurationSec,
+        voiceFilter: audioFilter,
+        createdBy: req.user?.username || 'Estúdio IA',
+      });
+    }
+
+    const nextPack = [sticker, ...(current.stickerPack || [])].slice(0, 24);
     let existingSettings: Record<string, any> = {};
     try {
       existingSettings = gsJson ? JSON.parse(gsJson) : {};
@@ -600,6 +823,9 @@ class AiController {
       aiCustomization: {
         ...current,
         ...(avatarDataUrl ? { avatarDataUrl } : {}),
+        stickerLayoutStyle: layoutStyle,
+        stickerPackName: packName,
+        stickerAuthorName: authorName,
         useStickers: true,
         stickerPack: nextPack,
       },
@@ -608,10 +834,99 @@ class AiController {
     res.json({ success: true, sticker, stickerPack: nextPack });
   }
 
+  public async deleteCustomSticker(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const stickerId = String(req.params.id || '').trim();
+    const gsJson = await tenantRepository.getGlobalSettingsJson(tenantId).catch(() => null);
+    const current = parseAiCustomization(gsJson);
+    const target = (current.stickerPack || []).find((s) => s.id === stickerId);
+    const nextPack = (current.stickerPack || []).filter((s) => s.id !== stickerId);
+
+    if (target?.stickerSha256) {
+      await automationExtrasService.deleteStickerAudioLink(tenantId, '*', target.stickerSha256).catch(() => {});
+    }
+
+    let existingSettings: Record<string, any> = {};
+    try {
+      existingSettings = gsJson ? JSON.parse(gsJson) : {};
+    } catch {}
+    const merged = {
+      ...existingSettings,
+      aiCustomization: {
+        ...current,
+        stickerPack: nextPack,
+      },
+    };
+    await tenantRepository.updateGlobalSettingsJson(tenantId, JSON.stringify(merged));
+    res.json({ success: true, stickerPack: nextPack });
+  }
+
+  public async sendStudioStickerToGroup(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const { groupJid, stickerId, includeAudio = true } = req.body || {};
+    const gsJson = await tenantRepository.getGlobalSettingsJson(tenantId).catch(() => null);
+    const current = parseAiCustomization(gsJson);
+    const sticker = (current.stickerPack || []).find((s) => s.id === stickerId);
+    if (!sticker) {
+      throw new NotFoundError('Figurinha não encontrada no pack da IA.');
+    }
+    const group = await getGroupRecord(tenantId, groupJid);
+    if (!group) {
+      throw new NotFoundError('Grupo não encontrado.');
+    }
+    const conn = await sessionManager.resolveSocketForGroup(tenantId, groupJid, group.assignedInstanceId);
+    if (!conn?.sock) {
+      throw new ValidationError('Nenhum chip WhatsApp conectado para enviar a figurinha neste grupo.');
+    }
+
+    const webpB64 = sticker.dataUrl.split(',')[1] || '';
+    const webpBuf = Buffer.from(webpB64, 'base64');
+    const sent = await sendQueue.enqueue(conn.instanceId, () =>
+      conn.sock.sendMessage(groupJid, { sticker: webpBuf })
+    );
+
+    let audioSent = false;
+    if (includeAudio && sticker.audioDataUrl && sticker.audioDataUrl.includes('base64,')) {
+      const audBuf = Buffer.from(sticker.audioDataUrl.split('base64,')[1] || '', 'base64');
+      if (audBuf.length > 200) {
+        await conn.sock.sendPresenceUpdate('recording', groupJid).catch(() => {});
+        await sendQueue.enqueue(conn.instanceId, () =>
+          conn.sock.sendMessage(
+            groupJid,
+            { audio: audBuf, mimetype: sticker.audioMimetype || 'audio/mpeg', ptt: true },
+            { quoted: sent }
+          )
+        );
+        audioSent = true;
+      }
+    }
+
+    res.json({ success: true, audioSent });
+  }
+
+  public async listAudioStickers(req: Request, res: Response): Promise<void> {
+    const items = await automationExtrasService.listStickerAudioLinks(req.effectiveTenantId!);
+    res.json({ success: true, items });
+  }
+
+  public async deleteAudioSticker(req: Request, res: Response): Promise<void> {
+    const ok = await automationExtrasService.deleteStickerAudioLinkById(req.effectiveTenantId!, String(req.params.id));
+    res.json({ success: ok });
+  }
+
   public listStickerModels(_req: Request, res: Response): void {
     res.json({
       success: true,
       models: STICKER_MODEL_CATALOG,
+      visualStyles: Object.entries(VISUAL_STYLE_PROMPTS).map(([id, spec]) => ({
+        id,
+        label: spec.label,
+        shortDesc: spec.shortDesc,
+        photographic: spec.photographic,
+      })),
+      framings: Object.entries(AVATAR_FRAMING_PROMPTS).map(([id, spec]) => ({ id, label: spec.label })),
+      lightings: Object.entries(AVATAR_LIGHTING_PROMPTS).map(([id, spec]) => ({ id, label: spec.label })),
+      backgrounds: Object.entries(AVATAR_BACKGROUND_PROMPTS).map(([id, spec]) => ({ id, label: spec.label })),
     });
   }
 }

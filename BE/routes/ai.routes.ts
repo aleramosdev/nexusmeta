@@ -3,11 +3,13 @@ import { aiController } from '../controllers/aiController.js';
 import {
   aiCatalogQueryDto,
   aiUsageBreakdownQueryDto,
+  applyAvatarWhatsappBodyDto,
   applyRecommendedConfigBodySchema,
   configSnapshotsQueryDto,
   discoverModelsBodySchema,
   emptyBodyDto,
   emptyQueryDto,
+  enhanceAvatarDescriptionBodyDto,
   generateAvatarBodyDto,
   generateCustomStickerBodyDto,
   generateStickersBodyDto,
@@ -17,6 +19,7 @@ import {
   playgroundBodySchema,
   recommendConfigBodySchema,
   replaceAiRoutesBodySchema,
+  sendStudioStickerBodyDto,
   testAiRouteBodySchema,
   updateAiConfigBodyDto,
   updateKnowledgeBodyDto,
@@ -47,6 +50,18 @@ router.post(
   asyncHandler(aiController.generateAvatar.bind(aiController))
 );
 router.post(
+  '/enhance-avatar-description',
+  requireActiveSubscription,
+  validateRequest({ body: enhanceAvatarDescriptionBodyDto }),
+  asyncHandler(aiController.enhanceAvatarDescription.bind(aiController))
+);
+router.post(
+  '/apply-avatar-whatsapp',
+  requireActiveSubscription,
+  validateRequest({ body: applyAvatarWhatsappBodyDto }),
+  asyncHandler(aiController.applyAvatarToWhatsApp.bind(aiController))
+);
+router.post(
   '/generate-stickers',
   requireActiveSubscription,
   validateRequest({ body: generateStickersBodyDto }),
@@ -57,6 +72,29 @@ router.post(
   requireActiveSubscription,
   validateRequest({ body: generateCustomStickerBodyDto }),
   asyncHandler(aiController.generateCustomSticker.bind(aiController))
+);
+router.delete(
+  '/stickers/:id',
+  requireActiveSubscription,
+  validateRequest({ params: idParamDto }),
+  asyncHandler(aiController.deleteCustomSticker.bind(aiController))
+);
+router.post(
+  '/send-sticker-to-group',
+  requireActiveSubscription,
+  validateRequest({ body: sendStudioStickerBodyDto }),
+  asyncHandler(aiController.sendStudioStickerToGroup.bind(aiController))
+);
+router.get(
+  '/audio-stickers',
+  validateRequest({ query: emptyQueryDto }),
+  asyncHandler(aiController.listAudioStickers.bind(aiController))
+);
+router.delete(
+  '/audio-stickers/:id',
+  requireActiveSubscription,
+  validateRequest({ params: idParamDto }),
+  asyncHandler(aiController.deleteAudioSticker.bind(aiController))
 );
 router.get(
   '/sticker-models',
