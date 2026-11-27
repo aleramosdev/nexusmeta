@@ -9,6 +9,7 @@ import { SectionGuideBanner } from '@/components/SectionGuideBanner';
 import { AiRouterPanel } from '@/components/AiRouterPanel';
 import { NexusMindBrainPanel } from '@/components/ai/NexusMindBrainPanel';
 import { AiIdentityAndStickerStudio } from '@/components/ai/AiIdentityAndStickerStudio';
+import { AiQuotaHealthCard } from '@/components/ai/AiQuotaHealthCard';
 import type {
   AiUsageBreakdown,
   AppTab,
@@ -1089,6 +1090,7 @@ export function AiTab({
       {/* ABA 5: CHAVES API & CONSUMO */}
       {activeSubTab === 'chaves' && (
         <div className="space-y-6">
+          <AiQuotaHealthCard />
           <AnimatedCard className={`p-6 ${cardBg} space-y-4`}>
             <div>
               <h2 className="text-base font-bold">Chave Principal (Google Gemini)</h2>

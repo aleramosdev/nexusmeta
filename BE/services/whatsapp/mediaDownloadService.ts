@@ -1085,6 +1085,254 @@ class MediaDownloadService {
 
     return { found: false, wikiSearchUrl, googleUrl };
   }
+
+  /**
+   * Analisa string de tempo MM:SS ou HH:MM:SS (ex: "0:45", "1:20") para segundos.
+   */
+  public parseTimestampToSeconds(token?: string | null): number | null {
+    const raw = String(token || '').trim();
+    const m = raw.match(/^(?:(\d{1,2}):)?(\d{1,2}):(\d{2})$/);
+    if (!m) return null;
+    const h = m[1] ? Number(m[1]) : 0;
+    const min = Number(m[2]);
+    const sec = Number(m[3]);
+    if (min > 59 || sec > 59) return null;
+    return h * 3600 + min * 60 + sec;
+  }
+
+  /**
+   * Recorta um buffer de vídeo/áudio a partir de startSec (com duração maxSec) via ffmpeg.
+   */
+  public async trimBufferWithFfmpeg(
+    buffer: Buffer,
+    ext: string,
+    startSec: number,
+    maxSec: number
+  ): Promise<Buffer> {
+    if (!startSec || startSec <= 0) return buffer;
+    const base = path.join(os.tmpdir(), `nexuswa-trim-${uuidv4()}`);
+    const tmpIn = `${base}.in.${ext}`;
+    const tmpOut = `${base}.out.${ext}`;
+    try {
+      fs.writeFileSync(tmpIn, buffer);
+      await execFileAsync(
+        this.resolveFfmpegBin(),
+        ['-y', '-ss', String(startSec), '-i', tmpIn, '-t', String(maxSec), '-c', 'copy', tmpOut],
+        { timeout: 20_000 }
+      );
+      if (fs.existsSync(tmpOut)) {
+        const out = fs.readFileSync(tmpOut);
+        if (out.length > 512) return out;
+      }
+    } catch {
+      try {
+        await execFileAsync(
+          this.resolveFfmpegBin(),
+          ['-y', '-ss', String(startSec), '-i', tmpIn, '-t', String(maxSec), tmpOut],
+          { timeout: 25_000 }
+        );
+        if (fs.existsSync(tmpOut)) {
+          const out = fs.readFileSync(tmpOut);
+          if (out.length > 512) return out;
+        }
+      } catch {}
+    } finally {
+      for (const f of [tmpIn, tmpOut]) {
+        try {
+          if (fs.existsSync(f)) fs.unlinkSync(f);
+        } catch {}
+      }
+    }
+    return buffer;
+  }
+
+  /**
+   * Resolve e baixa mídia de QUALQUER link público para criar Figurinha Falante (!fga / !saudio):
+   * - YouTube / Shorts / TikTok / Instagram / Kwai / X / Threads / Pinterest
+   * - Tenor / Giphy (resolve HTML para .mp4/.gif real!)
+   * - URLs diretas de GIF, MP4, WebM, WebP, PNG, JPG, MP3, OGG, WAV, M4A
+   */
+  public async downloadMediaForTalkingSticker(
+    rawUrl: string,
+    options?: { startSec?: number | null }
+  ): Promise<{
+    ok: boolean;
+    kind?: 'video' | 'gif' | 'image' | 'audio';
+    buffer?: Buffer;
+    thumbnailBuffer?: Buffer | null;
+    title?: string;
+    author?: string;
+    sourceUrl: string;
+    reason?: string;
+  }> {
+    const cleanUrl = String(rawUrl || '').trim().replace(/[.,!?;:)\]]+$/, '');
+    if (!isSafePublicHttpUrl(cleanUrl)) {
+      return { ok: false, sourceUrl: cleanUrl, reason: 'URL inválida ou bloqueada por segurança.' };
+    }
+
+    const startSec = options?.startSec && options.startSec > 0 ? options.startSec : 0;
+    const fetchThumb = async (thumbUrl?: string): Promise<Buffer | null> => {
+      if (!thumbUrl || !isSafePublicHttpUrl(thumbUrl)) return null;
+      try {
+        const r = await resilientFetch('stk-thumb', thumbUrl, { method: 'GET' }, { timeoutMs: 5000, retries: 0 });
+        if (!r.ok) return null;
+        const b = Buffer.from(await r.arrayBuffer());
+        return b.length > 400 && b.length < 6_000_000 ? b : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const detectBufferKind = (buf: Buffer, contentType: string, urlPath: string): 'video' | 'gif' | 'image' | 'audio' | null => {
+      const ct = contentType.toLowerCase();
+      const lowPath = urlPath.toLowerCase();
+      if (buf.length > 4 && buf.subarray(0, 4).toString('ascii') === 'GIF8') return 'gif';
+      if (ct.includes('image/gif') || /\.gif(?:$|\?)/.test(lowPath)) return 'gif';
+      if (ct.startsWith('video/') || /\.(?:mp4|webm|mov|mkv)(?:$|\?)/.test(lowPath)) return 'video';
+      if (ct.startsWith('audio/') || /\.(?:mp3|ogg|opus|wav|m4a|aac)(?:$|\?)/.test(lowPath)) return 'audio';
+      if (ct.startsWith('image/') || /\.(?:png|jpe?g|webp)(?:$|\?)/.test(lowPath)) {
+        if (buf.length > 24 && buf.includes(Buffer.from('ANIM'))) return 'gif';
+        return 'image';
+      }
+      return null;
+    };
+
+    const parsed = new URL(cleanUrl);
+    const host = parsed.hostname.toLowerCase();
+    const isTenorOrGiphy = /(?:^|\.)(?:tenor\.com|giphy\.com|gfycat\.com|imgur\.com)$/i.test(host);
+    const isDirectAssetPath = /\.(?:gif|mp4|webm|webp|png|jpe?g|mp3|ogg|opus|wav|m4a)(?:$|\?)/i.test(parsed.pathname);
+
+    // 1. Tenor / Giphy / Imgur páginas HTML -> resolve URL direta (.mp4 ou .gif) via meta og:video / og:image
+    if (isTenorOrGiphy && !isDirectAssetPath) {
+      try {
+        const pageRes = await resilientFetch(
+          'gif-page-resolve',
+          cleanUrl,
+          { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/128.0.0.0 Safari/537.36' } },
+          { timeoutMs: 8000, retries: 0 }
+        );
+        if (pageRes.ok) {
+          const html = await pageRes.text();
+          const titleM = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i);
+          const candidateUrls = [
+            ...(html.match(/https?:\/\/media\d?\.tenor\.com\/[^\s"'<>]+\.(?:mp4|gif|webp)/gi) || []),
+            ...(html.match(/https?:\/\/media\d?\.giphy\.com\/media\/[^\s"'<>]+\.(?:mp4|gif|webp)/gi) || []),
+            ...(html.match(/<meta[^>]+property=["']og:video(?::secure_url)?["'][^>]+content=["'](https?:\/\/[^"']+)["']/gi) || []).map(
+              (tag) => tag.match(/content=["'](https?:\/\/[^"']+)["']/i)?.[1] || ''
+            ),
+            ...(html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["'](https?:\/\/[^"']+)["']/gi) || []).map(
+              (tag) => tag.match(/content=["'](https?:\/\/[^"']+)["']/i)?.[1] || ''
+            ),
+          ].filter((u) => u && isSafePublicHttpUrl(u));
+
+          for (const assetUrl of Array.from(new Set(candidateUrls)).slice(0, 4)) {
+            try {
+              const r = await resilientFetch('gif-asset-dl', assetUrl, {}, { timeoutMs: 15_000, retries: 0 });
+              if (!r.ok) continue;
+              const buf = Buffer.from(await r.arrayBuffer());
+              if (buf.length < 512 || buf.length > 25 * 1024 * 1024) continue;
+              const k = detectBufferKind(buf, r.headers.get('content-type') || '', assetUrl);
+              if (k) {
+                return {
+                  ok: true,
+                  kind: k,
+                  buffer: buf,
+                  title: titleM?.[1]?.trim() || 'GIF Animado',
+                  sourceUrl: cleanUrl,
+                };
+              }
+            } catch {}
+          }
+        }
+      } catch {}
+    }
+
+    // 2. Link direto de arquivo (GIF, MP4, WebM, Imagem, Áudio)
+    const detectedPlatform = this.detectPlatformFromUrl(cleanUrl);
+    if (!detectedPlatform) {
+      try {
+        const directRes = await resilientFetch(
+          'direct-sticker-url',
+          cleanUrl,
+          { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/128.0.0.0 Safari/537.36' } },
+          { timeoutMs: 15_000, retries: 0 }
+        );
+        if (directRes.ok) {
+          const ct = String(directRes.headers.get('content-type') || '').toLowerCase();
+          if (!ct.includes('text/html')) {
+            const buf = Buffer.from(await directRes.arrayBuffer());
+            if (buf.length > 256 && buf.length <= MAX_VIDEO_BYTES) {
+              const kind = detectBufferKind(buf, ct, cleanUrl);
+              if (kind) {
+                const trimmed =
+                  startSec > 0 && (kind === 'video' || kind === 'audio')
+                    ? await this.trimBufferWithFfmpeg(buf, kind === 'video' ? 'mp4' : 'mp3', startSec, 18)
+                    : buf;
+                return {
+                  ok: true,
+                  kind,
+                  buffer: trimmed,
+                  title: decodeURIComponent(path.basename(parsed.pathname) || 'Mídia'),
+                  sourceUrl: cleanUrl,
+                };
+              }
+            }
+          }
+        }
+      } catch {}
+    }
+
+    // 3. Plataformas suportadas (YouTube, Shorts, TikTok, Instagram, Kwai, X, Threads, Pinterest) ou fallback yt-dlp
+    const preview = await this.resolveTrackPreview(cleanUrl).catch(() => ({
+      platform: detectedPlatform?.platform || 'web',
+      query: cleanUrl,
+      url: cleanUrl,
+      title: 'Mídia Link',
+      author: undefined as string | undefined,
+      thumbnailUrl: undefined as string | undefined,
+    }));
+
+    // Tenta primeiro baixar vídeo (gera figurinha animada + áudio original!)
+    const vidDl = await this.downloadMedia(preview.url || cleanUrl, 'video').catch(() => null);
+    if (vidDl?.ok && vidDl.buffer && vidDl.kind === 'video') {
+      const finalVid =
+        startSec > 0 ? await this.trimBufferWithFfmpeg(vidDl.buffer, 'mp4', startSec, 18) : vidDl.buffer;
+      return {
+        ok: true,
+        kind: 'video',
+        buffer: finalVid,
+        thumbnailBuffer: await fetchThumb(vidDl.thumbnailUrl || preview.thumbnailUrl),
+        title: vidDl.title || preview.title,
+        author: vidDl.author || preview.author,
+        sourceUrl: cleanUrl,
+      };
+    }
+
+    // Fallback: baixa áudio + capa/thumbnail (gera figurinha equalizador animada com capa do YouTube + áudio real!)
+    const audDl = await this.downloadMedia(preview.url || cleanUrl, 'audio').catch(() => null);
+    if (audDl?.ok && audDl.buffer && audDl.kind === 'audio') {
+      const finalAud =
+        startSec > 0 ? await this.trimBufferWithFfmpeg(audDl.buffer, 'mp3', startSec, 18) : audDl.buffer;
+      return {
+        ok: true,
+        kind: 'audio',
+        buffer: finalAud,
+        thumbnailBuffer: await fetchThumb(audDl.thumbnailUrl || preview.thumbnailUrl),
+        title: audDl.title || preview.title,
+        author: audDl.author || preview.author,
+        sourceUrl: cleanUrl,
+      };
+    }
+
+    return {
+      ok: false,
+      sourceUrl: cleanUrl,
+      reason:
+        vidDl?.reason ||
+        audDl?.reason ||
+        'Não foi possível baixar a mídia deste link (verifique se o vídeo é público ou se o link é direto).',
+    };
+  }
 }
 
 export const mediaDownloadService = new MediaDownloadService();

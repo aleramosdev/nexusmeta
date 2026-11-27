@@ -749,12 +749,13 @@ class AiController {
       const tts = await voiceTtsService.synthesizeSpeech({
         tenantId,
         text: speechText,
-        provider: 'auto_free',
+        provider: 'auto_natural',
+        voiceName: typeof req.body?.voiceName === 'string' ? req.body.voiceName : 'Aoede',
+        voiceFilter: audioFilter,
       });
-      const norm = await mediaStickerToolsService.normalizeAudioForStickerLink(tts.audioBuffer, audioFilter);
-      attachedAudioBuffer = norm.buffer;
-      attachedAudioMime = norm.mimetype;
-      attachedDurationSec = norm.durationSec;
+      attachedAudioBuffer = tts.audioBuffer;
+      attachedAudioMime = tts.mimeType;
+      attachedDurationSec = tts.seconds;
       attachedAudioDataUrl = `data:${attachedAudioMime};base64,${attachedAudioBuffer.toString('base64')}`;
     } else if (audioMode === 'upload' && typeof req.body?.audioDataUrl === 'string' && req.body.audioDataUrl.includes('base64,')) {
       const rawB64 = req.body.audioDataUrl.split('base64,')[1] || '';
@@ -889,14 +890,12 @@ class AiController {
     if (includeAudio && sticker.audioDataUrl && sticker.audioDataUrl.includes('base64,')) {
       const audBuf = Buffer.from(sticker.audioDataUrl.split('base64,')[1] || '', 'base64');
       if (audBuf.length > 200) {
-        await conn.sock.sendPresenceUpdate('recording', groupJid).catch(() => {});
-        await sendQueue.enqueue(conn.instanceId, () =>
-          conn.sock.sendMessage(
-            groupJid,
-            { audio: audBuf, mimetype: sticker.audioMimetype || 'audio/mpeg', ptt: true },
-            { quoted: sent }
-          )
-        );
+        await sendQueue.sendVoiceNotePtt(conn.instanceId, conn.sock, groupJid, audBuf, {
+          mimetype: sticker.audioMimetype || 'audio/ogg; codecs=opus',
+          seconds: sticker.audioDurationSec || undefined,
+          quoted: sent,
+          tenantId,
+        });
         audioSent = true;
       }
     }
@@ -928,6 +927,11 @@ class AiController {
       lightings: Object.entries(AVATAR_LIGHTING_PROMPTS).map(([id, spec]) => ({ id, label: spec.label })),
       backgrounds: Object.entries(AVATAR_BACKGROUND_PROMPTS).map(([id, spec]) => ({ id, label: spec.label })),
     });
+  }
+
+  public async getQuotaHealth(req: Request, res: Response): Promise<void> {
+    const snapshot = await aiRouterService.getQuotaHealthSnapshot(req.effectiveTenantId!);
+    res.json({ success: true, quota: snapshot });
   }
 }
 

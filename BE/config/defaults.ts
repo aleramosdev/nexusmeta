@@ -33,6 +33,7 @@ export function createDefaultGroupConfig(): GroupConfig {
     welcomeCard: {
       enabled: false,
       goodbyeEnabled: false,
+      presentationCardEnabled: true,
       theme: 'emerald',
       customBgUrl: null,
       titleText: 'Bem-vindo(a) ao {grupo}!',
@@ -365,8 +366,9 @@ export function createDefaultGroupConfig(): GroupConfig {
     voiceReply: {
       enabled: false,
       replyAudioWithAudio: false,
-      provider: 'auto_free',
-      voiceName: 'pt-BR-AntonioNeural',
+      provider: 'auto_natural',
+      voiceName: 'Aoede',
+      voiceStyle: 'natural',
     },
     staffNotifications: {
       enabled: true,

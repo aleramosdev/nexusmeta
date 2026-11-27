@@ -899,6 +899,7 @@ Responda APENAS com um JSON válido no formato:
         prompt,
         requireJson: true,
         requireModality: 'json',
+        taskTier: 'background_light',
         temperature: 0.1,
       });
 

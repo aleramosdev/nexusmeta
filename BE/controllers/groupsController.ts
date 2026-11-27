@@ -27,6 +27,7 @@ import {
 import { detectGroupCategory, isValidGroupCategory } from '../services/whatsapp/groupClassificationService.js';
 import { type BulkRevokeTarget, mergeGroupConfig, revokeInviteLinksBatch } from '../services/whatsapp/groupHelper.js';
 import { groupScheduler } from '../services/whatsapp/groupScheduler.js';
+import { mediaStickerToolsService } from '../services/whatsapp/mediaStickerToolsService.js';
 import { reportsService } from '../services/whatsapp/reportsService.js';
 import { sendQueue } from '../services/whatsapp/sendQueue.js';
 import { sessionManager } from '../services/whatsapp/sessionManager.js';
@@ -1674,6 +1675,73 @@ class GroupsController {
     });
     if (!updated) throw new NotFoundError('Denúncia/ticket não encontrada.');
     res.json({ success: true, report: updated });
+  }
+
+  public async previewWelcomeCard(req: Request, res: Response): Promise<void> {
+    const tenantId = req.effectiveTenantId!;
+    const groupId = String(req.params.id);
+    const group = await groupsRepository.findGroupById(tenantId, groupId);
+    if (!group) throw new NotFoundError('Grupo não encontrado.');
+
+    let cfg = mergeGroupConfig({});
+    try {
+      cfg = mergeGroupConfig(JSON.parse(group.config_json || '{}'));
+    } catch {}
+
+    const mode = (req.body?.mode || 'welcome') as 'welcome' | 'goodbye' | 'presentation';
+    const theme = (req.body?.theme || cfg.welcomeCard?.theme || 'emerald') as
+      | 'emerald'
+      | 'cyber'
+      | 'gold'
+      | 'arcane'
+      | 'minimal';
+    const memberName = String(req.body?.memberName || 'Mariana Silva').trim();
+    const customBgUrl =
+      req.body?.customBgUrl !== undefined ? req.body.customBgUrl : cfg.welcomeCard?.customBgUrl || null;
+
+    // Tenta carregar foto real do grupo no WhatsApp para prévia fiel
+    let groupAvatarBuffer: Buffer | null = null;
+    try {
+      const conn = sessionManager.resolveSocketForGroup(tenantId, group.group_jid, group.assigned_instance_id || null);
+      if (conn?.sock) {
+        groupAvatarBuffer = await mediaStickerToolsService.fetchProfilePictureBuffer(conn.sock, group.group_jid);
+      }
+    } catch {}
+
+    const pngBuf =
+      mode === 'presentation'
+        ? await mediaStickerToolsService.generatePresentationApprovedCardPng({
+            memberName,
+            groupName: group.name,
+            presentationText:
+              String(req.body?.presentationText || '').trim() ||
+              'Olá pessoal! Me chamo Mariana, tenho 28 anos, moro em Niterói - RJ e entrei no grupo para trocar conhecimento e aprender com vocês!',
+            participantsCount: Math.max(12, Number(group.participants_count || 48)),
+            theme,
+            groupAvatarBuffer,
+            customBgUrl,
+          })
+        : await mediaStickerToolsService.generateWelcomeCardPng({
+            mode,
+            memberName,
+            groupName: group.name,
+            participantsCount: Math.max(12, Number(group.participants_count || 48)),
+            theme,
+            titleText: req.body?.titleText ?? cfg.welcomeCard?.titleText,
+            subtitleText:
+              mode === 'goodbye'
+                ? (req.body?.goodbyeText ?? cfg.welcomeCard?.goodbyeText)
+                : (req.body?.subtitleText ?? cfg.welcomeCard?.subtitleText),
+            groupAvatarBuffer,
+            customBgUrl,
+            presentationMinutes: cfg.presentationEnabled ? cfg.presentationMinutes : null,
+          });
+
+    res.json({
+      success: true,
+      mode,
+      dataUrl: `data:image/png;base64,${pngBuf.toString('base64')}`,
+    });
   }
 }
 

@@ -551,7 +551,7 @@ async function buildCleanMonogramPng(label: string, description: string): Promis
     <circle cx="256" cy="220" r="130" fill="#090d16" fill-opacity="0.55" stroke="${palette.accent}" stroke-width="6"/>
     <text x="256" y="258" text-anchor="middle" font-family="Arial Black, Helvetica, sans-serif" font-size="112" font-weight="900" fill="#ffffff">${initial}</text>
     <rect x="116" y="388" width="280" height="54" rx="27" fill="#090d16" fill-opacity="0.88" stroke="${palette.accent}" stroke-width="3"/>
-    <text x="256" y="423" text-anchor="middle" font-family="Arial, sans-serif" font-size="24" font-weight="800" letter-spacing="2" fill="#ffffff">${cleanTitle}</text>
+    <text x="256" y="423" text-anchor="middle" font-family="DejaVu Sans, Noto Sans, Liberation Sans, Arial, sans-serif" font-size="24" font-weight="800" letter-spacing="2" fill="#ffffff">${cleanTitle}</text>
   </svg>`;
 
   return sharp(Buffer.from(svg)).png().toBuffer();
@@ -587,16 +587,15 @@ async function discoverGeminiImageModels(
   }
 
   const curatedNative = [
+    'gemini-nano-banana-2.1',
+    'gemini-3.1-flash-lite-image',
+    'gemini-3-pro-image',
+    'gemini-3.1-flash-image',
     'gemini-2.5-flash-image',
-    'gemini-2.5-flash-image-preview',
-    'gemini-3.1-flash-image-preview',
-    'gemini-3-pro-image-preview',
-    'gemini-2.0-flash-exp-image-generation',
   ];
   const curatedPredict = [
     'imagen-4.0-generate-001',
     'imagen-4.0-fast-generate-001',
-    'imagen-3.0-generate-002',
   ];
 
   try {
@@ -616,7 +615,10 @@ async function discoverGeminiImageModels(
         const rawName = String(m?.name || '').replace(/^models\//, '').trim();
         const lower = rawName.toLowerCase();
         const methods: string[] = Array.isArray(m?.supportedGenerationMethods) ? m.supportedGenerationMethods : [];
-        if (lower.includes('image') && !lower.includes('imagen') && methods.includes('generateContent')) {
+        if (
+          ((lower.includes('image') && !lower.includes('imagen')) || lower.includes('nano-banana')) &&
+          (methods.includes('generateContent') || methods.length === 0)
+        ) {
           foundNative.push(rawName);
         } else if (lower.includes('imagen') && (methods.includes('predict') || methods.length === 0)) {
           foundPredict.push(rawName);
@@ -627,9 +629,9 @@ async function discoverGeminiImageModels(
       const sortNewest = (arr: string[]) =>
         [...new Set(arr)].sort((a, b) => {
           const score = (s: string) =>
-            (s.includes('3.1') || s.includes('4.0') ? 40 : s.includes('3-') || s.includes('3.0') ? 30 : s.includes('2.5') ? 25 : 10) +
+            (s.includes('nano-banana-2.1') ? 60 : s.includes('nano-banana') ? 52 : s.includes('3.1') || s.includes('4.0') ? 40 : s.includes('3-') || s.includes('3.0') ? 30 : s.includes('2.5') ? 25 : 10) +
             (s.includes('pro') ? 4 : s.includes('flash') ? 3 : 0) -
-            (s.includes('exp') ? 5 : 0);
+            (s.includes('exp') || s.includes('preview') ? 4 : 0);
           return score(b) - score(a);
         });
 
@@ -678,6 +680,7 @@ async function buildArtDirectedEnglishPrompt(params: {
       const llmRes = await aiRouterService.executeGeneration({
         tenantId: params.tenantId,
         requireModality: 'text',
+        taskTier: 'background_light',
         temperature: 0.35,
         maxOutputTokens: 260,
         systemInstruction:
@@ -740,6 +743,7 @@ export async function enhanceAvatarDescriptionPt(params: {
   const res = await aiRouterService.executeGeneration({
     tenantId: params.tenantId,
     requireModality: 'text',
+    taskTier: 'background_light',
     temperature: 0.65,
     maxOutputTokens: 220,
     systemInstruction:
@@ -1541,7 +1545,7 @@ async function renderStickerWebpFromPortrait(params: {
        <rect x="92" y="61" width="4" height="22" rx="2" fill="#ffffff"/>
        <rect x="100" y="65" width="4" height="14" rx="2" fill="#ffffff"/>
        <rect x="108" y="68" width="4" height="8" rx="2" fill="#ffffff"/>
-       <text x="122" y="77" font-family="Arial, sans-serif" font-size="13" font-weight="900" fill="#ffffff">SOM</text>`
+       <text x="122" y="77" font-family="DejaVu Sans, Noto Sans, Liberation Sans, Arial, sans-serif" font-size="13" font-weight="900" fill="#ffffff">SOM</text>`
     : '';
 
   const frameSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
@@ -1563,7 +1567,7 @@ async function renderStickerWebpFromPortrait(params: {
     )}</text>
 
     <rect x="176" y="10" width="160" height="30" rx="15" fill="#0f172a" stroke="${borderColor}" stroke-width="3"/>
-    <text x="256" y="30" text-anchor="middle" font-family="Arial, sans-serif" font-size="14" font-weight="900" letter-spacing="1.5" fill="#ffffff">${cleanName}</text>
+    <text x="256" y="30" text-anchor="middle" font-family="DejaVu Sans, Noto Sans, Liberation Sans, Arial, sans-serif" font-size="14" font-weight="900" letter-spacing="1.5" fill="#ffffff">${cleanName}</text>
 
     <rect x="52" y="408" width="408" height="78" rx="39" fill="url(#ribbon)" stroke="#ffffff" stroke-width="9"/>
     <text x="256" y="458" text-anchor="middle" font-family="Arial Black, Impact, Arial, sans-serif" font-size="${fontSize}" font-weight="900" fill="#ffffff">${cleanTag}</text>
@@ -1816,23 +1820,23 @@ export async function renderStyledStickerWebp(params: {
       ${
         !params.inputBuffer
           ? `<circle cx="64" cy="${avatarTop + 42}" r="42" fill="#10b981" stroke="#ffffff" stroke-width="4"/>
-             <text x="64" y="${avatarTop + 55}" text-anchor="middle" font-family="Arial, sans-serif" font-size="32" font-weight="900" fill="#04190f">${initials}</text>`
+             <text x="64" y="${avatarTop + 55}" text-anchor="middle" font-family="DejaVu Sans, Noto Sans, Liberation Sans, Arial, sans-serif" font-size="32" font-weight="900" fill="#04190f">${initials}</text>`
           : `<circle cx="64" cy="${avatarTop + 42}" r="42" fill="none" stroke="#10b981" stroke-width="4"/>`
       }
       <path d="M 118 ${bubbleTop + 26} L 136 ${bubbleTop + 14} L 136 ${bubbleTop + 44} Z" fill="#182229"/>
       <rect x="130" y="${bubbleTop}" width="362" height="${bubbleHeight}" rx="28" fill="#182229" stroke="#2a3942" stroke-width="4"/>
-      <text x="154" y="${bubbleTop + 40}" font-family="Arial, Helvetica, sans-serif" font-size="22" font-weight="800" fill="#34d399">${escapeXml(
+      <text x="154" y="${bubbleTop + 40}" font-family="DejaVu Sans, Noto Sans, Liberation Sans, Arial, sans-serif" font-size="22" font-weight="800" fill="#34d399">${escapeXml(
         author.slice(0, 22)
       )}</text>
       ${msgLines
         .map(
           (line, idx) =>
-            `<text x="154" y="${bubbleTop + 80 + idx * 36}" font-family="Arial, Helvetica, sans-serif" font-size="24" font-weight="600" fill="#f1f5f9">${escapeXml(
+            `<text x="154" y="${bubbleTop + 80 + idx * 36}" font-family="DejaVu Sans, Noto Sans, Liberation Sans, Arial, sans-serif" font-size="24" font-weight="600" fill="#f1f5f9">${escapeXml(
               line
             )}</text>`
         )
         .join('')}
-      <text x="468" y="${bubbleTop + bubbleHeight - 18}" text-anchor="end" font-family="Arial, sans-serif" font-size="16" font-weight="600" fill="#8696a0">${timeStr} ✓✓</text>
+      <text x="468" y="${bubbleTop + bubbleHeight - 18}" text-anchor="end" font-family="DejaVu Sans, Noto Sans, Liberation Sans, Arial, sans-serif" font-size="16" font-weight="600" fill="#8696a0">${timeStr} ✓✓</text>
     </svg>`;
 
     composites.unshift({ input: Buffer.from(svg), top: 0, left: 0 });
@@ -1892,20 +1896,20 @@ export async function renderStyledStickerWebp(params: {
 
       <!-- Selo Áudio Falante -->
       <rect x="314" y="74" width="154" height="32" rx="16" fill="#10b981" fill-opacity="0.22" stroke="#34d399" stroke-width="2"/>
-      <text x="391" y="95" text-anchor="middle" font-family="Arial, sans-serif" font-size="13" font-weight="900" letter-spacing="1" fill="#6ee7b7">ÁUDIO FALANTE</text>
+      <text x="391" y="95" text-anchor="middle" font-family="DejaVu Sans, Noto Sans, Liberation Sans, Arial, sans-serif" font-size="13" font-weight="900" letter-spacing="1" fill="#6ee7b7">ÁUDIO FALANTE</text>
 
       ${
         !params.inputBuffer
           ? `<circle cx="96" cy="136" r="48" fill="#10b981" fill-opacity="0.2" stroke="#34d399" stroke-width="4"/>
-             <text x="96" y="152" text-anchor="middle" font-family="Arial, sans-serif" font-size="38" font-weight="900" fill="#6ee7b7">${escapeXml(
+             <text x="96" y="152" text-anchor="middle" font-family="DejaVu Sans, Noto Sans, Liberation Sans, Arial, sans-serif" font-size="38" font-weight="900" fill="#6ee7b7">${escapeXml(
                author.slice(0, 2).toUpperCase()
              )}</text>`
           : `<circle cx="96" cy="136" r="48" fill="none" stroke="#34d399" stroke-width="4"/>`
       }
-      <text x="164" y="130" font-family="Arial, sans-serif" font-size="24" font-weight="800" fill="#ffffff">${escapeXml(
+      <text x="164" y="130" font-family="DejaVu Sans, Noto Sans, Liberation Sans, Arial, sans-serif" font-size="24" font-weight="800" fill="#ffffff">${escapeXml(
         author.slice(0, 16)
       )}</text>
-      <text x="164" y="160" font-family="Arial, sans-serif" font-size="16" font-weight="600" fill="#94a3b8">Nota de Voz • ${durLabel}</text>
+      <text x="164" y="160" font-family="DejaVu Sans, Noto Sans, Liberation Sans, Arial, sans-serif" font-size="16" font-weight="600" fill="#94a3b8">Nota de Voz • ${durLabel}</text>
 
       <!-- Botão Play + Waveform -->
       <circle cx="84" cy="266" r="34" fill="#10b981"/>
@@ -1917,7 +1921,7 @@ export async function renderStyledStickerWebp(params: {
       ${quoteLines
         .map(
           (l, idx) =>
-            `<text x="256" y="${366 + idx * 30}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="${
+            `<text x="256" y="${366 + idx * 30}" text-anchor="middle" font-family="DejaVu Sans, Noto Sans, Liberation Sans, Arial, sans-serif" font-size="${
               quoteLines.length > 2 ? 21 : 24
             }" font-weight="700" fill="#f8fafc">${idx === 0 ? '“' : ''}${escapeXml(l)}${
               idx === quoteLines.length - 1 ? '”' : ''
@@ -2041,8 +2045,8 @@ export async function renderStyledStickerWebp(params: {
         </linearGradient>
       </defs>
       <rect x="28" y="16" width="456" height="480" rx="38" fill="url(#spbg)" stroke="#1db954" stroke-width="6"/>
-      <text x="64" y="360" font-family="Arial, sans-serif" font-size="${songFontSize}" font-weight="900" fill="#ffffff">${songTitle}</text>
-      <text x="64" y="388" font-family="Arial, sans-serif" font-size="18" font-weight="600" fill="#94a3b8">${artistName}</text>
+      <text x="64" y="360" font-family="DejaVu Sans, Noto Sans, Liberation Sans, Arial, sans-serif" font-size="${songFontSize}" font-weight="900" fill="#ffffff">${songTitle}</text>
+      <text x="64" y="388" font-family="DejaVu Sans, Noto Sans, Liberation Sans, Arial, sans-serif" font-size="18" font-weight="600" fill="#94a3b8">${artistName}</text>
       <rect x="64" y="408" width="384" height="7" rx="3.5" fill="#334155"/>
       <rect x="64" y="408" width="236" height="7" rx="3.5" fill="#1db954"/>
       <circle cx="300" cy="411.5" r="9" fill="#ffffff"/>
@@ -2111,10 +2115,10 @@ export async function renderStyledStickerWebp(params: {
       <rect x="12" y="12" width="488" height="488" rx="48" fill="none" stroke="#ffffff" stroke-width="10"/>
       ${
         topLine
-          ? `<text x="256" y="76" text-anchor="middle" font-family="Impact, Arial Black, sans-serif" font-size="42" font-weight="900" fill="#ffffff" stroke="#000000" stroke-width="8" paint-order="stroke">${topLine}</text>`
+          ? `<text x="256" y="76" text-anchor="middle" font-family="DejaVu Sans, Noto Sans, Liberation Sans, Impact, sans-serif" font-size="42" font-weight="900" fill="#ffffff" stroke="#000000" stroke-width="8" paint-order="stroke">${topLine}</text>`
           : ''
       }
-      <text x="256" y="468" text-anchor="middle" font-family="Impact, Arial Black, sans-serif" font-size="44" font-weight="900" fill="#ffffff" stroke="#000000" stroke-width="9" paint-order="stroke">${botLine}</text>
+      <text x="256" y="468" text-anchor="middle" font-family="DejaVu Sans, Noto Sans, Liberation Sans, Impact, sans-serif" font-size="44" font-weight="900" fill="#ffffff" stroke="#000000" stroke-width="9" paint-order="stroke">${botLine}</text>
     </svg>`;
     const webp = await sharp({
       create: { width: 512, height: 512, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
@@ -2142,7 +2146,7 @@ export async function renderStyledStickerWebp(params: {
   const audioBadgeSvg = params.hasAudioBadge
     ? `<rect x="44" y="42" width="110" height="34" rx="17" fill="#059669" stroke="#ffffff" stroke-width="5"/>
        <polygon points="60,51 60,67 74,59" fill="#ffffff"/>
-       <text x="84" y="64" font-family="Arial, sans-serif" font-size="13" font-weight="900" fill="#ffffff">ÁUDIO</text>`
+       <text x="84" y="64" font-family="DejaVu Sans, Noto Sans, Liberation Sans, Arial, sans-serif" font-size="13" font-weight="900" fill="#ffffff">ÁUDIO</text>`
     : '';
 
   const captionBar = caption

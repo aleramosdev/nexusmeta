@@ -51,7 +51,8 @@ describe('AI Router Self-Healing 2026: Filtro TTS/404, Descoberta Dinâmica e Fa
     expect(isDeprecatedGeminiModel('gemini-3.8-flash')).toBe(false);
     expect(CURATED_AI_MODELS.some((m) => m.modelId === 'gemini-2.5-flash')).toBe(false);
     expect(CURATED_AI_MODELS.some((m) => m.modelId === 'gemini-3.8-flash')).toBe(true);
-    expect(GEMINI_STABLE_FALLBACK_MODELS[0]).toBe('gemini-3.8-flash');
+    expect(GEMINI_STABLE_FALLBACK_MODELS[0]).toBe('gemini-3.5-flash-lite');
+    expect(rankGeminiChatModel('gemini-3.5-flash-lite')).toBeGreaterThan(rankGeminiChatModel('gemma-4-31b-it'));
     expect(rankGeminiChatModel('gemini-3.8-flash')).toBeGreaterThan(rankGeminiChatModel('gemma-4-31b-it'));
   });
 
@@ -95,8 +96,8 @@ describe('AI Router Self-Healing 2026: Filtro TTS/404, Descoberta Dinâmica e Fa
 
     expect(disc.source).toBe('live_api');
     const ids = disc.models.map((m) => m.modelId);
-    expect(ids[0]).toBe('gemini-3.8-flash');
-    expect(ids[1]).toBe('gemini-3.5-flash-lite');
+    expect(ids[0]).toBe('gemini-3.5-flash-lite');
+    expect(ids[1]).toBe('gemini-3.8-flash');
     expect(ids).toContain('gemma-4-31b-it');
     expect(ids).not.toContain('gemini-3.8-flash-tts');
     expect(ids).not.toContain('gemini-2.5-flash');

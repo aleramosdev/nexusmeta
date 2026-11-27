@@ -340,6 +340,17 @@ export const resolveReportBodyDto = z.object({
   resolutionNote: z.string().trim().max(500).optional(),
 });
 
+export const welcomeCardPreviewBodyDto = z.object({
+  mode: z.enum(['welcome', 'goodbye', 'presentation']).optional().default('welcome'),
+  theme: z.enum(['emerald', 'cyber', 'gold', 'arcane', 'minimal']).optional(),
+  titleText: z.string().trim().max(120).optional(),
+  subtitleText: z.string().trim().max(220).optional(),
+  goodbyeText: z.string().trim().max(220).optional(),
+  customBgUrl: z.string().trim().max(1000).nullable().optional(),
+  memberName: z.string().trim().max(80).optional(),
+  presentationText: z.string().trim().max(600).optional(),
+});
+
 export function toPanelInboxMessageDto(row: any) {
   return {
     id: String(row.id),

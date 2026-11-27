@@ -3,6 +3,7 @@ import { whatsappIdentityRepository } from '../../repositories/whatsappIdentityR
 import type { InstanceQueueTelemetry } from '../../types/index.js';
 import { formatNowInTimezone } from '../../utils/timezone.js';
 import { botSafetyGuardService } from './botSafetyGuardService.js';
+import { mediaStickerToolsService } from './mediaStickerToolsService.js';
 
 interface GroupLookupCacheEntry {
   name: string;
@@ -633,6 +634,70 @@ class SendQueueManager {
         return { key: newKey, edited: false };
       },
       { minDelayMs: 250, maxDelayMs: 550, tenantId: options?.tenantId, bypassKillSwitch: options?.bypassKillSwitch }
+    );
+  }
+
+  /**
+   * Envia Nota de Voz PTT 100% compatível com iOS, Android e WhatsApp Web:
+   * - Garante transcodificação OGG Opus (audio/ogg; codecs=opus, mono 48kHz, libopus voip)
+   * - Anexa duração real (seconds) e waveform (64 bytes) para renderização nativa da onda
+   * - Simula presença 'recording' -> envio -> 'paused'
+   */
+  public async sendVoiceNotePtt(
+    instanceId: string,
+    sock: any,
+    jid: string,
+    audioBuffer: Buffer,
+    options?: {
+      mimetype?: string;
+      seconds?: number;
+      waveform?: Uint8Array;
+      quoted?: any;
+      tenantId?: string;
+      bypassKillSwitch?: boolean;
+      alreadyOpus?: boolean;
+    }
+  ): Promise<any> {
+    if (!sock || !jid || !Buffer.isBuffer(audioBuffer) || audioBuffer.length < 128) return null;
+    if (await this.isBlockedByKillSwitch(instanceId, options)) return null;
+
+    const isOggMagic = audioBuffer.length >= 4 && audioBuffer.subarray(0, 4).toString('ascii') === 'OggS';
+    const isAlreadyValidOpus =
+      Boolean(options?.alreadyOpus) ||
+      (isOggMagic && String(options?.mimetype || '').toLowerCase().includes('opus'));
+
+    let finalBuf = audioBuffer;
+    let finalMime = isAlreadyValidOpus ? 'audio/ogg; codecs=opus' : options?.mimetype || 'audio/ogg; codecs=opus';
+    let finalSeconds = options?.seconds;
+    let finalWaveform = options?.waveform;
+
+    if (!isAlreadyValidOpus || !finalSeconds || !finalWaveform) {
+      try {
+        const norm = await mediaStickerToolsService.transcodeToWhatsAppPttOpus(audioBuffer);
+        finalBuf = norm.buffer;
+        finalMime = norm.mimetype;
+        finalSeconds = norm.seconds;
+        finalWaveform = norm.waveform;
+      } catch {}
+    }
+
+    return this.enqueue(
+      instanceId,
+      async () => {
+        if (await this.isBlockedByKillSwitch(instanceId, options)) return null;
+        await sock.sendPresenceUpdate?.('recording', jid).catch(() => {});
+        const payload: any = {
+          audio: finalBuf,
+          mimetype: finalMime,
+          ptt: true,
+        };
+        if (finalSeconds && finalSeconds > 0) payload.seconds = Math.round(finalSeconds);
+        if (finalWaveform && finalWaveform.length > 0) payload.waveform = finalWaveform;
+        const sent = await sock.sendMessage(jid, payload, options?.quoted ? { quoted: options.quoted } : undefined);
+        await sock.sendPresenceUpdate?.('paused', jid).catch(() => {});
+        return sent;
+      },
+      { minDelayMs: 350, maxDelayMs: 800, tenantId: options?.tenantId, bypassKillSwitch: options?.bypassKillSwitch }
     );
   }
 }

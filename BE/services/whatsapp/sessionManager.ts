@@ -2762,17 +2762,26 @@ class WhatsAppSessionManager {
         const mentionTag = formatMentionTag(participantJid);
         const memberDisplayName = resolved.pushName || cleanJidDigits(participantJid) || 'Membro';
 
-        // Envia Cartão Visual de Boas-Vindas (PNG) se ativado no grupo
+        // Envia Cartão Visual Editorial HD de Boas-Vindas (PNG com foto real do membro + foto do grupo)
         if (group.config.welcomeCard?.enabled) {
           try {
+            const [memberAvatarBuffer, groupAvatarBuffer] = await Promise.all([
+              mediaStickerToolsService.fetchProfilePictureBuffer(rt.sock, participantJid).catch(() => null),
+              mediaStickerToolsService.fetchProfilePictureBuffer(rt.sock, groupJid).catch(() => null),
+            ]);
             const cardBuf = await mediaStickerToolsService.generateWelcomeCardPng({
               mode: 'welcome',
               memberName: memberDisplayName,
+              memberPhone: resolved.phoneNumber || participantJid,
               groupName: group.name,
               participantsCount: group.participantsCount + 1,
               theme: group.config.welcomeCard.theme,
               titleText: group.config.welcomeCard.titleText,
               subtitleText: group.config.welcomeCard.subtitleText,
+              memberAvatarBuffer,
+              groupAvatarBuffer,
+              customBgUrl: group.config.welcomeCard.customBgUrl || null,
+              presentationMinutes: group.config.presentationEnabled ? group.config.presentationMinutes : null,
             });
             const sentCard = await rt.sock
               .sendMessage(groupJid, {
@@ -2998,13 +3007,21 @@ class WhatsAppSessionManager {
         const resolved = await jidResolver.resolve(rt.tenantId, participantJid).catch(() => null);
         const memberDisplayName = resolved?.pushName || cleanJidDigits(participantJid) || 'Membro';
         try {
+          const [memberAvatarBuffer, groupAvatarBuffer] = await Promise.all([
+            mediaStickerToolsService.fetchProfilePictureBuffer(rt.sock, participantJid).catch(() => null),
+            mediaStickerToolsService.fetchProfilePictureBuffer(rt.sock, groupJid).catch(() => null),
+          ]);
           const cardBuf = await mediaStickerToolsService.generateWelcomeCardPng({
             mode: 'goodbye',
             memberName: memberDisplayName,
+            memberPhone: resolved?.phoneNumber || participantJid,
             groupName: group.name,
             participantsCount: Math.max(1, group.participantsCount - 1),
             theme: group.config.welcomeCard.theme,
             subtitleText: group.config.welcomeCard.goodbyeText,
+            memberAvatarBuffer,
+            groupAvatarBuffer,
+            customBgUrl: group.config.welcomeCard.customBgUrl || null,
           });
           const sentGoodbye = await rt.sock
             .sendMessage(groupJid, {
@@ -3767,26 +3784,20 @@ class WhatsAppSessionManager {
             }
           }
 
-          // Figurinha Falante: toca o áudio PTT vinculado automaticamente quando enviada no grupo!
+          // Figurinha Falante: toca o áudio PTT OGG Opus vinculado automaticamente quando enviada no grupo!
           const audioLink = await automationExtrasService
             .lookupStickerAudioLink(rt.tenantId, remoteJid, sha)
             .catch(() => null);
           if (audioLink && audioLink.audioBase64 && automationExtrasService.checkAndMarkStickerAudioCooldown(remoteJid, sha)) {
             const audBuf = Buffer.from(audioLink.audioBase64, 'base64');
             if (audBuf.length > 200) {
-              await rt.sock.sendPresenceUpdate('recording', remoteJid).catch(() => {});
               await sendQueue
-                .enqueue(rt.id, () =>
-                  rt.sock.sendMessage(
-                    remoteJid,
-                    {
-                      audio: audBuf,
-                      mimetype: audioLink.audioMimetype || 'audio/mpeg',
-                      ptt: true,
-                    },
-                    { quoted: normalizedMsg }
-                  )
-                )
+                .sendVoiceNotePtt(rt.id, rt.sock, remoteJid, audBuf, {
+                  mimetype: audioLink.audioMimetype || 'audio/ogg; codecs=opus',
+                  seconds: audioLink.durationSec || undefined,
+                  quoted: normalizedMsg,
+                  tenantId: rt.tenantId,
+                })
                 .catch(() => {});
               void automationExtrasService.incrementStickerAudioPlayCount(audioLink.id).catch(() => {});
             }
@@ -4031,6 +4042,40 @@ class WhatsAppSessionManager {
                   simulateTyping: true,
                 });
               }
+              // Envia Cartão Visual HD de Ficha de Apresentação Aprovada quando habilitado
+              if (
+                group.config.welcomeCard?.presentationCardEnabled !== false &&
+                (group.config.welcomeCard?.enabled || group.config.welcomeCard?.presentationCardEnabled)
+              ) {
+                try {
+                  const [memberAvatarBuffer, groupAvatarBuffer] = await Promise.all([
+                    mediaStickerToolsService.fetchProfilePictureBuffer(rt.sock, senderJid).catch(() => null),
+                    mediaStickerToolsService.fetchProfilePictureBuffer(rt.sock, remoteJid).catch(() => null),
+                  ]);
+                  const presCardBuf = await mediaStickerToolsService.generatePresentationApprovedCardPng({
+                    memberName: evalRes.extractedName || senderName,
+                    memberPhone: senderJid,
+                    groupName: group.name,
+                    presentationText: cleanPresText,
+                    participantsCount: group.participantsCount,
+                    theme: group.config.welcomeCard?.theme || 'emerald',
+                    memberAvatarBuffer,
+                    groupAvatarBuffer,
+                    customBgUrl: group.config.welcomeCard?.customBgUrl || null,
+                  });
+                  await sendQueue.enqueue(rt.id, () =>
+                    rt.sock.sendMessage(
+                      remoteJid,
+                      {
+                        image: presCardBuf,
+                        caption: `✅ *Apresentação confirmada!* Bem-vindo(a), ${mentionTag}!`,
+                        mentions: [normalizeMentionJid(senderJid)],
+                      },
+                      { quoted: msg }
+                    )
+                  );
+                } catch {}
+              }
               webhookDispatcher
                 .dispatch(rt.tenantId, 'presentation.approved', {
                   groupJid: remoteJid,
@@ -4194,14 +4239,29 @@ class WhatsAppSessionManager {
             isReplyingBot ||
             (group.config.aiKeywords || []).some((kw) => kw.trim() && lower.includes(kw.toLowerCase().trim()));
         } else if (group.config.aiTriggerMode === 'active_debate') {
-          shouldTriggerAi = isMentioned || isReplyingBot || text.includes('?') || text.length >= 25;
+          const trimmedForDebate = text.trim();
+          const isNoiseOnly = /^(?:k+|h+a+h+a+|r+s+|o+i+|o+l[aá]+|blz|ok|sim|n[aã]o|top|show|valeu|obrigad[oa]|am[eé]m|[\W_]+)$/i.test(
+            trimmedForDebate
+          );
+          shouldTriggerAi =
+            isMentioned ||
+            isReplyingBot ||
+            (!isNoiseOnly &&
+              ((trimmedForDebate.includes('?') && trimmedForDebate.length >= 15) ||
+                trimmedForDebate.length >= 34));
         }
 
         if (!shouldTriggerAi) continue;
 
         const cdKey = `${rt.tenantId}:${remoteJid}`;
         const lastAiAt = this.aiCooldownMap.get(cdKey) || 0;
-        const cdMs = (group.config.aiCooldownSeconds || 4) * 1000;
+        const configuredCdSec = Math.max(4, Number(group.config.aiCooldownSeconds || 4));
+        // Guarda anti-queima de cota (429): no modo active_debate sem menção direta, impõe pausa mínima de 18s
+        const effectiveCdSec =
+          !isMentioned && !isReplyingBot && group.config.aiTriggerMode === 'active_debate'
+            ? Math.max(18, configuredCdSec)
+            : configuredCdSec;
+        const cdMs = effectiveCdSec * 1000;
         if (!isMentioned && !isReplyingBot && Date.now() - lastAiAt < cdMs) continue;
         this.aiCooldownMap.set(cdKey, Date.now());
 
@@ -4271,6 +4331,39 @@ class WhatsAppSessionManager {
             approvedBy: tenantData?.tenant.aiName || 'Gege',
             presentationText: text.slice(0, 1000),
           });
+          if (
+            group.config.welcomeCard?.presentationCardEnabled !== false &&
+            (group.config.welcomeCard?.enabled || group.config.welcomeCard?.presentationCardEnabled)
+          ) {
+            try {
+              const [memberAvatarBuffer, groupAvatarBuffer] = await Promise.all([
+                mediaStickerToolsService.fetchProfilePictureBuffer(rt.sock, senderJid).catch(() => null),
+                mediaStickerToolsService.fetchProfilePictureBuffer(rt.sock, remoteJid).catch(() => null),
+              ]);
+              const presCardBuf = await mediaStickerToolsService.generatePresentationApprovedCardPng({
+                memberName: aiResult.approvedPresentation.extractedName || senderName,
+                memberPhone: senderJid,
+                groupName: group.name,
+                presentationText: text.trim().slice(0, 500),
+                participantsCount: group.participantsCount,
+                theme: group.config.welcomeCard?.theme || 'emerald',
+                memberAvatarBuffer,
+                groupAvatarBuffer,
+                customBgUrl: group.config.welcomeCard?.customBgUrl || null,
+              });
+              await sendQueue.enqueue(rt.id, () =>
+                rt.sock.sendMessage(
+                  remoteJid,
+                  {
+                    image: presCardBuf,
+                    caption: `✅ *Apresentação confirmada!* Bem-vindo(a), ${formatMentionTag(senderJid)}!`,
+                    mentions: [normalizeMentionJid(senderJid)],
+                  },
+                  { quoted: msg }
+                )
+              );
+            } catch {}
+          }
         }
 
         if (aiResult.shouldMentionAdmins) {
@@ -4310,18 +4403,20 @@ class WhatsAppSessionManager {
               const tts = await voiceTtsService.synthesizeSpeech({
                 tenantId: rt.tenantId,
                 text: aiResult.replyText,
-                provider: group.config.voiceReply?.provider || 'auto_free',
-                voiceName: group.config.voiceReply?.voiceName,
+                provider: group.config.voiceReply?.provider || 'auto_natural',
+                voiceName: group.config.voiceReply?.voiceName || 'Aoede',
+                voiceStyle: group.config.voiceReply?.voiceStyle || 'natural',
               });
-              await rt.sock.sendPresenceUpdate('recording', remoteJid).catch(() => {});
-              await sendQueue.enqueue(rt.id, () =>
-                rt.sock.sendMessage(
-                  remoteJid,
-                  { audio: tts.audioBuffer, mimetype: tts.mimeType, ptt: true },
-                  { quoted: msg }
-                )
-              );
-            } catch {
+              await sendQueue.sendVoiceNotePtt(rt.id, rt.sock, remoteJid, tts.audioBuffer, {
+                mimetype: tts.mimeType,
+                seconds: tts.seconds,
+                waveform: tts.waveform,
+                alreadyOpus: tts.mimeType.includes('opus'),
+                quoted: msg,
+                tenantId: rt.tenantId,
+              });
+            } catch (voiceErr: any) {
+              console.warn('[WhatsAppSessionManager] Falha ao sintetizar áudio PTT, enviando texto:', voiceErr?.message || voiceErr);
               await sendQueue.sendHumanizedText(rt.id, rt.sock, remoteJid, aiResult.replyText, {
                 quoted: msg,
                 readKey: msg.key,
@@ -4352,19 +4447,12 @@ class WhatsAppSessionManager {
               .sendMessage(remoteJid, { sticker: aiResult.stickerBuffer }, { quoted: msg })
               .catch(() => null);
             if (aiResult.stickerAudioBuffer && aiResult.stickerAudioBuffer.length > 200) {
-              await rt.sock.sendPresenceUpdate('recording', remoteJid).catch(() => {});
               await sendQueue
-                .enqueue(rt.id, () =>
-                  rt.sock.sendMessage(
-                    remoteJid,
-                    {
-                      audio: aiResult.stickerAudioBuffer!,
-                      mimetype: aiResult.stickerAudioMimetype || 'audio/mpeg',
-                      ptt: true,
-                    },
-                    { quoted: sentStk || msg }
-                  )
-                )
+                .sendVoiceNotePtt(rt.id, rt.sock, remoteJid, aiResult.stickerAudioBuffer, {
+                  mimetype: aiResult.stickerAudioMimetype || 'audio/ogg; codecs=opus',
+                  quoted: sentStk || msg,
+                  tenantId: rt.tenantId,
+                })
                 .catch(() => {});
             }
           }

@@ -174,10 +174,13 @@ class NexusMindController {
       text: req.body.text,
       provider: req.body.provider,
       voiceName: req.body.voiceName,
+      voiceStyle: req.body.voiceStyle,
     });
     res.json({
       success: true,
       providerUsed: out.providerUsed,
+      voiceUsed: out.voiceUsed,
+      seconds: out.seconds,
       mimeType: out.mimeType,
       audioDataUrl: `data:${out.mimeType};base64,${out.audioBuffer.toString('base64')}`,
     });

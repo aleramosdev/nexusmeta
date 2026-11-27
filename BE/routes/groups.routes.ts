@@ -39,6 +39,7 @@ import {
   updateGlobalSettingsBodyDto,
   updateGroupBodyDto,
   updateGroupSettingBodyDto,
+  welcomeCardPreviewBodyDto,
 } from '../dto/index.js';
 import { requireActiveSubscription, requireAuth } from '../middlewares/auth.middleware.js';
 import { asyncHandler, validateRequest } from '../middlewares/http.middleware.js';
@@ -205,6 +206,11 @@ router.patch(
   requireActiveSubscription,
   validateRequest({ params: idParamDto, body: groupClassificationBodyDto }),
   asyncHandler(groupsController.updateGroupClassification.bind(groupsController))
+);
+router.post(
+  '/:id/welcome-card-preview',
+  validateRequest({ params: idParamDto, body: welcomeCardPreviewBodyDto }),
+  asyncHandler(groupsController.previewWelcomeCard.bind(groupsController))
 );
 router.post(
   '/:id/generate-image',

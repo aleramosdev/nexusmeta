@@ -26,6 +26,7 @@ import {
   inferModalitiesForModel,
   inferTierForModel,
   isDeprecatedGeminiModel,
+  isHighQuotaFreeModel,
 } from './aiProviderCatalog.js';
 
 export interface AiToolDef {
@@ -48,6 +49,7 @@ export interface AiExecutionInput {
   tools?: AiToolDef[];
   onToolCall?: (name: string, args: Record<string, any>) => Promise<Record<string, any>>;
   preferredRouteId?: string | null;
+  taskTier?: 'chat' | 'background_light';
   fastProbe?: boolean;
   timeoutMs?: number;
 }
@@ -154,33 +156,193 @@ const VALID_PROVIDERS = new Set<AiProviderId>([
 const VALID_MODALITY_SCOPES = new Set<AiModalityScope>(['all', 'text', 'vision', 'audio', 'json']);
 
 export const GEMINI_STABLE_FALLBACK_MODELS = [
-  'gemini-3.8-flash',
   'gemini-3.5-flash-lite',
-  'gemini-3-flash-preview',
-  'gemini-flash-latest',
   'gemma-4-31b-it',
+  'gemma-4-26b-a4b-it',
   'gemma-3-27b-it',
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-flash-latest',
 ] as const;
 
 export function rankGeminiChatModel(modelId: string): number {
   const id = String(modelId || '').toLowerCase().trim();
-  if (id === 'gemini-3.8-flash') return 120;
-  if (id === 'gemini-3.5-flash-lite') return 115;
-  if (id === 'gemini-3.5-flash') return 110;
-  if (id === 'gemini-3-flash-preview') return 105;
-  if (id === 'gemini-flash-latest') return 100;
-  if (/^gemini-3\.\d+-flash/.test(id)) return 95;
-  if (/^gemini-3-flash/.test(id)) return 92;
-  if (/^gemini-4/.test(id) && !id.includes('hydrogen')) return 88;
-  if (id === 'gemini-flash-lite-latest') return 82;
-  if (id === 'gemma-4-31b-it') return 78;
-  if (id === 'gemma-3-27b-it') return 75;
-  if (/^gemma-[34]/.test(id)) return 72;
+  if (id === 'gemini-3.5-flash-lite') return 125;
+  if (id === 'gemini-4-hydrogen') return 120;
+  if (id === 'gemini-3.8-flash') return 115;
+  if (id === 'gemma-4-31b-it') return 112;
+  if (id === 'gemma-4-26b-a4b-it') return 110;
+  if (id === 'gemini-3.1-flash-lite') return 106;
+  if (id === 'gemini-flash-latest') return 102;
+  if (id === 'gemma-3-27b-it') return 98;
+  if (/^gemini-4/.test(id)) return 94;
+  if (/^gemini-3\.\d+-flash/.test(id)) return 90;
+  if (/^gemini-3-flash/.test(id)) return 86;
+  if (id === 'gemini-flash-lite-latest') return 84;
+  if (/^gemma-[34]/.test(id)) return 80;
   if (id.includes('flash') && !isDeprecatedGeminiModel(id)) return 70;
   if (id.includes('pro') && !isDeprecatedGeminiModel(id)) return 60;
   if (id.startsWith('gemma')) return 55;
   if (isDeprecatedGeminiModel(id)) return 5;
   return 40;
+}
+
+export interface ParsedGeminiRateLimit {
+  kind: 'rpd_exhausted' | 'rpm_limit' | 'overloaded_503' | 'auth' | 'not_found' | 'incompatible' | 'other';
+  cooldownSeconds: number;
+  retryDelaySeconds: number | null;
+  quotaMetric?: string;
+  quotaId?: string;
+  quotaLimit?: number;
+  resetAtIso?: string;
+}
+
+/**
+ * Calcula quantos segundos faltam até a meia-noite Pacific Time (America/Los_Angeles),
+ * horário oficial em que o Google AI Studio reseta todas as cotas diárias (RPD).
+ */
+export function secondsUntilPacificMidnight(now = new Date()): number {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    }).formatToParts(now);
+    const h = Number(parts.find((p) => p.type === 'hour')?.value || 0) % 24;
+    const m = Number(parts.find((p) => p.type === 'minute')?.value || 0);
+    const s = Number(parts.find((p) => p.type === 'second')?.value || 0);
+    const elapsedSec = h * 3600 + m * 60 + s;
+    return Math.max(120, 86_400 - elapsedSec + 120);
+  } catch {
+    return 6 * 3600;
+  }
+}
+
+/**
+ * Interpreta respostas de erro oficiais da Gemini API (google.rpc.QuotaFailure + google.rpc.RetryInfo)
+ * separando RPD (cota diária esgotada -> cooldown longo até o reset) de RPM/TPM (cooldown curto) e 503.
+ */
+export function parseGeminiRateLimitError(err: unknown): ParsedGeminiRateLimit {
+  const raw = String((err as any)?.message || err || '');
+  const lower = raw.toLowerCase();
+  const status = Number((err as any)?.status || (err as any)?.code || 0);
+
+  if (isAuthOrInvalidKeyError(err)) {
+    return { kind: 'auth', cooldownSeconds: 900, retryDelaySeconds: null };
+  }
+  if (
+    lower.includes('404') ||
+    lower.includes('not found') ||
+    lower.includes('does not exist') ||
+    lower.includes('no longer available')
+  ) {
+    return { kind: 'not_found', cooldownSeconds: 1800, retryDelaySeconds: null };
+  }
+  if (isIncompatibleModelArgError(err)) {
+    return { kind: 'incompatible', cooldownSeconds: 1800, retryDelaySeconds: null };
+  }
+
+  let retryDelaySeconds: number | null = null;
+  let quotaMetric: string | undefined;
+  let quotaId: string | undefined;
+  let quotaLimit: number | undefined;
+
+  // Tenta extrair JSON estruturado de RPC embutido na mensagem
+  const jsonStart = raw.indexOf('{');
+  if (jsonStart >= 0) {
+    try {
+      const parsed = JSON.parse(raw.slice(jsonStart));
+      const details: any[] = Array.isArray(parsed?.error?.details) ? parsed.error.details : [];
+      for (const d of details) {
+        if (typeof d?.retryDelay === 'string') {
+          const m = d.retryDelay.match(/(\d+(?:\.\d+)?)\s*s/i);
+          if (m?.[1]) retryDelaySeconds = Math.ceil(Number(m[1]));
+        }
+        if (Array.isArray(d?.violations)) {
+          for (const v of d.violations) {
+            if (v?.quotaMetric) quotaMetric = String(v.quotaMetric);
+            if (v?.quotaId) quotaId = String(v.quotaId);
+            if (v?.quotaValue !== undefined) quotaLimit = Number(v.quotaValue) || undefined;
+          }
+        }
+      }
+    } catch {}
+  }
+
+  if (retryDelaySeconds === null) {
+    const delayMatch = raw.match(/retryDelay["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?)s/i);
+    if (delayMatch?.[1]) retryDelaySeconds = Math.ceil(Number(delayMatch[1]));
+  }
+  if (quotaLimit === undefined) {
+    const limMatch = raw.match(/limit:\s*(\d+)/i);
+    if (limMatch?.[1]) quotaLimit = Number(limMatch[1]);
+  }
+
+  const is429 =
+    status === 429 ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('rate limit') ||
+    lower.includes('quota exceeded') ||
+    lower.includes('"code":429');
+
+  if (is429) {
+    const isDailyRpd =
+      (quotaId && /perday|daily|rpd/i.test(quotaId)) ||
+      lower.includes('requests per day') ||
+      lower.includes('perdayperproject') ||
+      (retryDelaySeconds !== null && retryDelaySeconds > 300);
+
+    if (isDailyRpd) {
+      const untilMidnightPt = secondsUntilPacificMidnight();
+      const cooldownSeconds = Math.max(
+        1800,
+        Math.min(18 * 3600, retryDelaySeconds && retryDelaySeconds > 300 ? retryDelaySeconds : untilMidnightPt)
+      );
+      return {
+        kind: 'rpd_exhausted',
+        cooldownSeconds,
+        retryDelaySeconds,
+        quotaMetric,
+        quotaId,
+        quotaLimit,
+        resetAtIso: new Date(Date.now() + cooldownSeconds * 1000).toISOString(),
+      };
+    }
+
+    const jitter = Math.floor(Math.random() * 12);
+    const cooldownSeconds = Math.max(65, Math.min(300, (retryDelaySeconds || 60) + jitter));
+    return {
+      kind: 'rpm_limit',
+      cooldownSeconds,
+      retryDelaySeconds,
+      quotaMetric,
+      quotaId,
+      quotaLimit,
+      resetAtIso: new Date(Date.now() + cooldownSeconds * 1000).toISOString(),
+    };
+  }
+
+  if (
+    status === 503 ||
+    status === 502 ||
+    status === 504 ||
+    lower.includes('503') ||
+    lower.includes('unavailable') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    lower.includes('timeout')
+  ) {
+    return {
+      kind: 'overloaded_503',
+      cooldownSeconds: 45,
+      retryDelaySeconds: 45,
+      resetAtIso: new Date(Date.now() + 45_000).toISOString(),
+    };
+  }
+
+  return { kind: 'other', cooldownSeconds: 180, retryDelaySeconds: null };
 }
 
 export function mergeContinuationText(initialText: string, continuationText: string): string {
@@ -286,21 +448,56 @@ function resolveDefaultSdkConstructor<T>(mod: T): T {
 
 class AiRouterService {
   private readonly memoryCooldown = new Map<string, number>();
+  private readonly memoryCooldownMeta = new Map<
+    string,
+    {
+      tenantId: string;
+      until: number;
+      kind: ParsedGeminiRateLimit['kind'];
+      provider: AiProviderId;
+      modelId: string;
+      keySuffix: string;
+      quotaLimit?: number;
+      reason: string;
+    }
+  >();
   private readonly liveGeminiModelsCache = new Map<string, { models: string[]; expiresAt: number }>();
 
-  private cooldownKey(tenantId: string, provider: string, modelId: string, routeId?: string | null): string {
-    return routeId ? `route:${routeId}` : `mem:${tenantId}:${provider}:${modelId}`;
+  private cooldownKey(
+    tenantId: string,
+    provider: string,
+    modelId: string,
+    routeId?: string | null,
+    keySuffix?: string
+  ): string {
+    if (routeId) return `route:${routeId}`;
+    return keySuffix ? `mem:${tenantId}:${provider}:${keySuffix}:${modelId}` : `mem:${tenantId}:${provider}:${modelId}`;
   }
 
   public isRouteInCooldown(key: string): boolean {
     const until = this.memoryCooldown.get(key) || 0;
     if (until > Date.now()) return true;
-    if (until > 0) this.memoryCooldown.delete(key);
+    if (until > 0) {
+      this.memoryCooldown.delete(key);
+      this.memoryCooldownMeta.delete(key);
+    }
     return false;
   }
 
+  private isHardQuotaCooldown(key: string): boolean {
+    const meta = this.memoryCooldownMeta.get(key);
+    if (!meta || meta.until <= Date.now()) return false;
+    return meta.kind === 'rpd_exhausted' || meta.kind === 'auth' || meta.kind === 'not_found' || meta.kind === 'incompatible';
+  }
+
   public clearCooldownsForTenant(tenantId: string): void {
-    for (const key of this.memoryCooldown.keys()) {
+    for (const [key, meta] of Array.from(this.memoryCooldownMeta.entries())) {
+      if (meta.tenantId === tenantId || key.startsWith(`mem:${tenantId}:`)) {
+        this.memoryCooldown.delete(key);
+        this.memoryCooldownMeta.delete(key);
+      }
+    }
+    for (const key of Array.from(this.memoryCooldown.keys())) {
       if (key.startsWith(`mem:${tenantId}:`) || key.startsWith('route:')) {
         this.memoryCooldown.delete(key);
       }
@@ -524,7 +721,8 @@ class AiRouterService {
   private async buildExecutionCandidates(
     tenantId: string,
     requiredModality: 'text' | 'vision' | 'audio' | 'json',
-    preferredRouteId?: string | null
+    preferredRouteId?: string | null,
+    taskTier: 'chat' | 'background_light' = 'chat'
   ): Promise<ResolvedCandidate[]> {
     const dbRoutes = await aiRepository.listEnabledRoutes(tenantId).catch(() => []);
 
@@ -543,14 +741,15 @@ class AiRouterService {
         const provider = String(row.provider || 'gemini') as AiProviderId;
         if (!VALID_PROVIDERS.has(provider)) continue;
 
-        const dbCooldownMs = row.cooldown_until ? new Date(row.cooldown_until).getTime() : 0;
-        const memKey = this.cooldownKey(tenantId, provider, row.model_id, row.id);
-        if (dbCooldownMs > nowMs || this.isRouteInCooldown(memKey)) {
-          continue;
-        }
-
         const keyInfo = await this.resolveApiKeyForRoute(tenantId, provider, row.credential_id);
         if (!keyInfo.apiKey) continue;
+
+        const dbCooldownMs = row.cooldown_until ? new Date(row.cooldown_until).getTime() : 0;
+        const memKey = this.cooldownKey(tenantId, provider, row.model_id, row.id);
+        const modelKey = this.cooldownKey(tenantId, provider, row.model_id, null, keyInfo.apiKey.slice(-8));
+        if (dbCooldownMs > nowMs || this.isRouteInCooldown(memKey) || this.isRouteInCooldown(modelKey)) {
+          continue;
+        }
 
         const cand: ResolvedCandidate = {
           id: row.id,
@@ -569,13 +768,23 @@ class AiRouterService {
         }
       }
 
-      // Se todas estavam em cooldown temporario, tenta fallback nas rotas habilitadas compativeis para nao deixar usuario na mao
+      // Se todas estavam em cooldown CURTO (503/timeout), tenta fallback; NUNCA fura cooldown de cota diária RPD (429 PerDay) ou Auth/404!
       if (candidates.length === 0) {
         for (const row of ordered) {
           const provider = String(row.provider || 'gemini') as AiProviderId;
           if (!VALID_PROVIDERS.has(provider)) continue;
           const keyInfo = await this.resolveApiKeyForRoute(tenantId, provider, row.credential_id);
           if (!keyInfo.apiKey) continue;
+          const memKey = this.cooldownKey(tenantId, provider, row.model_id, row.id);
+          const modelKey = this.cooldownKey(tenantId, provider, row.model_id, null, keyInfo.apiKey.slice(-8));
+          const dbErr = String(row.last_error || '').toLowerCase();
+          const dbCooldownMs = row.cooldown_until ? new Date(row.cooldown_until).getTime() : 0;
+          const dbLooksHardRpd =
+            dbCooldownMs > nowMs + 5 * 60_000 &&
+            (dbErr.includes('requests per day') || dbErr.includes('perday') || dbErr.includes('rpd'));
+          if (this.isHardQuotaCooldown(memKey) || this.isHardQuotaCooldown(modelKey) || dbLooksHardRpd) {
+            continue;
+          }
           const cand: ResolvedCandidate = {
             id: row.id,
             priorityOrder: Number(row.priority_order || 1),
@@ -594,12 +803,26 @@ class AiRouterService {
       }
     }
 
-    // Fallback retrocompativel caso usuario ainda nao tenha montado rotas na nova tabela
+    // Para tarefas leves/background (apresentação, diretor de arte, regras), prioriza modelos de alta cota gratuita
+    // preservando os 20 RPD de gemini-3.8-flash / gemini-4-hydrogen para o chat principal!
+    if (taskTier === 'background_light' && candidates.length > 1) {
+      candidates.sort((a, b) => {
+        const aHigh = isHighQuotaFreeModel(a.provider, a.modelId) ? 0 : 1;
+        const bHigh = isHighQuotaFreeModel(b.provider, b.modelId) ? 0 : 1;
+        if (aHigh !== bHigh) return aHigh - bHigh;
+        return a.priorityOrder - b.priorityOrder;
+      });
+    }
+
+    // Fallback retrocompatível caso usuário ainda não tenha rotas ou todas estejam com cota diária esgotada
     if (candidates.length === 0 && requiredModality !== 'audio') {
       const geminiKey = await tenantService.resolveGeminiKey(tenantId);
       if (geminiKey.apiKey) {
+        const keySuffix = geminiKey.apiKey.slice(-8);
         const defaultGeminiModels = [...GEMINI_STABLE_FALLBACK_MODELS];
         defaultGeminiModels.forEach((modelId, idx) => {
+          const mKey = this.cooldownKey(tenantId, 'gemini', modelId, null, keySuffix);
+          if (this.isHardQuotaCooldown(mKey)) return;
           candidates.push({
             id: null,
             priorityOrder: idx + 1,
@@ -621,6 +844,7 @@ class AiRouterService {
   private async markRouteSuccess(routeId: string | null, latencyMs: number): Promise<void> {
     if (!routeId) return;
     this.memoryCooldown.delete(`route:${routeId}`);
+    this.memoryCooldownMeta.delete(`route:${routeId}`);
     await aiRepository.markRouteSuccess(routeId, latencyMs).catch(() => {});
   }
 
@@ -628,21 +852,42 @@ class AiRouterService {
     tenantId: string,
     cand: ResolvedCandidate,
     err: unknown
-  ): Promise<void> {
-    const msg = String((err as any)?.message || err || 'Erro na chamada de IA').slice(0, 480);
-    const lower = msg.toLowerCase();
-    const isNotFound = lower.includes('404') || lower.includes('not found') || lower.includes('does not exist') || lower.includes('no longer available');
-    const isIncompatible = isIncompatibleModelArgError(err);
-    const isAuth = isAuthOrInvalidKeyError(err);
-    const isTransient = isTransientCapacityError(err);
-    const cooldownSec = isNotFound || isIncompatible ? 1800 : isAuth ? 900 : isTransient ? 45 : 180;
+  ): Promise<ParsedGeminiRateLimit> {
+    const rawMsg = String((err as any)?.message || err || 'Erro na chamada de IA');
+    const parsed = parseGeminiRateLimitError(err);
+    const cooldownSec = parsed.cooldownSeconds;
+    const until = Date.now() + cooldownSec * 1000;
+    const keySuffix = cand.apiKey.slice(-8);
+
+    const summaryMsg =
+      parsed.kind === 'rpd_exhausted'
+        ? `[RPD Diário Esgotado${parsed.quotaLimit ? ` (${parsed.quotaLimit}/dia)` : ''}] Cooldown até ${new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' }).format(new Date(until))} BRT (reset 00h PT). ${rawMsg.slice(0, 260)}`
+        : parsed.kind === 'rpm_limit'
+          ? `[RPM/TPM 429] Aguardando ${cooldownSec}s. ${rawMsg.slice(0, 300)}`
+          : rawMsg.slice(0, 480);
 
     const memKey = this.cooldownKey(tenantId, cand.provider, cand.modelId, cand.id);
-    this.memoryCooldown.set(memKey, Date.now() + cooldownSec * 1000);
+    const modelKey = this.cooldownKey(tenantId, cand.provider, cand.modelId, null, keySuffix);
+    const metaPayload = {
+      tenantId,
+      until,
+      kind: parsed.kind,
+      provider: cand.provider,
+      modelId: cand.modelId,
+      keySuffix,
+      quotaLimit: parsed.quotaLimit,
+      reason: summaryMsg,
+    };
+
+    this.memoryCooldown.set(memKey, until);
+    this.memoryCooldownMeta.set(memKey, metaPayload);
+    this.memoryCooldown.set(modelKey, until);
+    this.memoryCooldownMeta.set(modelKey, metaPayload);
 
     if (cand.id) {
-      await aiRepository.markRouteFailure(cand.id, cooldownSec, msg).catch(() => {});
+      await aiRepository.markRouteFailure(cand.id, cooldownSec, summaryMsg).catch(() => {});
     }
+    return parsed;
   }
 
   private async runWithTimeout<T>(promise: Promise<T>, ms = 26_000): Promise<T> {
@@ -1326,9 +1571,11 @@ class AiRouterService {
     const candidates = await this.buildExecutionCandidates(
       input.tenantId,
       requiredModality,
-      input.preferredRouteId
+      input.preferredRouteId,
+      input.taskTier || 'chat'
     );
-    if (candidates.length === 0) {
+    const activeVaultRows = await aiRepository.listActiveCredentials(input.tenantId).catch(() => []);
+    if (candidates.length === 0 && activeVaultRows.length === 0) {
       throw new Error(
         `Nenhuma rota de IA ativa ou chave configurada compatível com a modalidade "${requiredModality}".`
       );
@@ -1339,7 +1586,9 @@ class AiRouterService {
     const failedGeminiKeys = new Map<string, ResolvedCandidate>();
 
     for (const cand of candidates) {
-      triedPairs.add(`${cand.provider}:${cand.apiKey.slice(-8)}:${cand.modelId}`);
+      const pairKey = `${cand.provider}:${cand.apiKey.slice(-8)}:${cand.modelId}`;
+      if (triedPairs.has(pairKey)) continue;
+      triedPairs.add(pairKey);
       const started = Date.now();
       try {
         const res =
@@ -1364,28 +1613,30 @@ class AiRouterService {
         };
       } catch (err: any) {
         lastError = err;
-        console.warn(`[AiRouter] Falha na rota ${cand.provider}/${cand.modelId}:`, err?.message || err);
-        await this.markRouteFailure(input.tenantId, cand, err);
+        const parsedFail = await this.markRouteFailure(input.tenantId, cand, err);
+        console.warn(
+          `[AiRouter] Falha na rota ${cand.provider}/${cand.modelId} (${parsedFail.kind}, cooldown=${parsedFail.cooldownSeconds}s):`,
+          String(err?.message || err).slice(0, 220)
+        );
 
-        // Registra chave Gemini valida que falhou por 503/404/400 para descoberta dinamica de modelos vivos
-        if (cand.provider === 'gemini' && !isAuthOrInvalidKeyError(err)) {
+        // Registra chave Gemini válida que falhou por 429/503/404 para tentar modelos com cota independente (ex: Gemma 4 / Flash-Lite)
+        if (cand.provider === 'gemini' && parsedFail.kind !== 'auth') {
           failedGeminiKeys.set(cand.apiKey.slice(-8), cand);
         }
       }
     }
 
-    // Rede de seguranca 1: consulta modelos reais ativos na chave Gemini (cache 10 min)
-    // + fallback 2026 atualizado (gemini-3.8-flash, gemini-3.5-flash-lite, gemma-4-31b-it, etc.)
+    // Rede de segurança 1: outros modelos com cota RPD independente na(s) mesma(s) chave(s) Gemini (Flash-Lite, Gemma 4 31B, Gemma 4 26B MoE, Gemma 3)
     const emergencyFallbacks: ResolvedCandidate[] = [];
     for (const [keySuffix, baseCand] of failedGeminiKeys.entries()) {
       const liveModels = await this.fetchLiveGeminiChatModels(baseCand.apiKey).catch(() => [
         ...GEMINI_STABLE_FALLBACK_MODELS,
       ]);
-      const combined = Array.from(new Set([...liveModels, ...GEMINI_STABLE_FALLBACK_MODELS]));
+      const combined = Array.from(new Set([...GEMINI_STABLE_FALLBACK_MODELS, ...liveModels]));
       for (const altModel of combined) {
         const pairKey = `gemini:${keySuffix}:${altModel}`;
         if (triedPairs.has(pairKey)) continue;
-        if (this.isRouteInCooldown(this.cooldownKey(input.tenantId, 'gemini', altModel, null))) continue;
+        if (this.isRouteInCooldown(this.cooldownKey(input.tenantId, 'gemini', altModel, null, keySuffix))) continue;
         const altCand: ResolvedCandidate = {
           ...baseCand,
           id: null,
@@ -1399,47 +1650,52 @@ class AiRouterService {
       }
     }
 
-    // Rede de seguranca 2 (Cross-Provider Vault): se ainda houver outras chaves ativas no Cofre
-    // (Groq, OpenRouter, Mistral, OpenAI, Anthropic, DeepSeek, Gemini), tenta automaticamente!
+    // Rede de segurança 2 (Multi-Chave / Multi-Projeto Real + Cross-Provider Vault):
+    // Percorre TODAS as chaves ativas no Cofre (incluindo múltiplas chaves Gemini de projetos GCP distintos, Groq, OpenRouter, Mistral, OpenAI, Anthropic, DeepSeek!)
     const crossProviderDefaults: Array<{ provider: AiProviderId; models: string[] }> = [
       { provider: 'groq', models: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'] },
       { provider: 'openrouter', models: ['openrouter/free', 'google/gemma-4-31b-it:free'] },
       { provider: 'mistral', models: ['mistral-small-latest'] },
+      { provider: 'gemini', models: [...GEMINI_STABLE_FALLBACK_MODELS] },
       { provider: 'openai', models: ['gpt-4.1-mini', 'gpt-4o-mini'] },
       { provider: 'anthropic', models: ['claude-sonnet-4-5', 'claude-haiku-4-5'] },
       { provider: 'deepseek', models: ['deepseek-chat'] },
-      { provider: 'gemini', models: ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemma-4-31b-it'] },
     ];
-    const activeVaultRows = await aiRepository.listActiveCredentials(input.tenantId).catch(() => []);
-    const activeByProv = new Map<AiProviderId, string>();
+    const activeByProvList = new Map<AiProviderId, string[]>();
     for (const row of activeVaultRows) {
       const prov = String(row.provider || '').toLowerCase() as AiProviderId;
-      if (!VALID_PROVIDERS.has(prov) || activeByProv.has(prov)) continue;
+      if (!VALID_PROVIDERS.has(prov)) continue;
       const dec = cryptoService.decrypt(row.encrypted_key);
-      if (dec) activeByProv.set(prov, dec);
+      if (!dec) continue;
+      const list = activeByProvList.get(prov) || [];
+      if (!list.includes(dec)) list.push(dec);
+      activeByProvList.set(prov, list);
     }
     for (const entry of crossProviderDefaults) {
-      const apiKey = activeByProv.get(entry.provider);
-      if (!apiKey) continue;
-      const keySuffix = apiKey.slice(-8);
-      for (const altModel of entry.models) {
-        const pairKey = `${entry.provider}:${keySuffix}:${altModel}`;
-        if (triedPairs.has(pairKey)) continue;
-        if (this.isRouteInCooldown(this.cooldownKey(input.tenantId, entry.provider, altModel, null))) continue;
-        const altCand: ResolvedCandidate = {
-          id: null,
-          priorityOrder: 99,
-          provider: entry.provider,
-          modelId: altModel,
-          tier: inferTierForModel(entry.provider, altModel),
-          modalityScope: 'all',
-          customBaseUrl: getProviderInfo(entry.provider)?.defaultBaseUrl || null,
-          apiKey,
-          keySource: 'tenant_byok',
-        };
-        if (!this.routeMatchesModality(altCand, requiredModality)) continue;
-        triedPairs.add(pairKey);
-        emergencyFallbacks.push(altCand);
+      const keysForProv = activeByProvList.get(entry.provider) || [];
+      for (const apiKey of keysForProv) {
+        const keySuffix = apiKey.slice(-8);
+        for (const altModel of entry.models) {
+          const pairKey = `${entry.provider}:${keySuffix}:${altModel}`;
+          if (triedPairs.has(pairKey)) continue;
+          if (this.isRouteInCooldown(this.cooldownKey(input.tenantId, entry.provider, altModel, null, keySuffix))) {
+            continue;
+          }
+          const altCand: ResolvedCandidate = {
+            id: null,
+            priorityOrder: 99,
+            provider: entry.provider,
+            modelId: altModel,
+            tier: inferTierForModel(entry.provider, altModel),
+            modalityScope: 'all',
+            customBaseUrl: getProviderInfo(entry.provider)?.defaultBaseUrl || null,
+            apiKey,
+            keySource: 'tenant_byok',
+          };
+          if (!this.routeMatchesModality(altCand, requiredModality)) continue;
+          triedPairs.add(pairKey);
+          emergencyFallbacks.push(altCand);
+        }
       }
     }
 
@@ -2343,6 +2599,167 @@ class AiRouterService {
       healthyRoutesCount,
       blockers,
       summary,
+    };
+  }
+
+  /**
+   * Panorama ao vivo de Cotas & Rate Limits (0 tokens gastos!):
+   * Informa quais rotas estão saudáveis, em cooldown RPM (1 min) ou com RPD diário esgotado (reset 00:00 PT),
+   * conta chaves por provedor e dá recomendações práticas baseadas em aistudio.google.com/docs/rate-limits.
+   */
+  public async getQuotaHealthSnapshot(tenantId: string): Promise<{
+    checkedAt: string;
+    nextDailyResetUtc: string;
+    nextDailyResetBrt: string;
+    secondsUntilDailyReset: number;
+    vaultByProvider: Record<string, number>;
+    routes: Array<{
+      id: string;
+      priorityOrder: number;
+      provider: AiProviderId;
+      modelId: string;
+      isEnabled: boolean;
+      highQuotaFree: boolean;
+      status: 'healthy' | 'rpd_exhausted' | 'rpm_limit' | 'overloaded_503' | 'cooldown' | 'disabled';
+      cooldownUntil: string | null;
+      lastError: string | null;
+      totalRequests: number;
+      totalFailures: number;
+    }>;
+    activeCooldowns: Array<{
+      provider: AiProviderId;
+      modelId: string;
+      kind: string;
+      untilIso: string;
+      quotaLimit?: number;
+      reason: string;
+    }>;
+    recommendations: string[];
+  }> {
+    const [routes, creds] = await Promise.all([
+      this.listRoutes(tenantId).catch(() => []),
+      aiRepository.listActiveCredentials(tenantId).catch(() => []),
+    ]);
+
+    const vaultByProvider: Record<string, number> = {};
+    for (const c of creds) {
+      const p = String(c.provider || 'gemini').toLowerCase();
+      vaultByProvider[p] = (vaultByProvider[p] || 0) + 1;
+    }
+
+    const nowMs = Date.now();
+    const secReset = secondsUntilPacificMidnight();
+    const nextResetDate = new Date(nowMs + secReset * 1000);
+    const nextDailyResetBrt = new Intl.DateTimeFormat('pt-BR', {
+      timeZone: 'America/Sao_Paulo',
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(nextResetDate);
+
+    const routeStates = routes.map((r) => {
+      if (!r.isEnabled) {
+        return {
+          id: r.id,
+          priorityOrder: r.priorityOrder,
+          provider: r.provider,
+          modelId: r.modelId,
+          isEnabled: false,
+          highQuotaFree: isHighQuotaFreeModel(r.provider, r.modelId),
+          status: 'disabled' as const,
+          cooldownUntil: null,
+          lastError: r.lastError,
+          totalRequests: r.totalRequests,
+          totalFailures: r.totalFailures,
+        };
+      }
+      const memMeta = this.memoryCooldownMeta.get(`route:${r.id}`);
+      const dbUntilMs = r.cooldownUntil ? new Date(r.cooldownUntil).getTime() : 0;
+      const errLower = String(r.lastError || '').toLowerCase();
+      let status: 'healthy' | 'rpd_exhausted' | 'rpm_limit' | 'overloaded_503' | 'cooldown' = 'healthy';
+      let cooldownUntil = r.cooldownUntil;
+
+      if (memMeta && memMeta.until > nowMs) {
+        cooldownUntil = new Date(memMeta.until).toISOString();
+        status =
+          memMeta.kind === 'rpd_exhausted'
+            ? 'rpd_exhausted'
+            : memMeta.kind === 'rpm_limit'
+              ? 'rpm_limit'
+              : memMeta.kind === 'overloaded_503'
+                ? 'overloaded_503'
+                : 'cooldown';
+      } else if (dbUntilMs > nowMs) {
+        status =
+          errLower.includes('rpd') || errLower.includes('perday') || errLower.includes('requests per day')
+            ? 'rpd_exhausted'
+            : errLower.includes('429') || errLower.includes('rpm')
+              ? 'rpm_limit'
+              : errLower.includes('503')
+                ? 'overloaded_503'
+                : 'cooldown';
+      }
+
+      return {
+        id: r.id,
+        priorityOrder: r.priorityOrder,
+        provider: r.provider,
+        modelId: r.modelId,
+        isEnabled: true,
+        highQuotaFree: isHighQuotaFreeModel(r.provider, r.modelId),
+        status,
+        cooldownUntil: status === 'healthy' ? null : cooldownUntil,
+        lastError: r.lastError,
+        totalRequests: r.totalRequests,
+        totalFailures: r.totalFailures,
+      };
+    });
+
+    const activeCooldowns = Array.from(this.memoryCooldownMeta.values())
+      .filter((m) => m.tenantId === tenantId && m.until > nowMs)
+      .map((m) => ({
+        provider: m.provider,
+        modelId: m.modelId,
+        kind: m.kind,
+        untilIso: new Date(m.until).toISOString(),
+        quotaLimit: m.quotaLimit,
+        reason: m.reason,
+      }));
+
+    const recommendations: string[] = [];
+    const hasRpdExhausted = routeStates.some((r) => r.status === 'rpd_exhausted');
+    const hasHighQuotaBackup = routeStates.some((r) => r.isEnabled && r.highQuotaFree);
+    const hasAlternativeFreeProvider = Boolean(vaultByProvider.groq || vaultByProvider.openrouter || vaultByProvider.mistral);
+
+    if (hasRpdExhausted) {
+      recommendations.push(
+        `Um ou mais modelos atingiram a cota diária Free Tier (reset às ${nextDailyResetBrt} BRT / 00h PT). O roteador pausou automaticamente essas rotas até o reset para evitar tempestades de erro 429.`
+      );
+    }
+    if (!hasHighQuotaBackup) {
+      recommendations.push(
+        'Adicione "gemini-3.5-flash-lite", "gemma-4-31b-it" ou "gemma-4-26b-a4b-it" na sua fila P1..PN (ou clique em Auto-Corrigir Fila) — eles têm cota diária gratuita muito maior na mesma chave Gemini.'
+      );
+    }
+    if (!hasAlternativeFreeProvider) {
+      recommendations.push(
+        'Cadastre uma chave gratuita da Groq (console.groq.com) ou OpenRouter (:free) no Cofre como backup automático anti-429 com 0 custo.'
+      );
+    }
+    recommendations.push(
+      'Regra oficial do Google AI Studio: limites (RPM/RPD) são por Projeto GCP, não por chave API. Use projetos GCP distintos (gerenciáveis pelo MCP Google AI Studio) ou ative Billing Tier 1 para multiplicar sua cota.'
+    );
+
+    return {
+      checkedAt: new Date().toISOString(),
+      nextDailyResetUtc: nextResetDate.toISOString(),
+      nextDailyResetBrt,
+      secondsUntilDailyReset: secReset,
+      vaultByProvider,
+      routes: routeStates,
+      activeCooldowns,
+      recommendations,
     };
   }
 }

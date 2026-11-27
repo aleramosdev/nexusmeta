@@ -134,18 +134,9 @@ class AutomationExtrasService {
         audioBuf = tts?.buffer || null;
       }
       if (audioBuf) {
-        await sendQueue.enqueue(instanceId, async () => {
-          try {
-            await sock.sendPresenceUpdate?.('recording', group.groupJid);
-          } catch {}
-          await sock.sendMessage(
-            group.groupJid,
-            { audio: audioBuf!, mimetype: 'audio/mpeg', ptt: true },
-            params.msg ? { quoted: params.msg } : undefined
-          );
-          try {
-            await sock.sendPresenceUpdate?.('paused', group.groupJid);
-          } catch {}
+        await sendQueue.sendVoiceNotePtt(instanceId, sock, group.groupJid, audioBuf, {
+          quoted: params.msg,
+          tenantId: group.tenantId,
         });
         return true;
       }
@@ -336,7 +327,15 @@ class AutomationExtrasService {
           return true;
         }
         if (rule.reply_type === 'audio' && /^https?:\/\//i.test(rule.reply_payload)) {
-          await sock.sendMessage(group.groupJid, { audio: { url: rule.reply_payload }, mimetype: 'audio/mp4', ptt: true });
+          try {
+            const rAud = await fetch(rule.reply_payload);
+            if (rAud.ok) {
+              const b = Buffer.from(await rAud.arrayBuffer());
+              await sendQueue.sendVoiceNotePtt(instanceId, sock, group.groupJid, b, { tenantId });
+              return true;
+            }
+          } catch {}
+          await sock.sendMessage(group.groupJid, { audio: { url: rule.reply_payload }, mimetype: 'audio/ogg; codecs=opus', ptt: true });
           return true;
         }
         if (rule.reply_type === 'image' && /^https?:\/\//i.test(rule.reply_payload)) {
@@ -359,7 +358,15 @@ class AutomationExtrasService {
           this.autoRespCooldown.set(group.groupJid, now);
           const chosen = p.replies[Math.floor(Math.random() * p.replies.length)];
           if (p.replyType === 'audio' && /^https?:\/\//i.test(chosen)) {
-            await sock.sendMessage(group.groupJid, { audio: { url: chosen }, mimetype: 'audio/mp4', ptt: true });
+            try {
+              const rAud = await fetch(chosen);
+              if (rAud.ok) {
+                const b = Buffer.from(await rAud.arrayBuffer());
+                await sendQueue.sendVoiceNotePtt(instanceId, sock, group.groupJid, b, { tenantId });
+                return true;
+              }
+            } catch {}
+            await sock.sendMessage(group.groupJid, { audio: { url: chosen }, mimetype: 'audio/ogg; codecs=opus', ptt: true });
             return true;
           }
           if (p.replyType === 'text') {

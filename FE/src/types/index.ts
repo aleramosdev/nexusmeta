@@ -397,7 +397,8 @@ export interface GroupConfig {
   welcomeCard?: {
     enabled: boolean;
     goodbyeEnabled: boolean;
-    theme: 'emerald' | 'cyber' | 'gold' | 'minimal';
+    presentationCardEnabled?: boolean;
+    theme: 'emerald' | 'cyber' | 'gold' | 'arcane' | 'minimal';
     customBgUrl: string | null;
     titleText: string;
     subtitleText: string;
@@ -699,8 +700,9 @@ export interface GroupConfig {
   voiceReply?: {
     enabled: boolean;
     replyAudioWithAudio: boolean;
-    provider: 'auto_free' | 'openai_tts' | 'elevenlabs';
+    provider: 'auto_natural' | 'gemini_live' | 'gemini_tts' | 'auto_free' | 'openai_tts' | 'elevenlabs';
     voiceName: string;
+    voiceStyle?: string;
   };
   staffNotifications?: {
     enabled: boolean;

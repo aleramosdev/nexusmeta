@@ -7,9 +7,136 @@ import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { v4 as uuidv4 } from 'uuid';
 import { resilientFetch } from '../../shared/resilience/httpResilience.js';
-import { escapeHtml } from '../security/urlSafety.js';
+import { escapeHtml, isSafePublicHttpUrl } from '../security/urlSafety.js';
 
 const execFileAsync = promisify(execFile);
+
+export const SVG_FONT_STACK = "'DejaVu Sans', 'Noto Sans', 'Liberation Sans', 'Segoe UI', Arial, sans-serif";
+
+/**
+ * Converte fontes Unicode decorativas (ex: Mathematical Fraktur "𝕻𝖎𝖙𝖆𝖈𝖔𝖘 𝕬𝖗𝖈𝖆𝖓𝖆",
+ * Bold/Italic/Script/Monospace U+1D400..U+1D7FF, Fullwidth) para caracteres latinos limpos
+ * e remove caracteres invisíveis/de controle que viram quadrados □□□ no librsvg/Pango.
+ */
+export function normalizeFancyUnicodeForSvg(raw: string): string {
+  const input = String(raw || '');
+  if (!input) return '';
+
+  // Mapa para pontos de código matemáticos com lacunas na tabela Unicode (Planck/Script/Fraktur/Double-Struck)
+  const specialMathMap: Record<number, string> = {
+    0x2102: 'C', 0x210a: 'g', 0x210b: 'H', 0x210c: 'H', 0x210d: 'H', 0x210e: 'h', 0x210f: 'h',
+    0x2110: 'I', 0x2111: 'I', 0x2112: 'L', 0x2113: 'l', 0x2115: 'N', 0x2119: 'P', 0x211a: 'Q',
+    0x211b: 'R', 0x211c: 'R', 0x211d: 'R', 0x2124: 'Z', 0x2128: 'Z', 0x212c: 'B', 0x212d: 'C',
+    0x212f: 'e', 0x2130: 'E', 0x2131: 'F', 0x2133: 'M', 0x2134: 'o',
+  };
+
+  // Blocos de 26 letras maiúsculas/minúsculas em Mathematical Alphanumeric Symbols (U+1D400..U+1D6A3)
+  const upperStarts = [
+    0x1d400, 0x1d434, 0x1d468, 0x1d49c, 0x1d4d0, 0x1d504, 0x1d538, 0x1d56c,
+    0x1d5a0, 0x1d5d4, 0x1d608, 0x1d63c, 0x1d670,
+  ];
+  const lowerStarts = [
+    0x1d41a, 0x1d44e, 0x1d482, 0x1d4b6, 0x1d4ea, 0x1d51e, 0x1d552, 0x1d586,
+    0x1d5ba, 0x1d5ee, 0x1d622, 0x1d656, 0x1d68a,
+  ];
+  const digitStarts = [0x1d7ce, 0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6];
+
+  let out = '';
+  for (const ch of input) {
+    const cp = ch.codePointAt(0) || 0;
+    if (specialMathMap[cp]) {
+      out += specialMathMap[cp];
+      continue;
+    }
+    let mapped = false;
+    if (cp >= 0x1d400 && cp <= 0x1d7ff) {
+      for (const s of upperStarts) {
+        if (cp >= s && cp < s + 26) {
+          out += String.fromCharCode(65 + (cp - s));
+          mapped = true;
+          break;
+        }
+      }
+      if (!mapped) {
+        for (const s of lowerStarts) {
+          if (cp >= s && cp < s + 26) {
+            out += String.fromCharCode(97 + (cp - s));
+            mapped = true;
+            break;
+          }
+        }
+      }
+      if (!mapped) {
+        for (const s of digitStarts) {
+          if (cp >= s && cp < s + 10) {
+            out += String.fromCharCode(48 + (cp - s));
+            mapped = true;
+            break;
+          }
+        }
+      }
+      if (mapped) continue;
+    }
+    // Fullwidth ASCII (U+FF01..U+FF5E)
+    if (cp >= 0xff01 && cp <= 0xff5e) {
+      out += String.fromCharCode(cp - 0xfee0);
+      continue;
+    }
+    // Remove controles, variation selectors e zero-width joiners que causam tofu em librsvg
+    if (
+      (cp >= 0x0000 && cp <= 0x001f && cp !== 0x000a && cp !== 0x0009) ||
+      (cp >= 0xfe00 && cp <= 0xfe0f) ||
+      (cp >= 0x200b && cp <= 0x200f) ||
+      (cp >= 0x202a && cp <= 0x202e) ||
+      cp === 0x2060 ||
+      cp === 0xfeff
+    ) {
+      continue;
+    }
+    // Remove emojis suplementares fora de BMP em rótulos de texto SVG (evita tofu □ quando Noto Color Emoji bitmap não é aceito pelo librsvg)
+    if (cp >= 0x1f000 && cp <= 0x1faff) {
+      continue;
+    }
+    if (cp >= 0x2600 && cp <= 0x27bf) {
+      continue;
+    }
+    out += ch;
+  }
+
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+export function formatFriendlyMemberLabel(name?: string | null, phoneOrJid?: string | null): string {
+  const cleanName = normalizeFancyUnicodeForSvg(String(name || '')).trim();
+  const isOnlyLongDigits = /^\d{10,20}$/.test(cleanName);
+  if (cleanName && !isOnlyLongDigits && cleanName.toLowerCase() !== 'membro') {
+    return cleanName;
+  }
+  const rawDigits = String(phoneOrJid || cleanName || '')
+    .split('@')[0]
+    .split(':')[0]
+    .replace(/\D/g, '');
+  // Formata telefone brasileiro real (55 + DDD + 8/9 dígitos); ignora LIDs gigantes (>13 dígitos)
+  if (rawDigits.length === 13 && rawDigits.startsWith('55')) {
+    return `+55 (${rawDigits.slice(2, 4)}) ${rawDigits.slice(4, 9)}-${rawDigits.slice(9)}`;
+  }
+  if (rawDigits.length === 12 && rawDigits.startsWith('55')) {
+    return `+55 (${rawDigits.slice(2, 4)}) ${rawDigits.slice(4, 8)}-${rawDigits.slice(8)}`;
+  }
+  if (rawDigits.length >= 10 && rawDigits.length <= 13) {
+    return `+${rawDigits}`;
+  }
+  return cleanName && !isOnlyLongDigits ? cleanName : 'Novo Membro';
+}
+
+export interface WhatsAppPttAudioResult {
+  buffer: Buffer;
+  mimetype: string;
+  seconds: number;
+  waveform: Uint8Array;
+  appliedFilter: string;
+  transcodedToOpus: boolean;
+}
 
 export interface StickerExifMetadata {
   packName?: string;
@@ -55,17 +182,31 @@ function wrapSvgLines(text: string, maxCharsPerLine = 16, maxLines = 5): string[
   if (!words.length) return ['NEXUSWA'];
   const lines: string[] = [];
   let current = '';
-  for (const w of words) {
+  let truncated = false;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
     const candidate = current ? `${current} ${w}` : w;
     if (candidate.length <= maxCharsPerLine) {
       current = candidate;
     } else {
+      if (lines.length >= maxLines - 1) {
+        if (!current) {
+          current = w.slice(0, Math.max(4, maxCharsPerLine - 1));
+        }
+        truncated = true;
+        break;
+      }
       if (current) lines.push(current);
-      current = w.slice(0, maxCharsPerLine + 4);
-      if (lines.length >= maxLines - 1) break;
+      current = w.slice(0, maxCharsPerLine + 2);
     }
   }
-  if (current && lines.length < maxLines) lines.push(current);
+  if (current && lines.length < maxLines) {
+    lines.push(
+      truncated && !current.endsWith('…') && !current.endsWith('...')
+        ? `${current.replace(/[,.;:(\-\s]+$/, '')}…`
+        : current
+    );
+  }
   return lines;
 }
 
@@ -428,27 +569,189 @@ class MediaStickerToolsService {
   }
 
   /**
-   * Extrai trilha de áudio de um vídeo/GIF para criar Figurinha Animada Falante (!saudio em vídeo).
+   * Converte qualquer áudio (PCM 24kHz Gemini Live/TTS, WAV, MP3, M4A, OGG ou array de chunks)
+   * em nota de voz WhatsApp PTT nativa OGG Opus (audio/ogg; codecs=opus, mono 48kHz, libopus voip)
+   * com duração real (seconds) e waveform de 64 bytes (0..100) para tocar 100% em iOS, Android e Web.
+   */
+  public async transcodeToWhatsAppPttOpus(
+    input: Buffer | Buffer[],
+    options?: {
+      inputFormat?: 'auto' | 's16le';
+      sampleRate?: number;
+      channels?: number;
+      maxSeconds?: number;
+      voiceFilter?: string;
+    }
+  ): Promise<WhatsAppPttAudioResult> {
+    const chunks = Array.isArray(input) ? input.filter((b) => Buffer.isBuffer(b) && b.length > 0) : [input];
+    if (chunks.length === 0) {
+      throw new Error('Buffer de áudio vazio para conversão PTT Opus.');
+    }
+
+    const rawFilter = String(options?.voiceFilter || 'normal').toLowerCase().trim();
+    const filterMap: Record<string, string> = {
+      esquilo: 'asetrate=44100*1.45,aresample=48000,atempo=0.9',
+      grave: 'asetrate=44100*0.72,aresample=48000,atempo=1.15',
+      robo: "afftfilt=real='hypot(re,im)*sin(0)':imag='hypot(re,im)*cos(0)':win_size=512:overlap=0.75",
+      rapido: 'atempo=1.35',
+      lento: 'atempo=0.78',
+    };
+    const af = filterMap[rawFilter];
+
+    const buildWaveform64 = (bars24: number[]): Uint8Array => {
+      const out = new Uint8Array(64);
+      for (let i = 0; i < 64; i++) {
+        const pos = (i / 63) * Math.max(1, bars24.length - 1);
+        const lo = Math.floor(pos);
+        const hi = Math.min(bars24.length - 1, Math.ceil(pos));
+        const frac = pos - lo;
+        const val = Math.round((bars24[lo] ?? 40) * (1 - frac) + (bars24[hi] ?? 40) * frac);
+        out[i] = Math.max(4, Math.min(100, val));
+      }
+      return out;
+    };
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexuswa-ptt-'));
+    const outOgg = path.join(tmpDir, 'out.ogg');
+    try {
+      const ffArgs: string[] = ['-y'];
+      if (chunks.length > 1 && options?.inputFormat !== 's16le') {
+        const listLines: string[] = [];
+        for (let i = 0; i < chunks.length; i++) {
+          const partPath = path.join(tmpDir, `chunk_${i}.bin`);
+          fs.writeFileSync(partPath, chunks[i]);
+          listLines.push(`file '${partPath.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`);
+        }
+        const listFile = path.join(tmpDir, 'concat.txt');
+        fs.writeFileSync(listFile, listLines.join('\n'), 'utf-8');
+        ffArgs.push('-f', 'concat', '-safe', '0', '-i', listFile);
+      } else {
+        const merged = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+        const inPath = path.join(tmpDir, options?.inputFormat === 's16le' ? 'in.pcm' : 'in.audio');
+        fs.writeFileSync(inPath, merged);
+        if (options?.inputFormat === 's16le') {
+          ffArgs.push(
+            '-f',
+            's16le',
+            '-ar',
+            String(options.sampleRate || 24000),
+            '-ac',
+            String(options.channels || 1),
+            '-i',
+            inPath
+          );
+        } else {
+          ffArgs.push('-i', inPath);
+        }
+      }
+
+      if (options?.maxSeconds && options.maxSeconds > 0) {
+        ffArgs.push('-t', String(Math.min(180, options.maxSeconds)));
+      }
+      if (af) {
+        ffArgs.push('-af', af);
+      }
+      ffArgs.push(
+        '-vn',
+        '-ac',
+        '1',
+        '-ar',
+        '48000',
+        '-c:a',
+        'libopus',
+        '-b:a',
+        '32k',
+        '-vbr',
+        'on',
+        '-compression_level',
+        '10',
+        '-application',
+        'voip',
+        '-f',
+        'ogg',
+        outOgg
+      );
+
+      await execFileAsync('ffmpeg', ffArgs, { timeout: 25_000 });
+      if (fs.existsSync(outOgg)) {
+        const oggBuf = fs.readFileSync(outOgg);
+        if (oggBuf.length > 256) {
+          const { durationSec, bars } = await this.probeAudioDurationAndWaveform(oggBuf);
+          return {
+            buffer: oggBuf,
+            mimetype: 'audio/ogg; codecs=opus',
+            seconds: Math.max(1, Math.round(durationSec)),
+            waveform: buildWaveform64(bars),
+            appliedFilter: af ? rawFilter : 'normal',
+            transcodedToOpus: true,
+          };
+        }
+      }
+    } catch {
+      // Fallback caso ffmpeg/libopus não esteja instalado no host local
+    } finally {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {}
+    }
+
+    const fallbackBuf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+    const isOgg = fallbackBuf.length >= 4 && fallbackBuf.subarray(0, 4).toString('ascii') === 'OggS';
+    const { durationSec, bars } = await this.probeAudioDurationAndWaveform(fallbackBuf);
+    return {
+      buffer: fallbackBuf,
+      mimetype: isOgg ? 'audio/ogg; codecs=opus' : 'audio/mpeg',
+      seconds: Math.max(1, Math.round(durationSec)),
+      waveform: buildWaveform64(bars),
+      appliedFilter: 'normal',
+      transcodedToOpus: isOgg,
+    };
+  }
+
+  /**
+   * Extrai trilha de áudio de um vídeo/GIF em OGG Opus PTT para Figurinha Animada Falante (!fga / !saudio).
    */
   public async extractAudioFromVideoBuffer(
     videoBuffer: Buffer,
-    maxSeconds = 15
+    maxSeconds = 18
   ): Promise<{ buffer: Buffer; mimetype: string; durationSec: number } | null> {
     const base = path.join(os.tmpdir(), `nexuswa-vidaud-${uuidv4()}`);
     const tmpIn = `${base}.mp4`;
-    const tmpOut = `${base}.mp3`;
+    const tmpOut = `${base}.ogg`;
     try {
       fs.writeFileSync(tmpIn, videoBuffer);
       await execFileAsync(
         'ffmpeg',
-        ['-y', '-i', tmpIn, '-t', String(maxSeconds), '-vn', '-ac', '1', '-ar', '24000', '-acodec', 'libmp3lame', '-b:a', '64k', tmpOut],
-        { timeout: 15_000 }
+        [
+          '-y',
+          '-i',
+          tmpIn,
+          '-t',
+          String(maxSeconds),
+          '-vn',
+          '-ac',
+          '1',
+          '-ar',
+          '48000',
+          '-c:a',
+          'libopus',
+          '-b:a',
+          '32k',
+          '-vbr',
+          'on',
+          '-application',
+          'voip',
+          '-f',
+          'ogg',
+          tmpOut,
+        ],
+        { timeout: 18_000 }
       );
       if (!fs.existsSync(tmpOut)) return null;
       const out = fs.readFileSync(tmpOut);
-      if (out.length < 512) return null;
+      if (out.length < 300) return null;
       const { durationSec } = await this.probeAudioDurationAndWaveform(out);
-      return { buffer: out, mimetype: 'audio/mpeg', durationSec };
+      return { buffer: out, mimetype: 'audio/ogg; codecs=opus', durationSec };
     } catch {
       return null;
     } finally {
@@ -461,58 +764,22 @@ class MediaStickerToolsService {
   }
 
   /**
-   * Compacta e normaliza um áudio (máx 18s, opcionalmente com filtro de voz) para vincular a uma figurinha falante.
+   * Compacta e normaliza um áudio (máx 18s, OGG Opus PTT nativo, filtro de voz opcional) para figurinha falante.
    */
   public async normalizeAudioForStickerLink(
     audioBuffer: Buffer,
     filter?: string
-  ): Promise<{ buffer: Buffer; mimetype: string; durationSec: number; appliedFilter: string }> {
-    const rawFilter = String(filter || 'normal').toLowerCase().trim();
-    const filterMap: Record<string, string> = {
-      esquilo: 'asetrate=44100*1.45,aresample=44100,atempo=0.9',
-      grave: 'asetrate=44100*0.72,aresample=44100,atempo=1.15',
-      robo: "afftfilt=real='hypot(re,im)*sin(0)':imag='hypot(re,im)*cos(0)':win_size=512:overlap=0.75",
-      rapido: 'atempo=1.35',
-      lento: 'atempo=0.78',
-    };
-    const af = filterMap[rawFilter];
-
-    const base = path.join(os.tmpdir(), `nexuswa-stkaud-${uuidv4()}`);
-    const tmpIn = `${base}.in`;
-    const tmpOut = `${base}.mp3`;
-    try {
-      fs.writeFileSync(tmpIn, audioBuffer);
-      const ffArgs = ['-y', '-i', tmpIn, '-t', '18'];
-      if (af) ffArgs.push('-af', af);
-      ffArgs.push('-ac', '1', '-ar', '24000', '-acodec', 'libmp3lame', '-b:a', '64k', tmpOut);
-      await execFileAsync('ffmpeg', ffArgs, { timeout: 15_000 });
-      if (fs.existsSync(tmpOut)) {
-        const out = fs.readFileSync(tmpOut);
-        if (out.length > 256) {
-          const { durationSec } = await this.probeAudioDurationAndWaveform(out);
-          return {
-            buffer: out,
-            mimetype: 'audio/mpeg',
-            durationSec,
-            appliedFilter: af ? rawFilter : 'normal',
-          };
-        }
-      }
-    } catch {
-      // Fallback para buffer original se ffmpeg não estiver disponível
-    } finally {
-      for (const f of [tmpIn, tmpOut]) {
-        try {
-          if (fs.existsSync(f)) fs.unlinkSync(f);
-        } catch {}
-      }
-    }
-    const { durationSec } = await this.probeAudioDurationAndWaveform(audioBuffer);
+  ): Promise<{ buffer: Buffer; mimetype: string; durationSec: number; appliedFilter: string; waveform?: Uint8Array }> {
+    const res = await this.transcodeToWhatsAppPttOpus(audioBuffer, {
+      maxSeconds: 18,
+      voiceFilter: filter,
+    });
     return {
-      buffer: audioBuffer.subarray(0, 320_000),
-      mimetype: 'audio/mpeg',
-      durationSec,
-      appliedFilter: 'normal',
+      buffer: res.buffer.length > 350_000 ? res.buffer.subarray(0, 350_000) : res.buffer,
+      mimetype: res.mimetype,
+      durationSec: res.seconds,
+      appliedFilter: res.appliedFilter,
+      waveform: res.waveform,
     };
   }
 
@@ -530,8 +797,12 @@ class MediaStickerToolsService {
   }): Promise<{ webp: Buffer; animated: boolean }> {
     const durSec = Math.max(1, Math.round(params.durationSec || 5));
     const durLabel = `${Math.floor(durSec / 60)}:${String(durSec % 60).padStart(2, '0')}`;
-    const author = escapeHtml((params.authorName || 'Membro').slice(0, 16));
-    const quoteLines = wrapSvgLines(params.captionText || 'Reenvie esta figurinha para ouvir o áudio!', 24, 3);
+    const cleanAuthor = normalizeFancyUnicodeForSvg(params.authorName || 'Membro') || 'Membro';
+    const author = escapeHtml(cleanAuthor.slice(0, 18));
+    const cleanCaption =
+      normalizeFancyUnicodeForSvg(params.captionText || 'Reenvie esta figurinha para ouvir o áudio!') ||
+      'Reenvie para ouvir o áudio!';
+    const quoteLines = wrapSvgLines(cleanCaption, 24, 3);
     const baseBars = params.bars.length >= 24 ? params.bars.slice(0, 24) : new Array(24).fill(45);
 
     let circularAvatarPng: Buffer | null = null;
@@ -576,17 +847,17 @@ class MediaStickerToolsService {
         <rect x="20" y="54" width="472" height="404" rx="44" fill="url(#abg)" stroke="#10b981" stroke-width="8"/>
         <rect x="310" y="74" width="158" height="32" rx="16" fill="#10b981" fill-opacity="0.22" stroke="#34d399" stroke-width="2"/>
         <circle cx="326" cy="90" r="5" fill="${frameIdx % 2 === 0 ? '#34d399' : '#a7f3d0'}"/>
-        <text x="396" y="95" text-anchor="middle" font-family="Arial, sans-serif" font-size="13" font-weight="900" letter-spacing="1" fill="#6ee7b7">ÁUDIO FALANTE</text>
+        <text x="396" y="95" text-anchor="middle" font-family="${SVG_FONT_STACK}" font-size="13" font-weight="900" letter-spacing="1" fill="#6ee7b7">ÁUDIO FALANTE</text>
         ${
           !circularAvatarPng
             ? `<circle cx="96" cy="136" r="48" fill="#10b981" fill-opacity="0.2" stroke="#34d399" stroke-width="4"/>
-               <text x="96" y="152" text-anchor="middle" font-family="Arial, sans-serif" font-size="38" font-weight="900" fill="#6ee7b7">${escapeHtml(
-                 (params.authorName || 'NW').slice(0, 2).toUpperCase()
+               <text x="96" y="152" text-anchor="middle" font-family="${SVG_FONT_STACK}" font-size="38" font-weight="900" fill="#6ee7b7">${escapeHtml(
+                 cleanAuthor.slice(0, 2).toUpperCase()
                )}</text>`
             : `<circle cx="96" cy="136" r="48" fill="none" stroke="#34d399" stroke-width="4"/>`
         }
-        <text x="164" y="130" font-family="Arial, sans-serif" font-size="24" font-weight="800" fill="#ffffff">${author}</text>
-        <text x="164" y="160" font-family="Arial, sans-serif" font-size="16" font-weight="600" fill="#94a3b8">Nota de Voz • ${durLabel}</text>
+        <text x="164" y="130" font-family="${SVG_FONT_STACK}" font-size="24" font-weight="800" fill="#ffffff">${author}</text>
+        <text x="164" y="160" font-family="${SVG_FONT_STACK}" font-size="16" font-weight="600" fill="#94a3b8">Nota de Voz • ${durLabel}</text>
 
         <circle cx="84" cy="266" r="${ringR}" fill="#10b981" fill-opacity="0.22"/>
         <circle cx="84" cy="266" r="32" fill="#10b981"/>
@@ -597,7 +868,7 @@ class MediaStickerToolsService {
         ${quoteLines
           .map(
             (l, idx) =>
-              `<text x="256" y="${366 + idx * 30}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="${
+              `<text x="256" y="${366 + idx * 30}" text-anchor="middle" font-family="${SVG_FONT_STACK}" font-size="${
                 quoteLines.length > 2 ? 20 : 23
               }" font-weight="700" fill="#f8fafc">${idx === 0 ? '“' : ''}${escapeHtml(l)}${
                 idx === quoteLines.length - 1 ? '”' : ''
@@ -679,7 +950,7 @@ class MediaStickerToolsService {
     text: string,
     exifMeta?: StickerExifMetadata
   ): Promise<{ webp: Buffer; animated: boolean }> {
-    const clean = String(text || 'NEXUSWA').trim().slice(0, 90).toUpperCase();
+    const clean = (normalizeFancyUnicodeForSvg(text || 'NEXUSWA') || 'NEXUSWA').slice(0, 90).toUpperCase();
     const lines = wrapSvgLines(clean, 14, 5);
     const fontSize = lines.length <= 2 ? 68 : lines.length === 3 ? 54 : 44;
     const lineHeight = Math.round(fontSize * 1.2);
@@ -699,7 +970,7 @@ class MediaStickerToolsService {
       const tspans = lines
         .map(
           (line, li) =>
-            `<text x="256" y="${startY + li * lineHeight}" text-anchor="middle" font-family="Arial Black, Impact, Helvetica, sans-serif" font-weight="900" font-size="${fontSize}" fill="${col.fg}" stroke="#000000" stroke-width="10" paint-order="stroke">${escapeHtml(
+            `<text x="256" y="${startY + li * lineHeight}" text-anchor="middle" font-family="${SVG_FONT_STACK}" font-weight="900" font-size="${fontSize}" fill="${col.fg}" stroke="#000000" stroke-width="10" paint-order="stroke">${escapeHtml(
               line
             )}</text>`
         )
@@ -776,14 +1047,28 @@ class MediaStickerToolsService {
   }
 
   /**
-   * Converte video/GIF em figurinha animada WebP usando ffmpeg (retorna null se ffmpeg ausente).
+   * Converte video/GIF/WebM em figurinha animada WebP usando ffmpeg (suporta GIF8, MP4, WebM).
    */
   public async videoBufferToAnimatedWebp(
     inputBuffer: Buffer,
     exifMeta?: StickerExifMetadata
   ): Promise<Buffer | null> {
+    // Se já for um WebP animado válido (RIFF...WEBP + ANIM), apenas injeta EXIF e retorna
+    if (
+      inputBuffer.length > 24 &&
+      inputBuffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      inputBuffer.subarray(8, 12).toString('ascii') === 'WEBP' &&
+      inputBuffer.includes(Buffer.from('ANIM'))
+    ) {
+      return this.injectWebpExif(inputBuffer, exifMeta);
+    }
+
+    const isGif = inputBuffer.length > 4 && inputBuffer.subarray(0, 4).toString('ascii') === 'GIF8';
+    const isWebm = inputBuffer.length > 4 && inputBuffer[0] === 0x1a && inputBuffer[1] === 0x45;
+    const ext = isGif ? 'gif' : isWebm ? 'webm' : 'mp4';
+
     const base = path.join(os.tmpdir(), `nexuswa-vidstk-${uuidv4()}`);
-    const tmpIn = `${base}.mp4`;
+    const tmpIn = `${base}.${ext}`;
     const tmpOut = `${base}.webp`;
     try {
       fs.writeFileSync(tmpIn, inputBuffer);
@@ -838,7 +1123,7 @@ class MediaStickerToolsService {
     style: 'ttp' | 'attp' | 'brat' = 'ttp',
     exifMeta?: StickerExifMetadata
   ): Promise<Buffer> {
-    const clean = String(text || 'NexusWA').trim().slice(0, 90);
+    const clean = (normalizeFancyUnicodeForSvg(text || 'NexusWA') || 'NexusWA').slice(0, 90);
     const lines = wrapSvgLines(clean, style === 'brat' ? 14 : 15, 5);
     const isBrat = style === 'brat';
     const isAttp = style === 'attp';
@@ -857,7 +1142,7 @@ class MediaStickerToolsService {
     const tspans = lines
       .map(
         (line, idx) =>
-          `<text x="256" y="${startY + idx * lineHeight}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="${
+          `<text x="256" y="${startY + idx * lineHeight}" text-anchor="middle" font-family="${SVG_FONT_STACK}" font-weight="${
             isBrat ? '700' : '900'
           }" font-size="${fontSize}" fill="${fillColor}" ${
             isBrat ? '' : 'stroke="#000000" stroke-width="3"'
@@ -1059,74 +1344,504 @@ class MediaStickerToolsService {
   }
 
   /**
-   * Gera cartão visual PNG 1000x420 de Boas-Vindas ou Saída do Grupo (0 tokens).
+   * Gera cartão visual editorial HD (1200x520) de Boas-Vindas ou Saída do Grupo com:
+   * - Foto de perfil real do membro em círculo com anel luminoso (ou monograma estilizado se privada)
+   * - Miniatura da foto real do grupo + fundo personalizado opcional (customBgUrl)
+   * - Fontes reais Alpine/Windows + normalização anti-tofu (nunca gera quadrados □□□!)
    */
   public async generateWelcomeCardPng(params: {
     mode: 'welcome' | 'goodbye';
     memberName: string;
+    memberPhone?: string | null;
     groupName: string;
     participantsCount: number;
-    theme?: 'emerald' | 'cyber' | 'gold' | 'minimal';
+    theme?: 'emerald' | 'cyber' | 'gold' | 'arcane' | 'minimal';
     titleText?: string;
     subtitleText?: string;
+    memberAvatarBuffer?: Buffer | null;
+    groupAvatarBuffer?: Buffer | null;
+    customBgBuffer?: Buffer | null;
+    customBgUrl?: string | null;
+    presentationMinutes?: number | null;
   }): Promise<Buffer> {
-    const palettes: Record<string, { bg1: string; bg2: string; accent: string; badge: string }> = {
-      emerald: { bg1: '#052e16', bg2: '#090d16', accent: '#10b981', badge: '#34d399' },
-      cyber: { bg1: '#1e1b4b', bg2: '#090d16', accent: '#38bdf8', badge: '#c084fc' },
-      gold: { bg1: '#422006', bg2: '#0c0a09', accent: '#f59e0b', badge: '#fde047' },
-      minimal: { bg1: '#18181b', bg2: '#09090b', accent: '#e4e4e7', badge: '#a1a1aa' },
+    const palettes: Record<
+      string,
+      {
+        bg1: string;
+        bg2: string;
+        bg3: string;
+        accent: string;
+        accentSoft: string;
+        badgeBg: string;
+        badgeText: string;
+        pillBorder: string;
+      }
+    > = {
+      emerald: {
+        bg1: '#042318',
+        bg2: '#07141c',
+        bg3: '#05080f',
+        accent: '#10b981',
+        accentSoft: '#34d399',
+        badgeBg: 'rgba(16,185,129,0.18)',
+        badgeText: '#6ee7b7',
+        pillBorder: '#10b981',
+      },
+      cyber: {
+        bg1: '#1b1449',
+        bg2: '#0c1328',
+        bg3: '#050814',
+        accent: '#38bdf8',
+        accentSoft: '#c084fc',
+        badgeBg: 'rgba(56,189,248,0.18)',
+        badgeText: '#7dd3fc',
+        pillBorder: '#38bdf8',
+      },
+      gold: {
+        bg1: '#351c06',
+        bg2: '#17100a',
+        bg3: '#080706',
+        accent: '#f59e0b',
+        accentSoft: '#fde047',
+        badgeBg: 'rgba(245,158,11,0.18)',
+        badgeText: '#fcd34d',
+        pillBorder: '#f59e0b',
+      },
+      arcane: {
+        bg1: '#2b0f47',
+        bg2: '#130c24',
+        bg3: '#07050f',
+        accent: '#a855f7',
+        accentSoft: '#f472b6',
+        badgeBg: 'rgba(168,85,247,0.22)',
+        badgeText: '#e9d5ff',
+        pillBorder: '#c084fc',
+      },
+      minimal: {
+        bg1: '#18181b',
+        bg2: '#111114',
+        bg3: '#070709',
+        accent: '#e4e4e7',
+        accentSoft: '#a1a1aa',
+        badgeBg: 'rgba(255,255,255,0.10)',
+        badgeText: '#f4f4f5',
+        pillBorder: '#52525b',
+      },
     };
     const pal = palettes[params.theme || 'emerald'] || palettes.emerald;
     const isWelcome = params.mode === 'welcome';
-    const rawTitle =
-      params.titleText || (isWelcome ? 'BEM-VINDO(A) AO GRUPO!' : 'ATÉ LOGO!');
-    const rawSub =
-      params.subtitleText ||
-      (isWelcome
-        ? `${params.memberName} entrou em ${params.groupName} (${params.participantsCount} membros)`
-        : `${params.memberName} saiu de ${params.groupName}`);
 
-    const cleanTitle = escapeHtml(
-      rawTitle
-        .replace(/\{nome\}/gi, params.memberName)
-        .replace(/\{grupo\}/gi, params.groupName)
-        .replace(/\{total_membros\}/gi, String(params.participantsCount))
-        .slice(0, 48)
-    );
-    const cleanSub = escapeHtml(
-      rawSub
-        .replace(/\{nome\}/gi, params.memberName)
-        .replace(/\{grupo\}/gi, params.groupName)
-        .replace(/\{total_membros\}/gi, String(params.participantsCount))
-        .slice(0, 75)
-    );
-    const initials = escapeHtml(
-      (params.memberName || 'M')
-        .trim()
+    const cleanMemberName = formatFriendlyMemberLabel(params.memberName, params.memberPhone);
+    const cleanGroupName =
+      normalizeFancyUnicodeForSvg(params.groupName || 'Comunidade NexusWA').slice(0, 44) || 'Comunidade NexusWA';
+
+    const interpolate = (tpl: string) =>
+      normalizeFancyUnicodeForSvg(
+        String(tpl || '')
+          .replace(/\{nome\}|\{mencao\}|\{mention\}|\{usuario\}/gi, cleanMemberName)
+          .replace(/\{grupo\}|\{nome_grupo\}/gi, cleanGroupName)
+          .replace(/\{total_membros\}/gi, String(Math.max(1, params.participantsCount || 1)))
+      );
+
+    const rawTitle = params.titleText
+      ? interpolate(params.titleText)
+      : isWelcome
+        ? `Bem-vindo(a), ${cleanMemberName}!`
+        : `Até breve, ${cleanMemberName}`;
+    const rawSub = params.subtitleText
+      ? interpolate(params.subtitleText)
+      : isWelcome
+        ? `${cleanMemberName} acabou de chegar em ${cleanGroupName}. Sinta-se em casa!`
+        : `${cleanMemberName} saiu de ${cleanGroupName}. Portas sempre abertas!`;
+
+    const titleLines = wrapSvgLines(rawTitle || (isWelcome ? 'BEM-VINDO(A)!' : 'ATÉ BREVE!'), 28, 2);
+    const subLines = wrapSvgLines(rawSub || `${cleanMemberName} • ${cleanGroupName}`, 48, 2);
+    const titleFontSize = titleLines.length > 1 || rawTitle.length > 22 ? 40 : 48;
+
+    const initials =
+      cleanMemberName
         .split(/\s+/)
+        .filter((w) => /[A-Za-zÀ-ÿ0-9]/.test(w))
         .slice(0, 2)
         .map((p) => p[0]?.toUpperCase() || '')
-        .join('') || 'M'
-    );
+        .join('') || 'NW';
 
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="420" viewBox="0 0 1000 420">
+    const nowBr = new Intl.DateTimeFormat('pt-BR', {
+      timeZone: 'America/Sao_Paulo',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date());
+
+    // Resolve imagem de fundo personalizada se configurada (com proteção anti-SSRF)
+    let bgBuffer: Buffer | null = params.customBgBuffer || null;
+    if (!bgBuffer && params.customBgUrl && isSafePublicHttpUrl(params.customBgUrl)) {
+      try {
+        const res = await resilientFetch('welcome-card-bg', params.customBgUrl, { method: 'GET' }, { timeoutMs: 4000, retries: 0 });
+        if (res.ok) {
+          const b = Buffer.from(await res.arrayBuffer());
+          if (b.length > 500 && b.length < 8_000_000) bgBuffer = b;
+        }
+      } catch {}
+    }
+
+    // Recorta avatar circular HD do membro (224x224)
+    let memberCirclePng: Buffer | null = null;
+    if (params.memberAvatarBuffer) {
+      try {
+        const mask = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="224" height="224"><circle cx="112" cy="112" r="112" fill="#fff"/></svg>`);
+        memberCirclePng = await sharp(params.memberAvatarBuffer)
+          .rotate()
+          .resize(224, 224, { fit: 'cover' })
+          .composite([{ input: mask, blend: 'dest-in' }])
+          .png()
+          .toBuffer();
+      } catch {}
+    }
+
+    // Recorta miniatura circular do grupo (44x44)
+    let groupCirclePng: Buffer | null = null;
+    if (params.groupAvatarBuffer) {
+      try {
+        const mask = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="44" height="44"><circle cx="22" cy="22" r="22" fill="#fff"/></svg>`);
+        groupCirclePng = await sharp(params.groupAvatarBuffer)
+          .rotate()
+          .resize(44, 44, { fit: 'cover' })
+          .composite([{ input: mask, blend: 'dest-in' }])
+          .png()
+          .toBuffer();
+      } catch {}
+    }
+
+    const statusBadgeText = isWelcome ? 'NOVO MEMBRO' : 'DESPEDIDA';
+    const presChip =
+      isWelcome && params.presentationMinutes && params.presentationMinutes > 0
+        ? `<rect x="622" y="408" width="248" height="44" rx="14" fill="rgba(255,255,255,0.06)" stroke="${pal.accentSoft}" stroke-opacity="0.55" stroke-width="1.5"/>
+           <text x="746" y="436" text-anchor="middle" font-family="${SVG_FONT_STACK}" font-weight="700" font-size="16" fill="#f8fafc">APRESENTAÇÃO: ${Math.round(params.presentationMinutes)} MIN</text>`
+        : '';
+
+    const groupTextX = groupCirclePng ? 428 : 374;
+    const titleStartY = titleLines.length > 1 ? 186 : 206;
+    const subStartY = titleLines.length > 1 ? 286 : 272;
+
+    const svgOverlay = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="520" viewBox="0 0 1200 520">
       <defs>
-        <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="${pal.bg1}"/>
-          <stop offset="100%" stop-color="${pal.bg2}"/>
+        <linearGradient id="cardBg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="${pal.bg1}" stop-opacity="${bgBuffer ? '0.82' : '1'}"/>
+          <stop offset="55%" stop-color="${pal.bg2}" stop-opacity="${bgBuffer ? '0.88' : '1'}"/>
+          <stop offset="100%" stop-color="${pal.bg3}" stop-opacity="${bgBuffer ? '0.94' : '1'}"/>
+        </linearGradient>
+        <radialGradient id="glowLeft" cx="18%" cy="46%" r="42%">
+          <stop offset="0%" stop-color="${pal.accent}" stop-opacity="0.32"/>
+          <stop offset="100%" stop-color="${pal.accent}" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="glowRight" cx="88%" cy="18%" r="36%">
+          <stop offset="0%" stop-color="${pal.accentSoft}" stop-opacity="0.22"/>
+          <stop offset="100%" stop-color="${pal.accentSoft}" stop-opacity="0"/>
+        </radialGradient>
+        <linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="${pal.accent}"/>
+          <stop offset="100%" stop-color="${pal.accentSoft}"/>
         </linearGradient>
       </defs>
-      <rect width="1000" height="420" rx="28" fill="url(#bg)" stroke="${pal.accent}" stroke-width="4"/>
-      <circle cx="165" cy="210" r="95" fill="${pal.bg2}" stroke="${pal.accent}" stroke-width="6"/>
-      <text x="165" y="232" text-anchor="middle" font-family="Arial, sans-serif" font-weight="900" font-size="64" fill="${pal.badge}">${initials}</text>
-      <text x="305" y="145" font-family="Arial, sans-serif" font-weight="800" font-size="22" fill="${pal.badge}" letter-spacing="2">${escapeHtml(params.groupName.toUpperCase().slice(0, 40))}</text>
-      <text x="305" y="215" font-family="Arial, sans-serif" font-weight="900" font-size="42" fill="#ffffff">${cleanTitle}</text>
-      <text x="305" y="275" font-family="Arial, sans-serif" font-weight="600" font-size="24" fill="#d4d4d8">${cleanSub}</text>
-      <rect x="305" y="310" width="260" height="42" rx="12" fill="${pal.accent}" fill-opacity="0.2" stroke="${pal.accent}" stroke-width="2"/>
-      <text x="435" y="338" text-anchor="middle" font-family="Arial, sans-serif" font-weight="800" font-size="18" fill="${pal.badge}">MEMBRO #${Math.max(1, params.participantsCount)}</text>
+
+      <!-- Base + Ambient Glow -->
+      <rect x="0" y="0" width="1200" height="520" rx="36" fill="url(#cardBg)"/>
+      <rect x="0" y="0" width="1200" height="520" rx="36" fill="url(#glowLeft)"/>
+      <rect x="0" y="0" width="1200" height="520" rx="36" fill="url(#glowRight)"/>
+
+      <!-- Grade editorial sutil no canto direito -->
+      <circle cx="1110" cy="95" r="145" fill="none" stroke="${pal.accent}" stroke-opacity="0.14" stroke-width="2"/>
+      <circle cx="1110" cy="95" r="205" fill="none" stroke="${pal.accentSoft}" stroke-opacity="0.09" stroke-width="1.5"/>
+
+      <!-- Moldura interna refinada -->
+      <rect x="18" y="18" width="1164" height="484" rx="28" fill="none" stroke="${pal.accent}" stroke-opacity="0.42" stroke-width="2.5"/>
+      <rect x="336" y="48" width="816" height="424" rx="24" fill="rgba(255,255,255,0.035)" stroke="rgba(255,255,255,0.09)" stroke-width="1.5"/>
+
+      <!-- Coluna Esquerda: Avatar + Selo de Status -->
+      <circle cx="184" cy="238" r="126" fill="${pal.accent}" fill-opacity="0.14"/>
+      <circle cx="184" cy="238" r="118" fill="${pal.bg3}" stroke="url(#ringGrad)" stroke-width="7"/>
+      ${
+        !memberCirclePng
+          ? `<text x="184" y="264" text-anchor="middle" font-family="${SVG_FONT_STACK}" font-weight="900" font-size="78" fill="${pal.badgeText}">${escapeHtml(
+              initials
+            )}</text>`
+          : ''
+      }
+      <rect x="92" y="378" width="184" height="38" rx="19" fill="${pal.bg3}" stroke="${pal.accent}" stroke-width="2"/>
+      <circle cx="116" cy="397" r="5.5" fill="${isWelcome ? pal.accentSoft : '#fb7185'}"/>
+      <text x="192" y="403" text-anchor="middle" font-family="${SVG_FONT_STACK}" font-weight="800" font-size="14" letter-spacing="1.2" fill="${pal.badgeText}">${statusBadgeText}</text>
+
+      <!-- Coluna Direita: Cabeçalho do Grupo -->
+      <rect x="366" y="76" width="756" height="58" rx="16" fill="rgba(0,0,0,0.28)" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
+      ${
+        groupCirclePng
+          ? `<circle cx="398" cy="105" r="24" fill="none" stroke="${pal.accentSoft}" stroke-width="2"/>`
+          : ''
+      }
+      <text x="${groupTextX}" y="112" font-family="${SVG_FONT_STACK}" font-weight="800" font-size="20" letter-spacing="1.4" fill="${pal.badgeText}">${escapeHtml(
+        cleanGroupName.toUpperCase()
+      )}</text>
+
+      <!-- Título Principal com quebra automática -->
+      ${titleLines
+        .map(
+          (line, idx) =>
+            `<text x="372" y="${titleStartY + idx * (titleFontSize + 10)}" font-family="${SVG_FONT_STACK}" font-weight="900" font-size="${titleFontSize}" fill="#ffffff">${escapeHtml(
+              line
+            )}</text>`
+        )
+        .join('\n')}
+
+      <!-- Barra de destaque -->
+      <rect x="372" y="${subStartY - 30}" width="92" height="5" rx="2.5" fill="url(#ringGrad)"/>
+
+      <!-- Subtítulo descritivo -->
+      ${subLines
+        .map(
+          (line, idx) =>
+            `<text x="372" y="${subStartY + idx * 34}" font-family="${SVG_FONT_STACK}" font-weight="500" font-size="24" fill="#d4d4d8">${escapeHtml(
+              line
+            )}</text>`
+        )
+        .join('\n')}
+
+      <!-- Rodapé: Badges de Metadados -->
+      <rect x="372" y="408" width="234" height="44" rx="14" fill="${pal.badgeBg}" stroke="${pal.pillBorder}" stroke-width="1.8"/>
+      <text x="489" y="436" text-anchor="middle" font-family="${SVG_FONT_STACK}" font-weight="800" font-size="17" letter-spacing="0.8" fill="${pal.badgeText}">MEMBRO #${Math.max(
+        1,
+        params.participantsCount || 1
+      )}</text>
+      ${presChip}
+      <text x="1120" y="436" text-anchor="end" font-family="${SVG_FONT_STACK}" font-weight="600" font-size="16" fill="#94a3b8">${escapeHtml(
+        nowBr
+      )}</text>
     </svg>`;
 
-    return sharp(Buffer.from(svg)).png().toBuffer();
+    const composites: Array<{ input: Buffer; top: number; left: number }> = [];
+    if (bgBuffer) {
+      try {
+        const blurredBg = await sharp(bgBuffer)
+          .rotate()
+          .resize(1200, 520, { fit: 'cover' })
+          .blur(4)
+          .png()
+          .toBuffer();
+        composites.push({ input: blurredBg, top: 0, left: 0 });
+      } catch {}
+    }
+    composites.push({ input: Buffer.from(svgOverlay), top: 0, left: 0 });
+    if (memberCirclePng) {
+      composites.push({ input: memberCirclePng, top: 126, left: 72 });
+    }
+    if (groupCirclePng) {
+      composites.push({ input: groupCirclePng, top: 83, left: 376 });
+    }
+
+    return sharp({
+      create: { width: 1200, height: 520, channels: 4, background: { r: 6, g: 10, b: 16, alpha: 1 } },
+    })
+      .composite(composites)
+      .png({ quality: 92 })
+      .toBuffer();
+  }
+
+  /**
+   * Gera Cartão Visual Editorial HD (1200x560) de Ficha de Apresentação Aprovada do Membro!
+   * Mostra foto real, nome confirmado, selo VERIFICADO, dados extraídos e resumo organizado sem bagunça.
+   */
+  public async generatePresentationApprovedCardPng(params: {
+    memberName: string;
+    memberPhone?: string | null;
+    groupName: string;
+    presentationText: string;
+    participantsCount?: number;
+    theme?: 'emerald' | 'cyber' | 'gold' | 'arcane' | 'minimal';
+    memberAvatarBuffer?: Buffer | null;
+    groupAvatarBuffer?: Buffer | null;
+    customBgUrl?: string | null;
+  }): Promise<Buffer> {
+    const palettes: Record<
+      string,
+      { bg1: string; bg2: string; accent: string; accentSoft: string; badgeText: string }
+    > = {
+      emerald: { bg1: '#05281c', bg2: '#060c14', accent: '#10b981', accentSoft: '#34d399', badgeText: '#6ee7b7' },
+      cyber: { bg1: '#1a1548', bg2: '#060a18', accent: '#38bdf8', accentSoft: '#c084fc', badgeText: '#7dd3fc' },
+      gold: { bg1: '#361e07', bg2: '#0b0907', accent: '#f59e0b', accentSoft: '#fde047', badgeText: '#fcd34d' },
+      arcane: { bg1: '#2a0f46', bg2: '#080510', accent: '#a855f7', accentSoft: '#f472b6', badgeText: '#e9d5ff' },
+      minimal: { bg1: '#1c1c20', bg2: '#09090b', accent: '#e4e4e7', accentSoft: '#a1a1aa', badgeText: '#f4f4f5' },
+    };
+    const pal = palettes[params.theme || 'emerald'] || palettes.emerald;
+
+    const cleanName = formatFriendlyMemberLabel(params.memberName, params.memberPhone);
+    const cleanGroup =
+      normalizeFancyUnicodeForSvg(params.groupName || 'Comunidade NexusWA').slice(0, 42) || 'Comunidade NexusWA';
+    const rawPres = normalizeFancyUnicodeForSvg(params.presentationText || '').replace(/\r?\n+/g, ' • ');
+
+    // Extrai chips rápidos (idade / cidade) quando presentes na apresentação
+    const ageMatch = rawPres.match(/\b(1[4-9]|[2-8][0-9])\s*anos?\b/i);
+    const cityMatch = rawPres.match(
+      /\b(?:moro\s+em|moro\s+n[oa]|vivo\s+em|sou\s+d[eoa]|cidade\s*[:\-]?|estado\s*[:\-]?)\s+([A-ZÀ-Ýa-zà-ÿ]+(?:\s+(?!e\b|para\b|que\b|com\b|mas\b|onde\b|tenho\b|curto\b|gosto\b)[A-ZÀ-Ýa-zà-ÿ]+){0,2}(?:\s*[-/,]\s*[A-Z]{2})?)/i
+    );
+    const chips: string[] = [];
+    if (ageMatch?.[1]) chips.push(`${ageMatch[1]} anos`);
+    if (cityMatch?.[1] && cityMatch[1].length >= 3 && cityMatch[1].length <= 28) {
+      chips.push(cityMatch[1].trim());
+    }
+    if (params.participantsCount && params.participantsCount > 0) {
+      chips.push(`Membro #${params.participantsCount}`);
+    }
+
+    const summaryLines = wrapSvgLines(
+      rawPres || `${cleanName} concluiu sua apresentação oficial na comunidade!`,
+      48,
+      4
+    );
+    const initials =
+      cleanName
+        .split(/\s+/)
+        .filter((w) => /[A-Za-zÀ-ÿ0-9]/.test(w))
+        .slice(0, 2)
+        .map((p) => p[0]?.toUpperCase() || '')
+        .join('') || 'NW';
+
+    let bgBuffer: Buffer | null = null;
+    if (params.customBgUrl && isSafePublicHttpUrl(params.customBgUrl)) {
+      try {
+        const res = await resilientFetch('pres-card-bg', params.customBgUrl, { method: 'GET' }, { timeoutMs: 3500, retries: 0 });
+        if (res.ok) {
+          const b = Buffer.from(await res.arrayBuffer());
+          if (b.length > 500 && b.length < 8_000_000) bgBuffer = b;
+        }
+      } catch {}
+    }
+
+    let memberCirclePng: Buffer | null = null;
+    if (params.memberAvatarBuffer) {
+      try {
+        const mask = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="212" height="212"><circle cx="106" cy="106" r="106" fill="#fff"/></svg>`);
+        memberCirclePng = await sharp(params.memberAvatarBuffer)
+          .rotate()
+          .resize(212, 212, { fit: 'cover' })
+          .composite([{ input: mask, blend: 'dest-in' }])
+          .png()
+          .toBuffer();
+      } catch {}
+    }
+
+    let groupCirclePng: Buffer | null = null;
+    if (params.groupAvatarBuffer) {
+      try {
+        const mask = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><circle cx="20" cy="20" r="20" fill="#fff"/></svg>`);
+        groupCirclePng = await sharp(params.groupAvatarBuffer)
+          .rotate()
+          .resize(40, 40, { fit: 'cover' })
+          .composite([{ input: mask, blend: 'dest-in' }])
+          .png()
+          .toBuffer();
+      } catch {}
+    }
+
+    const chipSvg = chips
+      .slice(0, 3)
+      .map((label, idx) => {
+        const x = 374 + idx * 246;
+        return `<rect x="${x}" y="460" width="232" height="40" rx="12" fill="rgba(255,255,255,0.06)" stroke="${pal.accent}" stroke-opacity="0.55" stroke-width="1.5"/>
+          <text x="${x + 116}" y="486" text-anchor="middle" font-family="${SVG_FONT_STACK}" font-weight="700" font-size="16" fill="${pal.badgeText}">${escapeHtml(
+            label.slice(0, 22)
+          )}</text>`;
+      })
+      .join('\n');
+
+    const svgOverlay = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="560" viewBox="0 0 1200 560">
+      <defs>
+        <linearGradient id="pbg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="${pal.bg1}" stop-opacity="${bgBuffer ? '0.84' : '1'}"/>
+          <stop offset="100%" stop-color="${pal.bg2}" stop-opacity="${bgBuffer ? '0.94' : '1'}"/>
+        </linearGradient>
+        <linearGradient id="pring" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="${pal.accent}"/>
+          <stop offset="100%" stop-color="${pal.accentSoft}"/>
+        </linearGradient>
+      </defs>
+      <rect width="1200" height="560" rx="36" fill="url(#pbg)"/>
+      <rect x="18" y="18" width="1164" height="524" rx="28" fill="none" stroke="${pal.accent}" stroke-opacity="0.48" stroke-width="2.5"/>
+      <rect x="336" y="46" width="818" height="468" rx="24" fill="rgba(255,255,255,0.035)" stroke="rgba(255,255,255,0.09)" stroke-width="1.5"/>
+
+      <!-- Coluna Esquerda -->
+      <circle cx="182" cy="240" r="118" fill="${pal.accent}" fill-opacity="0.14"/>
+      <circle cx="182" cy="240" r="112" fill="${pal.bg2}" stroke="url(#pring)" stroke-width="7"/>
+      ${
+        !memberCirclePng
+          ? `<text x="182" y="266" text-anchor="middle" font-family="${SVG_FONT_STACK}" font-weight="900" font-size="74" fill="${pal.badgeText}">${escapeHtml(
+              initials
+            )}</text>`
+          : ''
+      }
+      <rect x="52" y="388" width="260" height="40" rx="20" fill="rgba(16,185,129,0.16)" stroke="${pal.accent}" stroke-width="1.8"/>
+      <text x="182" y="414" text-anchor="middle" font-family="${SVG_FONT_STACK}" font-weight="800" font-size="14" letter-spacing="1" fill="${pal.badgeText}">APRESENTADO(A)</text>
+
+      <!-- Cabeçalho Grupo -->
+      <text x="${groupCirclePng ? 426 : 374}" y="98" font-family="${SVG_FONT_STACK}" font-weight="800" font-size="18" letter-spacing="1.4" fill="${pal.badgeText}">FICHA OFICIAL • ${escapeHtml(
+        cleanGroup.toUpperCase()
+      )}</text>
+
+      <!-- Nome do Membro -->
+      <text x="374" y="162" font-family="${SVG_FONT_STACK}" font-weight="900" font-size="${
+        cleanName.length > 22 ? 36 : 44
+      }" fill="#ffffff">${escapeHtml(cleanName.slice(0, 34))}</text>
+      <rect x="374" y="182" width="110" height="5" rx="2.5" fill="url(#pring)"/>
+
+      <!-- Caixa da Apresentação -->
+      <rect x="374" y="210" width="744" height="224" rx="20" fill="rgba(0,0,0,0.34)" stroke="rgba(255,255,255,0.10)" stroke-width="1.5"/>
+      <text x="402" y="246" font-family="${SVG_FONT_STACK}" font-weight="800" font-size="14" letter-spacing="1.4" fill="${pal.accentSoft}">SOBRE O MEMBRO</text>
+      ${summaryLines
+        .map(
+          (line, idx) =>
+            `<text x="402" y="${288 + idx * 36}" font-family="${SVG_FONT_STACK}" font-weight="600" font-size="23" fill="#f4f4f5">${escapeHtml(
+              line
+            )}</text>`
+        )
+        .join('\n')}
+
+      ${chipSvg}
+    </svg>`;
+
+    const composites: Array<{ input: Buffer; top: number; left: number }> = [];
+    if (bgBuffer) {
+      try {
+        const blurredBg = await sharp(bgBuffer)
+          .rotate()
+          .resize(1200, 560, { fit: 'cover' })
+          .blur(4)
+          .png()
+          .toBuffer();
+        composites.push({ input: blurredBg, top: 0, left: 0 });
+      } catch {}
+    }
+    composites.push({ input: Buffer.from(svgOverlay), top: 0, left: 0 });
+    if (memberCirclePng) {
+      composites.push({ input: memberCirclePng, top: 134, left: 76 });
+    }
+    const verifiedBadgeSvg = Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 72 72">
+        <circle cx="36" cy="36" r="28" fill="${pal.accent}" stroke="${pal.bg2}" stroke-width="6"/>
+        <path d="M24 36.5 L32.5 45 L49 27.5" fill="none" stroke="#04190f" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>`
+    );
+    composites.push({ input: verifiedBadgeSvg, top: 280, left: 226 });
+    if (groupCirclePng) {
+      composites.push({ input: groupCirclePng, top: 71, left: 374 });
+    }
+
+    return sharp({
+      create: { width: 1200, height: 560, channels: 4, background: { r: 6, g: 10, b: 16, alpha: 1 } },
+    })
+      .composite(composites)
+      .png({ quality: 92 })
+      .toBuffer();
   }
 }
 

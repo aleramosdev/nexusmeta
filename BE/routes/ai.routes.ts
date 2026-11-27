@@ -220,5 +220,10 @@ router.post(
   validateRequest({ body: emptyBodyDto }),
   asyncHandler(aiController.runDiagnostics.bind(aiController))
 );
+router.get(
+  '/quota-health',
+  validateRequest({ query: emptyQueryDto }),
+  asyncHandler(aiController.getQuotaHealth.bind(aiController))
+);
 
 export default router;

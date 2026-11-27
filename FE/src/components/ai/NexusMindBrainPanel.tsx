@@ -92,9 +92,13 @@ export function NexusMindBrainPanel({ groups }: { groups: WhatsAppGroup[] }) {
   const [ragUrlTitle, setRagUrlTitle] = useState('');
   const [importingRag, setImportingRag] = useState(false);
 
-  // Testador de Voz PTT
-  const [ttsText, setTtsText] = useState('Olá pessoal! Agora eu também respondo por áudio de voz aqui no grupo!');
-  const [ttsProvider, setTtsProvider] = useState<'auto_free' | 'openai_tts' | 'elevenlabs'>('auto_free');
+  // Testador de Voz PTT (Gemini 3.8 Live + Native TTS)
+  const [ttsText, setTtsText] = useState('Olá pessoal! Agora eu falo com voz natural humana aqui no WhatsApp!');
+  const [ttsProvider, setTtsProvider] = useState<
+    'auto_natural' | 'gemini_live' | 'gemini_tts' | 'auto_free' | 'openai_tts' | 'elevenlabs'
+  >('auto_natural');
+  const [ttsVoiceName, setTtsVoiceName] = useState('Aoede');
+  const [ttsVoiceStyle, setTtsVoiceStyle] = useState<'natural' | 'alegre' | 'calma' | 'profissional' | 'misteriosa'>('natural');
   const [ttsAudioUrl, setTtsAudioUrl] = useState<string | null>(null);
   const [testingTts, setTestingTts] = useState(false);
 
@@ -263,15 +267,17 @@ export function NexusMindBrainPanel({ groups }: { groups: WhatsAppGroup[] }) {
     setTestingTts(true);
     setTtsAudioUrl(null);
     try {
-      const res = await apiFetch<{ audioDataUrl: string; providerUsed: string }>('/api/nexus-mind/voice/test', {
+      const res = await apiFetch<{ audioDataUrl: string; providerUsed: string; voiceUsed?: string }>('/api/nexus-mind/voice/test', {
         method: 'POST',
         body: JSON.stringify({
           text: ttsText.trim(),
           provider: ttsProvider,
+          voiceName: ttsVoiceName,
+          voiceStyle: ttsVoiceStyle,
         }),
       });
       setTtsAudioUrl(res.audioDataUrl);
-      notify('ok', `Áudio PTT gerado via ${res.providerUsed}!`);
+      notify('ok', `Áudio PTT OGG Opus gerado via ${res.providerUsed}${res.voiceUsed ? ` (voz ${res.voiceUsed})` : ''}!`);
     } catch (err: any) {
       notify('err', err?.message || 'Erro ao sintetizar voz.');
     } finally {
@@ -668,16 +674,46 @@ export function NexusMindBrainPanel({ groups }: { groups: WhatsAppGroup[] }) {
             </AnimatedCard>
 
             <AnimatedCard className="p-4 space-y-2.5 text-xs">
-              <h4 className="font-bold text-[var(--foreground)]">7. Estúdio de Voz PTT (Áudio no WhatsApp)</h4>
+              <h4 className="font-bold text-[var(--foreground)]">7. Estúdio de Voz Humana PTT (Gemini 3.8 Live &amp; Opus)</h4>
               <select
                 value={ttsProvider}
                 onChange={(e) => setTtsProvider(e.target.value as any)}
                 className="nwa-input nwa-select"
               >
-                <option value="auto_free">Gratuito (0 Tokens / Google TTS)</option>
+                <option value="auto_natural">Automático Natural (Gemini 3.8 Live + TTS)</option>
+                <option value="gemini_live">Google Gemini 3.8 Live (Voz Ultra-Humana)</option>
+                <option value="gemini_tts">Google Gemini 3.8 Native TTS</option>
                 <option value="openai_tts">OpenAI TTS (Chave do Cofre)</option>
                 <option value="elevenlabs">ElevenLabs (Chave do Cofre)</option>
+                <option value="auto_free">Gratuito Econômico (Opus)</option>
               </select>
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  value={ttsVoiceName}
+                  onChange={(e) => setTtsVoiceName(e.target.value)}
+                  className="nwa-input nwa-select"
+                >
+                  <option value="Aoede">Aoede (Fem. Calorosa)</option>
+                  <option value="Kore">Kore (Fem. Firme)</option>
+                  <option value="Leda">Leda (Fem. Jovem)</option>
+                  <option value="Zephyr">Zephyr (Neutra Suave)</option>
+                  <option value="Puck">Puck (Masc. Animada)</option>
+                  <option value="Fenrir">Fenrir (Masc. Grave)</option>
+                  <option value="Charon">Charon (Masc. Calma)</option>
+                  <option value="Orus">Orus (Masc. Prof.)</option>
+                </select>
+                <select
+                  value={ttsVoiceStyle}
+                  onChange={(e) => setTtsVoiceStyle(e.target.value as any)}
+                  className="nwa-input nwa-select"
+                >
+                  <option value="natural">Natural WhatsApp</option>
+                  <option value="alegre">Alegre</option>
+                  <option value="calma">Calma</option>
+                  <option value="profissional">Profissional</option>
+                  <option value="misteriosa">Misteriosa</option>
+                </select>
+              </div>
               <textarea
                 rows={2}
                 value={ttsText}
@@ -693,7 +729,7 @@ export function NexusMindBrainPanel({ groups }: { groups: WhatsAppGroup[] }) {
                 className="w-full justify-center"
               >
                 <AnimatedIconsax name="volumeHigh" size={14} />
-                <span>{testingTts ? 'Gerando Áudio...' : 'Ouvir Prévia de Voz'}</span>
+                <span>{testingTts ? 'Gerando Voz Humana...' : 'Ouvir Prévia de Voz PTT'}</span>
               </RippleButton>
               {ttsAudioUrl && <audio controls src={ttsAudioUrl} className="w-full h-8" />}
             </AnimatedCard>

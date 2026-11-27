@@ -1803,6 +1803,7 @@ export function GroupAdvancedModal({
             {section === 'intro' && (
               <div className="space-y-4">
                 <WelcomeCardLivePreview
+                  groupId={activeGroup.id}
                   groupName={activeGroup.name}
                   participantsCount={activeGroup.participantsCount}
                   draftConfig={draftConfig}
@@ -2228,160 +2229,13 @@ export function GroupAdvancedModal({
                   })()}
                 </div>
 
-                {/* Editor Visual de Boas-Vindas & Saída com Imagem */}
-                <div className="p-4 rounded-xl bg-[var(--surface-secondary)]/55 border border-[var(--border)] space-y-3 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="font-semibold text-[var(--foreground)] flex items-center gap-2">
-                      <AnimatedIconsax name="gallery" size={16} className="text-[var(--accent)]" />
-                      <span>Editor Visual de Boas-Vindas &amp; Saída (Cartão com Foto)</span>
+                    {/* Atalho para o Editor Visual de Cartões (no topo desta aba) */}
+                    <div className="p-3 rounded-xl bg-[var(--surface-secondary)]/45 border border-[var(--border)] text-xs text-[var(--muted)] flex items-center gap-2">
+                      <AnimatedIconsax name="gallery" size={15} className="text-[var(--accent)] shrink-0" />
+                      <span>
+                        Os cartões HD de <strong className="text-[var(--foreground)]">Entrada, Ficha de Apresentação e Saída</strong> (com foto real + prévia PNG do servidor) são configurados no editor visual no topo desta aba.
+                      </span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-3">
-                      <AnimatedSwitch
-                        checked={Boolean(draftConfig.welcomeCard?.enabled)}
-                        onCheckedChange={(v) =>
-                          setDraftConfig({
-                            ...draftConfig,
-                            welcomeCard: {
-                              enabled: v,
-                              goodbyeEnabled: Boolean(draftConfig.welcomeCard?.goodbyeEnabled),
-                              theme: draftConfig.welcomeCard?.theme || 'emerald',
-                              customBgUrl: draftConfig.welcomeCard?.customBgUrl || null,
-                              titleText: draftConfig.welcomeCard?.titleText || 'Bem-vindo(a) ao {grupo}!',
-                              subtitleText:
-                                draftConfig.welcomeCard?.subtitleText ||
-                                '{nome} entrou na comunidade ({total_membros} membros)',
-                              goodbyeText: draftConfig.welcomeCard?.goodbyeText || '{nome} saiu do grupo {grupo}.',
-                              autoDeleteSeconds: Number(draftConfig.welcomeCard?.autoDeleteSeconds || 0),
-                            },
-                          })
-                        }
-                        label="Cartão de Entrada"
-                      />
-                      <AnimatedSwitch
-                        checked={Boolean(draftConfig.welcomeCard?.goodbyeEnabled)}
-                        onCheckedChange={(v) =>
-                          setDraftConfig({
-                            ...draftConfig,
-                            welcomeCard: {
-                              enabled: Boolean(draftConfig.welcomeCard?.enabled),
-                              goodbyeEnabled: v,
-                              theme: draftConfig.welcomeCard?.theme || 'emerald',
-                              customBgUrl: draftConfig.welcomeCard?.customBgUrl || null,
-                              titleText: draftConfig.welcomeCard?.titleText || 'Bem-vindo(a) ao {grupo}!',
-                              subtitleText:
-                                draftConfig.welcomeCard?.subtitleText ||
-                                '{nome} entrou na comunidade ({total_membros} membros)',
-                              goodbyeText: draftConfig.welcomeCard?.goodbyeText || '{nome} saiu do grupo {grupo}.',
-                              autoDeleteSeconds: Number(draftConfig.welcomeCard?.autoDeleteSeconds || 0),
-                            },
-                          })
-                        }
-                        label="Cartão de Saída"
-                      />
-                    </div>
-                  </div>
-
-                  {(draftConfig.welcomeCard?.enabled || draftConfig.welcomeCard?.goodbyeEnabled) && (
-                    <div className="space-y-3 pt-1">
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div>
-                          <label className="block text-[var(--muted)] mb-1">Tema Visual do Cartão</label>
-                          <select
-                            value={draftConfig.welcomeCard?.theme || 'emerald'}
-                            onChange={(e) =>
-                              setDraftConfig({
-                                ...draftConfig,
-                                welcomeCard: {
-                                  ...(draftConfig.welcomeCard as any),
-                                  theme: e.target.value as any,
-                                },
-                              })
-                            }
-                            className="nwa-input nwa-select"
-                          >
-                            <option value="emerald">Esmeralda Neon (Padrão)</option>
-                            <option value="cyber">Cyber Azul &amp; Roxo</option>
-                            <option value="gold">Ouro VIP</option>
-                            <option value="minimal">Minimal Dark</option>
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-[var(--muted)] mb-1">Título de Entrada</label>
-                          <input
-                            type="text"
-                            value={draftConfig.welcomeCard?.titleText || 'Bem-vindo(a) ao {grupo}!'}
-                            onChange={(e) =>
-                              setDraftConfig({
-                                ...draftConfig,
-                                welcomeCard: {
-                                  ...(draftConfig.welcomeCard as any),
-                                  titleText: e.target.value,
-                                },
-                              })
-                            }
-                            className="nwa-input"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[var(--muted)] mb-1">Subtítulo / Legenda</label>
-                          <input
-                            type="text"
-                            value={
-                              draftConfig.welcomeCard?.subtitleText ||
-                              '{nome} entrou na comunidade ({total_membros} membros)'
-                            }
-                            onChange={(e) =>
-                              setDraftConfig({
-                                ...draftConfig,
-                                welcomeCard: {
-                                  ...(draftConfig.welcomeCard as any),
-                                  subtitleText: e.target.value,
-                                },
-                              })
-                            }
-                            className="nwa-input"
-                          />
-                        </div>
-                      </div>
-
-                      {/* Prévia Visual Ao Vivo do Cartão */}
-                      <div
-                        className={`p-4 rounded-2xl border flex items-center gap-4 ${
-                          draftConfig.welcomeCard?.theme === 'cyber'
-                            ? 'bg-gradient-to-r from-indigo-950 to-slate-950 border-sky-400/50'
-                            : draftConfig.welcomeCard?.theme === 'gold'
-                              ? 'bg-gradient-to-r from-amber-950 to-stone-950 border-amber-400/50'
-                              : draftConfig.welcomeCard?.theme === 'minimal'
-                                ? 'bg-zinc-900 border-zinc-700'
-                                : 'bg-gradient-to-r from-emerald-950 to-slate-950 border-emerald-500/50'
-                        }`}
-                      >
-                        <div className="w-14 h-14 rounded-full bg-black/40 border-2 border-[var(--accent)] flex items-center justify-center font-bold text-base text-[var(--accent)] shrink-0">
-                          NV
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-[10px] uppercase tracking-wider text-[var(--accent)] font-bold truncate">
-                            {activeGroup.name}
-                          </div>
-                          <div className="text-sm font-extrabold text-white truncate">
-                            {(draftConfig.welcomeCard?.titleText || 'Bem-vindo(a) ao {grupo}!')
-                              .replace(/\{grupo\}/gi, activeGroup.name)
-                              .replace(/\{nome\}/gi, 'Novo Membro')}
-                          </div>
-                          <div className="text-xs text-zinc-300 truncate">
-                            {(
-                              draftConfig.welcomeCard?.subtitleText ||
-                              '{nome} entrou na comunidade ({total_membros} membros)'
-                            )
-                              .replace(/\{grupo\}/gi, activeGroup.name)
-                              .replace(/\{nome\}/gi, 'Novo Membro')
-                              .replace(/\{total_membros\}/gi, String(activeGroup.participantsCount || 100))}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
 
                 <GroupGreetingFields draftConfig={draftConfig} setDraftConfig={setDraftConfig} />
 
@@ -2857,14 +2711,122 @@ export function GroupAdvancedModal({
                           voiceReply: {
                             enabled: v,
                             replyAudioWithAudio: draftConfig.voiceReply?.replyAudioWithAudio !== false,
-                            provider: draftConfig.voiceReply?.provider || 'auto_free',
-                            voiceName: draftConfig.voiceReply?.voiceName || 'alloy',
+                            provider: draftConfig.voiceReply?.provider || 'auto_natural',
+                            voiceName: draftConfig.voiceReply?.voiceName || 'Aoede',
+                            voiceStyle: draftConfig.voiceReply?.voiceStyle || 'natural',
                           },
                         })
                       }
-                      label="Responder por Áudio de Voz (PTT) quando IA falar"
+                      label="Responder por Áudio de Voz Humana (PTT OGG Opus · Gemini 3.8 Live)"
                     />
                   </div>
+                  {draftConfig.voiceReply?.enabled && (
+                    <div className="mt-3 pt-3 border-t border-[var(--border)] grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[var(--muted)] mb-1">
+                          Motor de Voz Humana
+                        </label>
+                        <select
+                          value={draftConfig.voiceReply?.provider || 'auto_natural'}
+                          onChange={(e) =>
+                            setDraftConfig({
+                              ...draftConfig,
+                              voiceReply: {
+                                enabled: true,
+                                replyAudioWithAudio: draftConfig.voiceReply?.replyAudioWithAudio !== false,
+                                provider: e.target.value as any,
+                                voiceName: draftConfig.voiceReply?.voiceName || 'Aoede',
+                                voiceStyle: draftConfig.voiceReply?.voiceStyle || 'natural',
+                              },
+                            })
+                          }
+                          className="nwa-input nwa-select text-xs"
+                        >
+                          <option value="auto_natural">Automático Natural (Gemini 3.8 Live + TTS)</option>
+                          <option value="gemini_live">Google Gemini 3.8 Live (Voz Ultra-Humana)</option>
+                          <option value="gemini_tts">Google Gemini 3.8 Native TTS</option>
+                          <option value="openai_tts">OpenAI TTS (Chave do Cofre)</option>
+                          <option value="elevenlabs">ElevenLabs (Chave do Cofre)</option>
+                          <option value="auto_free">Gratuito Econômico (Opus)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[var(--muted)] mb-1">
+                          Escolha a Voz da IA
+                        </label>
+                        <select
+                          value={draftConfig.voiceReply?.voiceName || 'Aoede'}
+                          onChange={(e) =>
+                            setDraftConfig({
+                              ...draftConfig,
+                              voiceReply: {
+                                enabled: true,
+                                replyAudioWithAudio: draftConfig.voiceReply?.replyAudioWithAudio !== false,
+                                provider: draftConfig.voiceReply?.provider || 'auto_natural',
+                                voiceName: e.target.value,
+                                voiceStyle: draftConfig.voiceReply?.voiceStyle || 'natural',
+                              },
+                            })
+                          }
+                          className="nwa-input nwa-select text-xs"
+                        >
+                          <option value="Aoede">Aoede — Feminina Calorosa (Padrão)</option>
+                          <option value="Kore">Kore — Feminina Firme &amp; Clara</option>
+                          <option value="Leda">Leda — Feminina Jovem &amp; Simpática</option>
+                          <option value="Zephyr">Zephyr — Neutra Suave &amp; Fluida</option>
+                          <option value="Puck">Puck — Masculina Animada</option>
+                          <option value="Fenrir">Fenrir — Masculina Marcante &amp; Grave</option>
+                          <option value="Charon">Charon — Masculina Calma</option>
+                          <option value="Orus">Orus — Masculina Profissional</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[var(--muted)] mb-1">
+                          Estilo / Entonação
+                        </label>
+                        <select
+                          value={draftConfig.voiceReply?.voiceStyle || 'natural'}
+                          onChange={(e) =>
+                            setDraftConfig({
+                              ...draftConfig,
+                              voiceReply: {
+                                enabled: true,
+                                replyAudioWithAudio: draftConfig.voiceReply?.replyAudioWithAudio !== false,
+                                provider: draftConfig.voiceReply?.provider || 'auto_natural',
+                                voiceName: draftConfig.voiceReply?.voiceName || 'Aoede',
+                                voiceStyle: e.target.value,
+                              },
+                            })
+                          }
+                          className="nwa-input nwa-select text-xs"
+                        >
+                          <option value="natural">Conversacional Natural (WhatsApp)</option>
+                          <option value="alegre">Alegre &amp; Empolgada</option>
+                          <option value="calma">Calma &amp; Acolhedora</option>
+                          <option value="profissional">Locução Profissional</option>
+                          <option value="misteriosa">Envolvente &amp; Misteriosa</option>
+                        </select>
+                      </div>
+                      <div className="sm:col-span-3 pt-1">
+                        <AnimatedSwitch
+                          checked={Boolean(draftConfig.voiceReply?.replyAudioWithAudio)}
+                          onCheckedChange={(v) =>
+                            setDraftConfig({
+                              ...draftConfig,
+                              voiceReply: {
+                                enabled: true,
+                                replyAudioWithAudio: v,
+                                provider: draftConfig.voiceReply?.provider || 'auto_natural',
+                                voiceName: draftConfig.voiceReply?.voiceName || 'Aoede',
+                                voiceStyle: draftConfig.voiceReply?.voiceStyle || 'natural',
+                              },
+                            })
+                          }
+                          label="Enviar áudio apenas quando o membro mandar áudio (desligado = responde em áudio sempre)"
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
                 <GroupExtrasAutomationPanel
                   groupJid={activeGroup.groupJid}

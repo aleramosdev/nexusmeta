@@ -60,6 +60,10 @@ export const ragImportFileBodyDto = z.object({
 
 export const testVoiceTtsBodyDto = z.object({
   text: z.string().trim().min(2).max(600),
-  provider: z.enum(['auto_free', 'openai_tts', 'elevenlabs']).optional().default('auto_free'),
+  provider: z
+    .enum(['auto_natural', 'gemini_live', 'gemini_tts', 'auto_free', 'openai_tts', 'elevenlabs'])
+    .optional()
+    .default('auto_natural'),
   voiceName: z.string().trim().max(80).optional(),
+  voiceStyle: z.enum(['natural', 'alegre', 'calma', 'profissional', 'misteriosa']).optional(),
 });

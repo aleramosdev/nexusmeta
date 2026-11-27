@@ -79,30 +79,66 @@ export const CURATED_AI_MODELS: AiCatalogModel[] = [
   // ================= GRATUITOS / FREE-TIER =================
   {
     provider: 'gemini',
-    modelId: 'gemini-3.8-flash',
-    label: 'Gemini 3.8 Flash (Free Tier • Recomendado 2026)',
-    tier: 'free',
-    modalities: ['text', 'vision', 'audio', 'json', 'tools'],
-    contextWindow: 1000000,
-    notes: 'Modelo oficial atual do Google para chat, visão, áudio e function calling.',
-  },
-  {
-    provider: 'gemini',
     modelId: 'gemini-3.5-flash-lite',
-    label: 'Gemini 3.5 Flash Lite (Free Tier • Ultra Rápido)',
+    label: 'Gemini 3.5 Flash Lite (Free Tier • Alta Cota & Ultra Rápido)',
     tier: 'free',
     modalities: ['text', 'vision', 'json', 'tools'],
     contextWindow: 1000000,
-    notes: 'Alta cota de requisições por minuto e baixíssima latência no tier gratuito.',
+    notes: 'Alta vazão e maior cota gratuita RPD — recomendado como principal/background anti-429.',
   },
   {
     provider: 'gemini',
-    modelId: 'gemini-3-flash-preview',
-    label: 'Gemini 3 Flash Preview (Free Tier • Multimodal)',
+    modelId: 'gemma-4-31b-it',
+    label: 'Gemma 4 31B IT (Google Free • Altíssima Cota RPD Anti-429)',
+    tier: 'free',
+    modalities: ['text', 'vision', 'json'],
+    contextWindow: 131072,
+    notes: 'Excelente qualidade PT-BR com cota diária gratuita muito maior na própria chave Gemini.',
+  },
+  {
+    provider: 'gemini',
+    modelId: 'gemma-4-26b-a4b-it',
+    label: 'Gemma 4 26B MoE IT (Google Free • Ultra Rápido Anti-429)',
+    tier: 'free',
+    modalities: ['text', 'vision', 'json'],
+    contextWindow: 131072,
+    notes: 'Modelo MoE 4B ativos com latência mínima e altíssima disponibilidade no Free Tier.',
+  },
+  {
+    provider: 'gemini',
+    modelId: 'gemma-3-27b-it',
+    label: 'Gemma 3 27B IT (Google Free • Backup Estável Alta Cota)',
+    tier: 'free',
+    modalities: ['text', 'vision', 'json'],
+    contextWindow: 131072,
+    notes: 'Alta disponibilidade gratuita na chave Gemini para texto e JSON.',
+  },
+  {
+    provider: 'gemini',
+    modelId: 'gemini-4-hydrogen',
+    label: 'Gemini 4 Hydrogen (Flagship Diário • Free 20 RPD / Tier 1 Ilimitado)',
     tier: 'free',
     modalities: ['text', 'vision', 'audio', 'json', 'tools'],
     contextWindow: 1000000,
-    notes: 'Multimodal rápido para chat e análise de mídias.',
+    notes: 'Gemini 4 oficial 2026 (1M contexto). No Free Tier tem cota restrita (20 RPD/projeto); no Paid Tier 1 tem alta vazão.',
+  },
+  {
+    provider: 'gemini',
+    modelId: 'gemini-3.8-flash',
+    label: 'Gemini 3.8 Flash (Free 20 RPD/Projeto • Paid Alta Vazão)',
+    tier: 'free',
+    modalities: ['text', 'vision', 'audio', 'json', 'tools'],
+    contextWindow: 1000000,
+    notes: 'Excelente chat/multimodal. Atenção: Free Tier limita a 20 req/dia por projeto GCP.',
+  },
+  {
+    provider: 'gemini',
+    modelId: 'gemini-3.1-flash-lite',
+    label: 'Gemini 3.1 Flash Lite (Free Tier • Leve & Alta Frequência)',
+    tier: 'free',
+    modalities: ['text', 'vision', 'json', 'tools'],
+    contextWindow: 1000000,
+    notes: 'Rápido e econômico para tarefas frequentes e fallback.',
   },
   {
     provider: 'gemini',
@@ -112,24 +148,6 @@ export const CURATED_AI_MODELS: AiCatalogModel[] = [
     modalities: ['text', 'vision', 'audio', 'json', 'tools'],
     contextWindow: 1000000,
     notes: 'Aponta automaticamente para o Gemini Flash estável mais recente no Google AI Studio.',
-  },
-  {
-    provider: 'gemini',
-    modelId: 'gemma-4-31b-it',
-    label: 'Gemma 4 31B IT (Google Free • Backup Anti-503)',
-    tier: 'free',
-    modalities: ['text', 'vision', 'json'],
-    contextWindow: 131072,
-    notes: 'Excelente rota secundária na própria chave Gemini quando Flash sofre picos 503.',
-  },
-  {
-    provider: 'gemini',
-    modelId: 'gemma-3-27b-it',
-    label: 'Gemma 3 27B IT (Google Free • Backup Estável)',
-    tier: 'free',
-    modalities: ['text', 'vision', 'json'],
-    contextWindow: 131072,
-    notes: 'Alta disponibilidade gratuita na chave Gemini para texto e JSON.',
   },
   {
     provider: 'groq',
@@ -373,6 +391,25 @@ export function classifyNonChatModel(
 export function isDeprecatedGeminiModel(modelId: string): boolean {
   const id = String(modelId || '').toLowerCase().trim();
   return /^(?:gemini-1\.0|gemini-1\.5|gemini-2\.0|gemini-2\.5|gemini-pro$|gemini-pro-vision$)/i.test(id);
+}
+
+/**
+ * Identifica modelos gratuitos de ALTA COTA DIÁRIA (evitam estourar os 20 RPD do Free Tier em tarefas de fundo).
+ */
+export function isHighQuotaFreeModel(provider: AiProviderId, modelId: string): boolean {
+  const id = String(modelId || '').toLowerCase().trim();
+  if (provider === 'groq') return !id.includes('whisper');
+  if (provider === 'openrouter') return id.endsWith(':free') || id === 'openrouter/free';
+  if (provider === 'mistral') return id.includes('small');
+  if (provider === 'gemini') {
+    return (
+      id.includes('flash-lite') ||
+      id.startsWith('gemma-4') ||
+      id.startsWith('gemma-3') ||
+      id.includes('gemma')
+    );
+  }
+  return false;
 }
 
 export function inferModalitiesForModel(provider: AiProviderId, modelId: string): AiModality[] {
